@@ -47,12 +47,20 @@ table pair.
 
 The multi-sheet workbook. It is the most convenient file for most people.
 
+`enriched_data.xlsx` is the enriched workbook. Its sheets are:
+
 | Sheet | Contents |
 | --- | --- |
-| Summary | Entity counts, relationship counts, ranking summary |
-| Nodes | The same data as `nodes.csv`, formatted for reading |
-| Edges | The same data as `edges.csv` |
-| Bioactivity | Potency values with pChEMBL ranking |
+| Summary | Counts for compounds, activities, publications, patents and structures |
+| Compounds | SMILES, formula, weight, identifiers, source, bioactivity, **Patents**, 2D structure |
+| Inhibitor Activities | Compound → target binding values with pChEMBL |
+| Publications | DOI, title, authors, journal, year, citations |
+| Patents | Patent number, name, year, jurisdiction, type, **compounds it covers**, Google Patents link |
+| PDB Structures | Protein-to-structure mappings |
+| All Relations | Every edge, with **Patent Number** and **Patent Link** on patent rows |
+
+The Patents sheet is built from the `PATENT:` nodes and the `PATENTED_IN` edges
+in the graph, so a patent always names the compounds that claim it.
 
 ---
 

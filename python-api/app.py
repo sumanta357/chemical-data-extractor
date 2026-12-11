@@ -1024,13 +1024,24 @@ async def get_search_graph(search_id: str, http_request: Request = None):
     if not nodes_file.exists() or not edges_file.exists():
         raise HTTPException(status_code=404, detail="Graph data not available yet")
 
+    # `:LABEL` is a semicolon list such as "Entity;Compound", so the map is
+    # looked up per segment. Matching the whole string sent every node to the
+    # grey default, which made the graph look colourless and unrelated.
     COLOR_MAP = {
-        "COMPOUND": "#3b82f6", "LIGAND": "#3b82f6",  # Blue
-        "PROTEIN": "#ef4444", "TARGET": "#ef4444",    # Red
-        "STRUCTURE": "#22c55e", "PDB": "#22c55e",      # Green
-        "ENZYME": "#f97316",                            # Orange
-        "GENE": "#a855f7", "PATHWAY": "#eab308",       # Purple, Yellow
+        "COMPOUND": "#4f46e5", "LIGAND": "#4f46e5", "DRUG": "#4f46e5",
+        "PROTEIN": "#dc2626", "TARGET": "#dc2626", "ENZYME": "#dc2626",
+        "STRUCTURE": "#059669", "PDB": "#059669",
+        "GENE": "#7c3aed", "PATHWAY": "#d97706",
+        "PATENT": "#b45309", "PUBLICATION": "#0891b2",
+        "DISEASE": "#db2777",
     }
+
+    def _primary_label(raw: str) -> str:
+        for part in str(raw).split(";"):
+            clean = part.strip().upper()
+            if clean and clean != "ENTITY":
+                return clean
+        return "OTHER"
 
     nodes: list[dict] = []
     try:
@@ -1039,13 +1050,13 @@ async def get_search_graph(search_id: str, http_request: Request = None):
                 uid = row.get("uid:ID", "").strip()
                 if not uid:
                     continue
-                label = row.get(":LABEL", "Other")
+                label = _primary_label(row.get(":LABEL", "Other"))
                 name = row.get("name", uid)
-                color = COLOR_MAP.get(label.upper(), "#6b7280")
+                color = COLOR_MAP.get(label, "#78716c")
                 nodes.append({
                     "data": {
                         "id": uid,
-                        "label": name[:30],
+                        "label": name[:60],
                         "type": label,
                         "color": color,
                         "smiles": row.get("smiles", ""),

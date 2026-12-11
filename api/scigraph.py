@@ -1300,13 +1300,35 @@ def export_to_excel(entities: List[Entity], relations: List[Relation], filepath:
     headers3 = ["Patent ID", "Patent Title", "Assignee / Applicant", "Publication Year", "Patented Compound / Target", "Google Patent Link"]
     ws3.append(headers3)
 
+    # What each patent covers is recorded by the PATENTED_IN edge, not by the
+    # patent's own attributes: PubChem and Google Patents do not always fill
+    # queried_compound, but every claim has an edge. Read those first so the
+    # tab always names the compounds a patent is linked to.
+    patent_to_compounds: Dict[str, set] = {}
+    for r in relations:
+        if r.relationship_type() != "PATENTED_IN":
+            continue
+        patent_to_compounds.setdefault(r.target_uid, set()).add(r.source_uid)
+    uid_name = {e.uid: e.preferred_name for e in entities}
+
+    def _claim_names(patent_uid: str, fallback: str) -> str:
+        names = sorted(
+            uid_name.get(uid, uid) for uid in patent_to_compounds.get(patent_uid, set())
+        )
+        return ", ".join(names) if names else fallback
+
+    _year_re = re.compile(r"(?<!\d)(19[5-9]\d|20[0-4]\d)(?!\d)")
+
     pat_rows = set()
     for p in [e for e in entities if e.entity_type == EntityType.PATENT or e.uid.startswith("PATENT:")]:
         pat_id = p.canonical_id
         title = p.attributes.get("title", p.preferred_name)
         assignee = p.attributes.get("assignee", "Global Patent Office")
         year = p.attributes.get("publication_year", "")
-        compound = p.attributes.get("queried_compound", "Patented Small Molecule")
+        if not year:
+            m = _year_re.search(f"{p.preferred_name} {'|'.join(p.synonyms)} {p.uid}")
+            year = m.group(1) if m else ""
+        compound = _claim_names(p.uid, p.attributes.get("queried_compound", "Patented Small Molecule"))
         link = f"https://patents.google.com/patent/{pat_id}"
         pat_rows.add((pat_id, title, assignee, year, compound, link))
 

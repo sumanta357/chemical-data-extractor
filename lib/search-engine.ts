@@ -562,7 +562,14 @@ export function createSearch(
 }
 
 export async function getSearch(searchId: string): Promise<SearchState | undefined> {
-  const state = searches.get(searchId);
+  let state = searches.get(searchId);
+  if (!state) {
+    // A dev reload (or a second server instance) starts a fresh Map. The
+    // finished search is still in the snapshot on disk, so read it again
+    // instead of answering 404 for a search the user can see.
+    loadPersistedSearches();
+    state = searches.get(searchId);
+  }
   if (!state) return undefined;
 
   // Hosted engine: refresh from the Python host on every poll.

@@ -15,111 +15,107 @@
 
 :root,
 html.light {
-  /* Canvas and surfaces — near-white, faintly cool so the teal accent stays
-     legible without the page reading as a blue wash. */
-  --bg: 255 255 255;
-  --bg-sunken: 244 246 249;
+  /* Warm paper canvas. The neutral carries a little red and yellow, which is
+     what makes the violet accent read as deliberate rather than cold. */
+  --bg: 250 249 246;
+  --bg-sunken: 244 242 238;
   --surface: 255 255 255;
-  --surface-2: 247 249 251;
-  --surface-3: 238 242 246;
+  --surface-2: 250 248 244;
+  --surface-3: 241 237 231;
 
-  /* Hairlines. Two weights: the default rule, and the stronger one for the
-     edge of an input or a pressed control. */
-  --line: 223 228 234;
-  --line-strong: 186 195 206;
+  /* Hairlines. Two weights: the default rule, and the stronger one for an
+     input edge or a pressed control. */
+  --line: 231 226 218;
+  --line-strong: 205 198 187;
 
   /* Text. --fg is body copy, --fg-muted is secondary, --fg-subtle is for
      metadata that must still clear 4.5:1. */
-  --fg: 17 24 32;
-  --fg-muted: 82 94 108;
-  --fg-subtle: 96 108 122;
+  --fg: 28 25 21;
+  --fg-muted: 90 82 71;
+  --fg-subtle: 110 101 89;
 
-  /* Accent: a deep teal that passes AA for text and for white label text. */
-  --accent: 13 116 138;
-  --accent-hover: 10 99 119;
-  --accent-solid: 12 106 128;
+  /* Accent: one deep violet. It passes AA as text and under white labels. */
+  --accent: 76 29 149;
+  --accent-hover: 63 22 130;
+  --accent-solid: 91 33 182;
   --accent-on-solid: 255 255 255;
-  --accent-soft: 224 243 246;
-  --accent-line: 138 197 210;
+  --accent-soft: 244 241 252;
+  --accent-line: 190 178 222;
 
-  /* Logo: the mark is loaded from public/logo*.png, which cannot read these
-     variables. They record the brand navy sampled from the supplied artwork,
-     for reference and for any future inline use. */
-  --logo-ink: 8 59 104;
+  /* Brand ink, for inline use of the mark. */
+  --logo-ink: 76 29 149;
 
   /* Status. Each has a text tone and a tinted background so alerts read the
      same in both themes. */
   --danger: 185 28 28;
-  --danger-soft: 254 242 242;
-  --danger-line: 254 202 202;
-  --success: 4 108 78;
-  --success-soft: 236 249 243;
-  --success-line: 173 226 205;
+  --danger-soft: 253 242 240;
+  --danger-line: 250 214 208;
+  --success: 21 111 84;
+  --success-soft: 240 250 245;
+  --success-line: 199 232 213;
   --warning: 146 88 8;
-  --warning-soft: 254 247 232;
-  --warning-line: 240 214 158;
-  --info: 30 79 140;
-  --info-soft: 238 244 253;
-  --info-line: 186 208 240;
+  --warning-soft: 254 248 236;
+  --warning-line: 240 217 167;
+  --info: 39 72 126;
+  --info-soft: 241 245 252;
+  --info-line: 205 219 240;
 
-  --ring: 13 116 138;
-  --overlay: 15 23 32;
+  --ring: 76 29 149;
+  --overlay: 24 20 16;
 
-  --shadow-sm: 0 1px 2px rgb(17 24 32 / 0.06);
-  --shadow-md: 0 4px 14px rgb(17 24 32 / 0.08);
-  --shadow-lg: 0 18px 44px rgb(17 24 32 / 0.14);
+  --shadow-sm: 0 1px 2px rgb(28 25 21 / 0.05);
+  --shadow-md: 0 6px 20px rgb(28 25 21 / 0.06);
+  --shadow-lg: 0 20px 48px rgb(28 25 21 / 0.12);
 
   color-scheme: light;
 }
 
 html.dark {
-  /* Canvas is near-black, not navy. Surfaces step up in small, even
-     increments so nesting still reads without glowing borders. */
-  --bg: 8 10 14;
-  --bg-sunken: 5 6 9;
-  --surface: 15 18 24;
-  --surface-2: 21 25 32;
-  --surface-3: 30 35 44;
+  /* Warm near-black. Surfaces step up in small, even increments so nesting
+     still reads without glowing borders. */
+  --bg: 18 16 14;
+  --bg-sunken: 12 11 9;
+  --surface: 26 23 20;
+  --surface-2: 33 29 25;
+  --surface-3: 43 38 33;
 
-  --line: 37 43 53;
-  --line-strong: 56 65 79;
+  --line: 54 48 42;
+  --line-strong: 78 70 61;
 
-  --fg: 232 237 243;
-  --fg-muted: 161 171 186;
-  --fg-subtle: 133 144 159;
+  --fg: 240 236 230;
+  --fg-muted: 178 169 158;
+  --fg-subtle: 150 141 130;
 
-  /* Lighter teal than Light mode: the accent has to carry on a black canvas,
-     and the button fill uses dark ink so the label stays high contrast. */
-  --accent: 56 205 226;
-  --accent-hover: 92 220 236;
-  --accent-solid: 45 190 212;
-  --accent-on-solid: 4 30 38;
-  --accent-soft: 12 45 54;
-  --accent-line: 27 92 105;
+  /* Lighter violet: the accent has to carry on a dark canvas, and the button
+     fill uses dark ink so its label stays high contrast. */
+  --accent: 197 169 255;
+  --accent-hover: 214 194 255;
+  --accent-solid: 167 139 250;
+  --accent-on-solid: 28 15 55;
+  --accent-soft: 42 33 58;
+  --accent-line: 80 64 108;
 
-  /* The navy of the mark is too dark to read on the dark canvas, so it is
-     lightened here to match public/logo-dark.png. */
-  --logo-ink: 168 198 240;
+  --logo-ink: 200 180 255;
 
-  --danger: 252 129 129;
-  --danger-soft: 43 20 22;
-  --danger-line: 110 40 43;
-  --success: 78 214 155;
-  --success-soft: 12 42 33;
-  --success-line: 30 100 74;
-  --warning: 245 193 92;
-  --warning-soft: 45 34 13;
-  --warning-line: 110 83 28;
-  --info: 128 176 255;
-  --info-soft: 16 33 55;
-  --info-line: 40 78 128;
+  --danger: 252 165 165;
+  --danger-soft: 48 24 22;
+  --danger-line: 110 48 42;
+  --success: 110 231 183;
+  --success-soft: 15 41 33;
+  --success-line: 36 96 76;
+  --warning: 250 205 120;
+  --warning-soft: 48 38 16;
+  --warning-line: 112 86 32;
+  --info: 165 190 255;
+  --info-soft: 22 31 48;
+  --info-line: 50 70 105;
 
-  --ring: 56 205 226;
+  --ring: 197 169 255;
   --overlay: 0 0 0;
 
   --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.5);
-  --shadow-md: 0 4px 16px rgb(0 0 0 / 0.5);
-  --shadow-lg: 0 20px 48px rgb(0 0 0 / 0.65);
+  --shadow-md: 0 4px 16px rgb(0 0 0 / 0.45);
+  --shadow-lg: 0 20px 48px rgb(0 0 0 / 0.6);
 
   color-scheme: dark;
 }
@@ -172,16 +168,16 @@ select option {
   .panel {
     background-color: rgb(var(--surface));
     border: 1px solid rgb(var(--line));
-    border-radius: 10px;
+    border-radius: 12px;
   }
 
   /* Inputs: one height, one radius, one focus ring. */
   .field {
     display: block;
     width: 100%;
-    background-color: rgb(var(--surface-2));
+    background-color: rgb(var(--surface));
     border: 1px solid rgb(var(--line-strong));
-    border-radius: 7px;
+    border-radius: 8px;
     padding: 0.5rem 0.7rem;
     font-size: 0.875rem;
     line-height: 1.45;

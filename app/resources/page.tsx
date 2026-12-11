@@ -11,7 +11,7 @@
 
 import Link from 'next/link';
 import { SiteFooter, SiteHeader } from '@/components/SiteChrome';
-import { ArrowRightIcon, BookIcon, DownloadIcon } from '@/components/icons';
+import { ArrowRightIcon, DownloadIcon } from '@/components/icons';
 import { btnPrimary, btnSecondary, cx } from '@/components/ui';
 
 interface Resource {
@@ -30,15 +30,8 @@ const RESOURCES: Resource[] = [
     title: 'User Tutorial',
     kind: 'PDF',
     meta: '15 pages · complete guide',
-    contains:
-      'The whole application end to end: what nodes, edges and hops are, creating an account, ' +
-      'choosing an expansion depth, reading a running search and its log, understanding every ' +
-      'export file, search history, the AI analyst, plans and payment, light and dark mode, a ' +
-      'troubleshooting table for every message the app can show, and batch or command-line use.',
-    when:
-      'Read it once when you start, then keep it as the reference for anything the interface does ' +
-      'not explain in place. Covers searching, exports, search history, the AI analyst, plans and ' +
-      'payment, light and dark mode, and batch or command-line use.',
+    contains: 'The whole app, end to end, with a fix for each common error.',
+    when: 'Read once, then keep as the reference.',
     primary: true,
   },
   {
@@ -46,26 +39,16 @@ const RESOURCES: Resource[] = [
     title: 'Quick Reference',
     kind: 'PDF',
     meta: '4 pages · desk card',
-    contains:
-      'The search steps, what each expansion depth costs, every status value, the export-file map ' +
-      'with the tool that opens each one, plan limits, the two operational limits, the command ' +
-      'line, and a one-line fix for each common problem.',
-    when:
-      'Print it or keep it open while you run searches. This is the version to have on a second ' +
-      'screen during a long batch.',
+    contains: 'Search steps, hop costs, status values and the file map.',
+    when: 'Keep it open while you work.',
   },
   {
     file: '/downloads/Chemical-Data-Extractor-Export-Formats-Reference.pdf',
     title: 'Export Formats Reference',
     kind: 'PDF',
     meta: '5 pages · data dictionary',
-    contains:
-      'Column-by-column documentation for nodes.csv and edges.csv, what the Excel workbook ' +
-      'contains sheet by sheet, how to load the GraphML, Cypher, Turtle, Parquet and JSON exports, ' +
-      'and a decision table for choosing the right file.',
-    when:
-      'Download it before you write the analysis or import script — it tells you which columns to ' +
-      'join on and which reader to use, so you do not have to guess at the file layout.',
+    contains: 'Column-by-column notes for every export, sheet by sheet.',
+    when: 'Open it before you write an import script.',
   },
   ];
 
@@ -73,15 +56,12 @@ const FAQ = [
   {
     question: 'Where do my own search results come from?',
     answer:
-      'Every completed search lists its own export files in the workspace. Those are generated for ' +
-      'you and are removed from the server about 30 minutes after the search finishes, so download ' +
-      'them straight away. The files on this page are static and never expire.',
+      'Each search lists its own files in the workspace. They are removed about 30 minutes ' +
+      'after the search. The files on this page never expire.',
   },
   {
     question: 'Do I need an account to download these?',
-    answer:
-      'No. These are public documents. An account is only needed to run a search, because searches ' +
-      'are metered against your plan.',
+    answer: 'No. An account is only needed to run a search.',
   },
 ];
 
@@ -92,12 +72,11 @@ export default function ResourcesPage() {
 
       <main className="mx-auto w-full max-w-content flex-1 px-4 py-7 sm:px-6 sm:py-9">
         <div className="max-w-3xl">
-          <h1 className="text-2xl font-semibold tracking-tight text-fg sm:text-[28px] sm:leading-[1.2]">
-            Documentation and downloads
+          <h1 className="text-[26px] font-semibold leading-[1.2] tracking-tight text-fg sm:text-[30px]">
+            Guides
           </h1>
           <p className="mt-2 text-[15px] leading-relaxed text-fg-muted">
-            Guides for using Chemical Data Extractor, and the templates that go with them. Each
-            file below states what it contains and when you would want it.
+            Static downloads. They never expire.
           </p>
         </div>
 
@@ -117,24 +96,9 @@ export default function ResourcesPage() {
                       <h2 className="text-sm font-semibold text-fg">{item.title}</h2>
                       <span className="text-xs text-fg-subtle">{item.meta}</span>
                     </div>
-                    <p className="mt-1 break-all font-mono text-[11px] text-fg-subtle">
-                      {item.file.split('/').pop()}
+                    <p className="mt-1.5 text-sm leading-relaxed text-fg-muted">
+                      {item.contains} <span className="text-fg-subtle">{item.when}</span>
                     </p>
-
-                    <dl className="mt-3 space-y-2 text-sm">
-                      <div className="flex gap-2">
-                        <dt className="w-[4.5rem] shrink-0 text-xs font-medium text-fg-muted">
-                          Contains
-                        </dt>
-                        <dd className="leading-relaxed text-fg-muted">{item.contains}</dd>
-                      </div>
-                      <div className="flex gap-2">
-                        <dt className="w-[4.5rem] shrink-0 text-xs font-medium text-fg-muted">
-                          Download it
-                        </dt>
-                        <dd className="leading-relaxed text-fg-muted">{item.when}</dd>
-                      </div>
-                    </dl>
                   </div>
 
                   <div className="shrink-0 sm:pt-0.5">
@@ -158,7 +122,7 @@ export default function ResourcesPage() {
 
         <section className="mt-10" aria-labelledby="resources-faq">
           <h2 id="resources-faq" className="text-base font-semibold text-fg">
-            Common questions
+            Questions
           </h2>
           <dl className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
             {FAQ.map((entry) => (
@@ -172,21 +136,13 @@ export default function ResourcesPage() {
           </dl>
         </section>
 
-        <div className="mt-10 flex flex-col gap-3 rounded-lg border border-accent-line bg-accent-soft px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-sm text-fg">
-            Ready to try it? The first search takes about a minute.
-          </p>
+        <div className="mt-10 flex flex-col gap-3 rounded-lg bg-accent-soft px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-sm text-fg">Run your first search.</p>
           <Link href="/" className={btnPrimary}>
-            Go to the search workspace
+            Open the workspace
             <ArrowRightIcon className="h-4 w-4" />
           </Link>
         </div>
-
-        <p className="mt-8 flex items-center gap-2 text-xs text-fg-subtle">
-          <BookIcon className="h-4 w-4" />
-          Documentation is regenerated from the application source, so it always matches the
-          version you are running.
-        </p>
       </main>
 
       <SiteFooter />

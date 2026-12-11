@@ -23,7 +23,7 @@ interface HeaderProps {
  */
 function Mark() {
   return (
-    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-accent-line bg-accent-soft">
+    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent-soft">
       <LogoMark className="h-6 w-6" />
     </span>
   );
@@ -43,13 +43,8 @@ export function SiteHeader({ current, nav, accountSlot }: HeaderProps) {
             aria-label="Chemical Data Extractor — home"
           >
             <Mark />
-            <span className="min-w-0">
-              <span className="block truncate text-[15px] font-semibold leading-tight tracking-tight text-fg">
-                Chemical Data Extractor
-              </span>
-              <span className="hidden text-[11px] leading-tight text-fg-subtle sm:block">
-                Scientific knowledge graph
-              </span>
+            <span className="min-w-0 truncate text-[15px] font-semibold tracking-tight text-fg">
+              Chemical Data Extractor
             </span>
           </Link>
 
@@ -109,18 +104,16 @@ export function SiteFooter() {
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <div className="flex items-center gap-2.5">
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-accent-line bg-accent-soft">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent-soft">
                 <LogoMark className="h-[18px] w-[18px]" />
               </span>
               <p className="text-sm font-semibold text-fg">Chemical Data Extractor</p>
             </div>
-            <p className="mt-1 text-xs text-fg-subtle">
-              18 data sources · Multi-hop graph traversal · Enrichment pipeline
-            </p>
+            <p className="mt-1 text-xs text-fg-subtle">Multi-hop scientific graphs</p>
           </div>
           <div className="flex items-center gap-4 text-xs text-fg-subtle">
             <Link href="/resources/" className="link">
-              Documentation &amp; downloads
+              Docs
             </Link>
             <span>
               Built by <span className="font-medium text-fg-muted">Sumanta</span>

@@ -132,15 +132,12 @@ export default function ProgressView({ search, logLines }: Props) {
           the wrong problem. */}
       {search.progress && busyBehindOther && (
         <p className="mx-5 mt-3 text-xs leading-relaxed text-fg-muted">
-          The engine is awake and already running other searches, and all of
-          its slots are taken. This one starts as soon as one frees up — the
-          engine has not failed.
+          The engine is busy with other searches. Yours starts when a slot is free.
         </p>
       )}
       {search.progress && coldStart && !busyBehindOther && (
         <p className="mx-5 mt-3 text-xs leading-relaxed text-fg-muted">
-          The search engine wakes from idle on the first request — this can take
-          up to a minute. Later searches start immediately.
+          The engine wakes from idle. This can take a minute.
         </p>
       )}
 

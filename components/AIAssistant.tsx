@@ -99,9 +99,7 @@ export default function AIAssistant({ searchId, query }: Props) {
         <div className="min-w-0">
           <h2 className="text-sm font-semibold text-fg">AI analyst</h2>
           <p className="mt-0.5 truncate text-xs text-fg-subtle">
-            {query
-              ? `Context: ${query}`
-              : 'Ask about chemistry, targets, or your results'}
+            {query ? `Context: ${query}` : 'Ask about your results'}
           </p>
         </div>
         <span className="mt-0.5 flex shrink-0 items-center gap-1.5 text-[11px] text-fg-subtle">
@@ -122,8 +120,7 @@ export default function AIAssistant({ searchId, query }: Props) {
         {turns.length === 0 && (
           <div className="flex flex-1 items-center justify-center">
             <p className="max-w-[16rem] text-center text-xs leading-relaxed text-fg-subtle">
-              Ask anything about your results — potency comparisons, structural
-              hints, or what to explore next.
+              Ask about potency, structures or what to try next.
             </p>
           </div>
         )}
@@ -161,9 +158,7 @@ export default function AIAssistant({ searchId, query }: Props) {
       {/* Quick prompts — only shown before the first exchange */}
       {turns.length === 0 && !busy && (
         <div className="flex flex-col gap-1.5 px-4 pb-3">
-          <span className="text-[11px] font-semibold uppercase tracking-[0.07em] text-fg-subtle">
-            Try asking
-          </span>
+          <span className="eyebrow">Try asking</span>
           {QUICK_PROMPTS.map((q) => (
             <button
               key={q}
@@ -207,8 +202,7 @@ export default function AIAssistant({ searchId, query }: Props) {
           </button>
         </div>
         <p className="mt-2 text-[11px] leading-relaxed text-fg-subtle">
-          Answers are generated from the current search context. Verify critical
-          values against the exported files before citing them.
+          Check critical values against the exports.
         </p>
       </form>
     </section>

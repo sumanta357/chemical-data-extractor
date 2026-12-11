@@ -15,6 +15,26 @@ import { getMe, authHeaders, type Entitlement } from '@/lib/billing';
 import type { SearchState } from '@/lib/types';
 
 export default function HomePage() {
+  // Did we arrive from a Supabase auth callback (the confirmation link)?
+  //
+  // Read once on mount, before the Supabase client exchanges the link and
+  // strips the params off the URL. A full page load from the mail-link target
+  // then lands on the confirmation panel instead of the home page or a 404.
+  // PKCE callbacks carry ?code=; the implicit flow puts access_token in the
+  // fragment. ?confirmed=1 is the Site URL target.
+  const [fromConfirmationLink, setFromConfirmationLink] = useState(false);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (
+      params.has('code') ||
+      params.get('confirmed') === '1' ||
+      window.location.hash.includes('access_token')
+    ) {
+      setFromConfirmationLink(true);
+    }
+  }, []);
+
   const [search, setSearch] = useState<SearchState | null>(null);
   const [logLines, setLogLines] = useState<string[]>([]);
   const [isRunning, setIsRunning] = useState(false);
@@ -22,33 +42,6 @@ export default function HomePage() {
   const [accountOpen, setAccountOpen] = useState(false);
   const [entitlement, setEntitlement] = useState<Entitlement | null>(null);
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  // Did we arrive from a Supabase auth callback (the confirmation link)?
-  //
-  // Read during the first render, before any effect runs, because the Supabase
-  // client strips these params off the URL as soon as it exchanges them — by
-  // the time an effect looked, the evidence would be gone. Checking the URL
-  // itself also means an ordinary visit costs nothing: no fetch, no session
-  // lookup, no change to how fast the workspace appears.
-  //
-  // PKCE callbacks carry ?code=; the implicit flow puts access_token in the
-  // fragment. Either means "this visit is the result of an auth link".
-  const [fromAuthCallback] = useState(() => {
-    if (typeof window === 'undefined') return false;
-    return (
-      window.location.search.includes('code=') ||
-      window.location.hash.includes('access_token')
-    );
-  });
-
-  const [fromSiteUrlConfirmation] = useState(() => {
-    if (typeof window === 'undefined') return false;
-    const params = new URLSearchParams(window.location.search);
-    // The default Supabase Redirect URL target is the Site URL with this query.
-    // Confirmations work without any dashboard Redirect URL change when the
-    // project's Site URL is the app origin and this parameter is present.
-    return params.get('confirmed') === '1';
-  });
 
   // The callback URL is not proof that the confirmation failed. If the link
   // yields no session -- a PKCE verifier from another browser, cleared storage,
@@ -253,9 +246,6 @@ export default function HomePage() {
   // the session out of the confirmation link. This renders for either entry
   // point: the dashboard Redirect URL (/?confirmed=1) and the dedicated
   // /confirm-email path when it has been added there.
-  const fromConfirmationLink =
-    fromAuthCallback || fromSiteUrlConfirmation;
-
   if (fromConfirmationLink && !callbackUnusable) {
     return (
       <div className="flex min-h-screen flex-col">
@@ -289,24 +279,12 @@ export default function HomePage() {
         {/* Page introduction. Left-aligned and short: this is a tool, so the
             query box stays within one screen of the top. */}
         <div className="max-w-3xl">
-          <h1 className="text-2xl font-semibold tracking-tight text-fg sm:text-[28px] sm:leading-[1.2]">
-            Build a multi-hop knowledge graph from any protein or compound
+          <h1 className="text-[26px] font-semibold leading-[1.2] tracking-tight text-fg sm:text-[30px]">
+            A knowledge graph from any protein or compound
           </h1>
           <p className="mt-2 text-[15px] leading-relaxed text-fg-muted">
-            Chemical Data Extractor traverses public chemistry, proteomics and
-            pathway sources from a single query, then exports the assembled
-            graph as a workbook, CSV, GraphML, Cypher and more.
-          </p>
-          <p className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-subtle">
-            <span className="rounded border border-line bg-surface-2 px-1.5 py-0.5 font-medium">
-              Up to 4 hops
-            </span>
-            <span className="rounded border border-line bg-surface-2 px-1.5 py-0.5 font-medium">
-              15 export files
-            </span>
-            <span className="rounded border border-line bg-surface-2 px-1.5 py-0.5 font-medium">
-              7 formats
-            </span>
+            One query, every connected public source. Export the graph as Excel,
+            CSV, GraphML or Cypher.
           </p>
         </div>
 
@@ -327,19 +305,10 @@ export default function HomePage() {
               {search ? (
                 <ProgressView search={search} logLines={logLines} />
               ) : (
-                <div className="panel px-5 py-8 sm:px-7 sm:py-10">
-                  <h2 className="text-base font-semibold text-fg">
-                    Ready when you are
-                  </h2>
-                  <p className="mt-1.5 max-w-prose text-sm leading-relaxed text-fg-muted">
-                    Enter a protein or compound on the left and run a search. The
-                    engine expands the query across every connected database and
-                    streams its progress here, then lists the files you can
-                    download.
-                  </p>
-                  <p className="mt-5 text-xs text-fg-subtle">
-                    Searches run in parallel. If the engine is already at its
-                    concurrency limit, yours is queued and starts automatically.
+                <div className="panel px-5 py-10 text-center">
+                  <p className="text-sm font-medium text-fg">Nothing here yet</p>
+                  <p className="mt-1 text-sm text-fg-muted">
+                    Run a search. The network and its files appear here.
                   </p>
                 </div>
               )}

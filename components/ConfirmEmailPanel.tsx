@@ -124,10 +124,8 @@ export default function ConfirmEmailPanel({ onNoSession }: Props = {}) {
 
   const body: Record<Phase, string> = {
     checking: 'Checking your confirmation link…',
-    confirmed:
-      'Your email address is verified and you are signed in. This link signed you in for the first time, so you do not need to enter your password again here.',
-    already:
-      'This email address was verified earlier and you are signed in. Nothing more is needed.',
+    confirmed: 'Your email is verified and you are signed in.',
+    already: 'Your email was already verified, and you are signed in.',
     error: '',
   };
 
@@ -167,8 +165,7 @@ export default function ConfirmEmailPanel({ onNoSession }: Props = {}) {
                 Go to sign in
               </Link>
               <p className="mt-3 text-xs leading-relaxed text-fg-subtle">
-                Signing in with the same email address confirms it as well, so
-                a used link is not a dead end.
+                Signing in with the same address confirms it too.
               </p>
             </>
           ) : (
@@ -177,8 +174,7 @@ export default function ConfirmEmailPanel({ onNoSession }: Props = {}) {
                 Start searching
               </Link>
               <p className="mt-3 text-xs leading-relaxed text-fg-subtle">
-                You are signed in on this device only. Use your email and
-                password to sign in anywhere else.
+                Signed in on this device only.
               </p>
             </>
           )}

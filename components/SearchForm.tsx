@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, type FormEvent } from 'react';
-import { ChevronIcon, SearchIcon, SpinnerIcon } from '@/components/icons';
+import { SearchIcon, SpinnerIcon } from '@/components/icons';
 import {
   btnPrimary,
   cx,
@@ -25,10 +25,10 @@ const HOPS = [1, 2, 3, 4] as const;
 /* What one more hop buys you. Shown as the helper under the depth control
    because it is the only genuinely non-obvious choice on this screen. */
 const HOP_NOTES: Record<number, string> = {
-  1: 'Direct relationships only — e.g. Aspirin → COX-1. Fastest.',
-  2: 'One step further — e.g. Aspirin → COX-1 → prostaglandin pathway.',
-  3: 'Deep network — e.g. adds pathway-associated diseases.',
-  4: 'Maximum depth across all databases. Broadest and slowest.',
+  1: 'Direct links only.',
+  2: 'One step further.',
+  3: 'Adds pathway context.',
+  4: 'Deepest. Slowest.',
 };
 
 export default function SearchForm({ onSearch, isRunning }: Props) {
@@ -50,59 +50,6 @@ export default function SearchForm({ onSearch, isRunning }: Props) {
           {isRunning ? 'A search is running' : 'Ready'}
         </span>
       </div>
-
-      {/* Reference material, collapsed by default: it explains the two controls
-          below rather than being part of running a search. */}
-      <details className="group mt-3 rounded-lg border border-line bg-surface-2">
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-xs font-medium text-fg-muted transition-colors hover:text-fg">
-          How it works, and what a hop is
-          <ChevronIcon className="h-4 w-4 shrink-0 transition-transform group-open:rotate-180" />
-        </summary>
-        <div className="border-t border-line px-3 py-3">
-          <ol className="space-y-2 text-xs leading-relaxed text-fg-muted">
-            <li className="flex gap-2">
-              <span className="font-semibold text-accent">1.</span>
-              <span>
-                Enter a <strong className="font-medium text-fg">protein</strong>{' '}
-                (for example &ldquo;tubulin&rdquo; or &ldquo;EGFR&rdquo;) or a{' '}
-                <strong className="font-medium text-fg">compound</strong> (for
-                example &ldquo;Aspirin&rdquo;).
-              </span>
-            </li>
-            <li className="flex gap-2">
-              <span className="font-semibold text-accent">2.</span>
-              <span>
-                Leave the type on <strong className="font-medium text-fg">Auto</strong>{' '}
-                to let the engine detect it, or set it yourself.
-              </span>
-            </li>
-            <li className="flex gap-2">
-              <span className="font-semibold text-accent">3.</span>
-              <span>
-                Choose an <strong className="font-medium text-fg">expansion depth</strong>{' '}
-                — how many relationship steps to follow.
-              </span>
-            </li>
-            <li className="flex gap-2">
-              <span className="font-semibold text-accent">4.</span>
-              <span>
-                Run the search and watch the live log; download the exports when
-                it finishes.
-              </span>
-            </li>
-          </ol>
-          <dl className="mt-3 space-y-1.5 border-t border-line pt-3">
-            {HOPS.map((h) => (
-              <div key={h} className="flex gap-2.5 text-xs">
-                <dt className="w-14 shrink-0 font-mono text-[11px] font-medium text-accent">
-                  {h}-hop
-                </dt>
-                <dd className="leading-relaxed text-fg-muted">{HOP_NOTES[h]}</dd>
-              </div>
-            ))}
-          </dl>
-        </div>
-      </details>
 
       <div className="mt-5">
         <label htmlFor="search-query" className="label">
@@ -163,9 +110,7 @@ export default function SearchForm({ onSearch, isRunning }: Props) {
             </button>
           ))}
         </div>
-        <p className="mt-2 text-xs leading-relaxed text-fg-subtle">
-          {HOP_NOTES[hops]}
-        </p>
+        <p className="mt-2 text-xs text-fg-subtle">{HOP_NOTES[hops]}</p>
       </div>
 
       <button

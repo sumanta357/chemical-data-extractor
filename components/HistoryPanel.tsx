@@ -53,9 +53,7 @@ export default function HistoryPanel({ onViewSearch }: Props) {
         <h2 id="history-heading" className="text-base font-semibold text-fg">
           Search history
         </h2>
-        <p className="text-xs text-fg-subtle">
-          Your 20 most recent searches, newest first
-        </p>
+        <p className="text-xs text-fg-subtle">Last 20 · newest first</p>
       </div>
 
       {loading && (
@@ -76,10 +74,7 @@ export default function HistoryPanel({ onViewSearch }: Props) {
               <p className="text-sm font-medium text-fg">
                 Could not load your search history
               </p>
-              <p className="mt-1 text-sm text-fg-muted">
-                {error} If you are signed in, try again — and check your
-                connection if it keeps failing.
-              </p>
+              <p className="mt-1 text-sm text-fg-muted">{error} Try again.</p>
               <button type="button" onClick={() => void load()} className={`${btnSecondary} mt-3`}>
                 Try again
               </button>
@@ -91,10 +86,7 @@ export default function HistoryPanel({ onViewSearch }: Props) {
       {!loading && !error && searches.length === 0 && (
         <div className="panel mt-4 px-5 py-12 text-center">
           <p className="text-sm font-medium text-fg">No searches yet</p>
-          <p className="mx-auto mt-1.5 max-w-sm text-sm text-fg-muted">
-            Searches you run are listed here with their status, runtime and
-            export count. Run one from the Search tab to get started.
-          </p>
+          <p className="mt-1 text-sm text-fg-muted">Run one from the Search tab.</p>
         </div>
       )}
 
@@ -136,9 +128,7 @@ export default function HistoryPanel({ onViewSearch }: Props) {
 
       {!loading && !error && searches.length > 0 && (
         <p className={cx(note('info'), 'mt-4')}>
-          Opening a past search re-loads its status and log. The export files
-          themselves are deleted from the server about 30 minutes after that
-          search finished.
+          Export files are deleted about 30 minutes after a search finishes.
         </p>
       )}
     </section>

@@ -392,6 +392,92 @@ def load_edges():
     return edges
 
 
+# ── Patents ─────────────────────────────────────────────────────────
+
+PATENT_YEAR_RE = re.compile(r"(?<!\d)(19[5-9]\d|20[0-4]\d)(?!\d)")
+
+
+def _is_patent_node(uid: str, node: dict) -> bool:
+    return "PATENT" in str(node.get(":LABEL", "")).upper() or uid.upper().startswith("PATENT:")
+
+
+def _patent_number(uid: str, node: dict) -> str:
+    return str(
+        node.get("patent_number") or node.get("canonical_id") or uid.split(":", 1)[-1]
+    ).strip()
+
+
+def _patent_year(uid: str, node: dict) -> str:
+    for field in ("publication_year", "priority_date", "synonyms", "name"):
+        match = PATENT_YEAR_RE.search(str(node.get(field, "")))
+        if match:
+            return match.group(1)
+    match = PATENT_YEAR_RE.search(uid)
+    return match.group(1) if match else ""
+
+
+def patent_records(nodes, edges):
+    """Patent nodes joined to the compounds that claim them.
+
+    The patent data sits in the graph as `PATENT:` nodes joined by
+    `PATENTED_IN` edges. It was never written to the workbook, so a
+    downloaded Excel had no patent information at all. Everything here is
+    read from those nodes and edges, never from entity attributes or
+    cross-references, which are often empty.
+
+    Returns (records, by_compound): one record per patent, and a map of
+    compound uid to the patent numbers it is patented in.
+    """
+    pat_to_compounds = defaultdict(set)
+    comp_to_patents = defaultdict(list)
+
+    for e in edges:
+        if str(e.get(":TYPE", "")).upper() != "PATENTED_IN":
+            continue
+        src = e.get(":START_ID", "")
+        tgt = e.get(":END_ID", "")
+        src_node = nodes.get(src, {})
+        tgt_node = nodes.get(tgt, {})
+        # Either direction is possible depending on the connector; accept both.
+        if _is_patent_node(tgt, tgt_node):
+            compound_uid, patent_uid, patent_node = src, tgt, tgt_node
+        elif _is_patent_node(src, src_node):
+            compound_uid, patent_uid, patent_node = tgt, src, src_node
+        else:
+            continue
+        number = _patent_number(patent_uid, patent_node)
+        if not number:
+            continue
+        name = src_node.get("name") or compound_uid
+        pat_to_compounds[patent_uid].add(name)
+        if number not in comp_to_patents[compound_uid]:
+            comp_to_patents[compound_uid].append(number)
+
+    records = []
+    seen = set()
+    for uid, node in nodes.items():
+        if not _is_patent_node(uid, node):
+            continue
+        number = _patent_number(uid, node)
+        if not number or number in seen:
+            continue
+        seen.add(number)
+        records.append({
+            "number": number,
+            "name": node.get("name", ""),
+            "year": _patent_year(uid, node),
+            "jurisdiction": number[:2].upper(),
+            "type": node.get("patent_type", ""),
+            "compounds": sorted(pat_to_compounds.get(uid, ())),
+            "link": node.get("google_patents_url")
+            or f"https://patents.google.com/patent/{number}",
+            "source": node.get("source", ""),
+        })
+
+    records.sort(key=lambda r: (r["year"] or "0000", r["number"]), reverse=True)
+    return records, comp_to_patents
+
+
 # ── Enrichment Functions ────────────────────────────────────────────────────
 
 def enrich_compounds(nodes, edges):
@@ -523,14 +609,15 @@ def img_to_excel(ws, img_path, row, col):
         pass
 
 
-def write_compounds_sheet(wb, compound_nodes, all_nodes):
-    """Sheet 2: All compounds with SMILES, properties, and 2D structure images."""
+def write_compounds_sheet(wb, compound_nodes, all_nodes, patents_by_compound=None):
+    """Sheet 2: All compounds with SMILES, properties, patents and 2D structures."""
+    patents_by_compound = patents_by_compound or {}
     ws = wb.create_sheet("Compounds", 1)
 
     headers = [
         "Name", "SMILES", "Molecular Formula", "Molecular Weight",
         "InChI Key", "IUPAC Name", "PubChem CID", "Source DB",
-        "Bioactivity Summary", "2D Structure"
+        "Bioactivity Summary", "Patents", "2D Structure"
     ]
 
     for col, h in enumerate(headers, 1):
@@ -549,6 +636,7 @@ def write_compounds_sheet(wb, compound_nodes, all_nodes):
         source = node.get(":LABEL", "").replace("COMPOUND:", "").replace("COMPOUND", "").strip()
         bio = node.get("bioactivity_summary", "")
         img_path = node.get("_structure_img", "")
+        patents = ", ".join(patents_by_compound.get(uid, []))
 
         ws.cell(row=row, column=1, value=name)
         ws.cell(row=row, column=2, value=smiles)
@@ -559,14 +647,15 @@ def write_compounds_sheet(wb, compound_nodes, all_nodes):
         ws.cell(row=row, column=7, value=cid)
         ws.cell(row=row, column=8, value=source)
         ws.cell(row=row, column=9, value=bio)
+        ws.cell(row=row, column=10, value=patents)
 
         if img_path:
-            img_to_excel(ws, img_path, row, 10)
+            img_to_excel(ws, img_path, row, 11)
 
         row += 1
 
     style_data(ws, row - 2, len(headers))
-    ws.column_dimensions["J"].width = 22  # Image column
+    ws.column_dimensions["K"].width = 22  # Image column
     auto_width(ws, len(headers) - 1)
 
     print(f"  Sheet 'Compounds': {row - 2} rows")
@@ -666,6 +755,38 @@ def write_publications_sheet(wb, pub_nodes):
     return ws
 
 
+def write_patents_sheet(wb, records):
+    """Sheet: Patents surfaced in this search, with the compounds they cover."""
+    ws = wb.create_sheet("Patents")
+
+    headers = [
+        "Patent Number", "Title / Name", "Year", "Jurisdiction", "Type",
+        "Compound(s)", "Google Patents Link", "Source",
+    ]
+
+    for col, h in enumerate(headers, 1):
+        ws.cell(row=1, column=col, value=h)
+    style_header(ws, len(headers))
+
+    row = 2
+    for rec in records:
+        ws.cell(row=row, column=1, value=rec["number"])
+        ws.cell(row=row, column=2, value=rec["name"])
+        ws.cell(row=row, column=3, value=rec["year"])
+        ws.cell(row=row, column=4, value=rec["jurisdiction"])
+        ws.cell(row=row, column=5, value=rec["type"])
+        ws.cell(row=row, column=6, value=", ".join(rec["compounds"]))
+        ws.cell(row=row, column=7, value=rec["link"])
+        ws.cell(row=row, column=8, value=rec["source"])
+        row += 1
+
+    style_data(ws, row - 2, len(headers))
+    auto_width(ws, len(headers))
+
+    print(f"  Sheet 'Patents': {row - 2} rows")
+    return ws
+
+
 def write_pdb_sheet(wb, nodes, edges):
     """Sheet 4: PDB structures and their protein targets."""
     ws = wb.create_sheet("PDB Structures")
@@ -725,7 +846,7 @@ def write_relations_sheet(wb, nodes, edges):
         "Target ID", "Target Name", "Target Type",
         "Relation Type", "Activity Type", "Activity Value",
         "Units", "pChEMBL", "Mechanism of Action", "Assay ID",
-        "Confidence"
+        "Confidence", "Patent Number", "Patent Link"
     ]
 
     for col, h in enumerate(headers, 1):
@@ -754,6 +875,18 @@ def write_relations_sheet(wb, nodes, edges):
         ws.cell(row=row, column=13, value=e.get("assay_id", ""))
         ws.cell(row=row, column=14, value=e.get("confidence", ""))
 
+        # A PATENTED_IN edge points at a patent node: repeat its number and
+        # link here so the relation table is readable without a join.
+        patent_node = None
+        patent_uid = ""
+        if _is_patent_node(src_id, src_node):
+            patent_uid, patent_node = src_id, src_node
+        elif _is_patent_node(tgt_id, tgt_node):
+            patent_uid, patent_node = tgt_id, tgt_node
+        if patent_node is not None:
+            ws.cell(row=row, column=15, value=_patent_number(patent_uid, patent_node))
+            ws.cell(row=row, column=16, value=patent_node.get("google_patents_url", ""))
+
         row += 1
 
     style_data(ws, row - 2, len(headers))
@@ -766,7 +899,8 @@ def write_relations_sheet(wb, nodes, edges):
 # ── Summary Sheet ───────────────────────────────────────────────────────────
 
 def write_summary_sheet(wb, compound_count, compound_enriched, inhibitor_count,
-                         pub_count, pub_enriched, pdb_count, img_count, runtime):
+                         pub_count, pub_enriched, patent_count, pdb_count,
+                         img_count, runtime):
     """Write a summary/README sheet."""
     ws = wb.create_sheet("Summary", 0)
 
@@ -784,6 +918,7 @@ def write_summary_sheet(wb, compound_count, compound_enriched, inhibitor_count,
         ("Inhibitor/Binder Activities", str(inhibitor_count)),
         ("Publications", str(pub_count)),
         ("Publications with CrossRef Metadata", str(pub_enriched)),
+        ("Patents", str(patent_count)),
         ("PDB Structures", str(pdb_count)),
         ("2D Structure Images Downloaded", str(img_count)),
         ("Runtime", f"{runtime:.1f} seconds"),
@@ -792,17 +927,18 @@ def write_summary_sheet(wb, compound_count, compound_enriched, inhibitor_count,
         ws.cell(row=4 + i, column=1, value=label).font = Font(name="Calibri", size=11, bold=True)
         ws.cell(row=4 + i, column=2, value=value).font = normal_font
 
-    ws.cell(row=14, column=1, value="Sheet Overview").font = section_font
+    ws.cell(row=15, column=1, value="Sheet Overview").font = section_font
     sheets = [
         "Summary — This page",
-        "Compounds — All compounds with SMILES, properties, and 2D structure images",
-        "Inhibitor Activities — Compound → Target inhibition/binding data with Ki/IC50 values",
-        "Publications — Papers with DOIs, authors, abstracts, and citation counts",
-        "PDB Structures — Protein-to-structure mappings with method and resolution",
+        "Compounds — All compounds with SMILES, properties, patents, and 2D images",
+        "Inhibitor Activities — Compound → Target binding data with Ki/IC50 values",
+        "Publications — Papers with DOIs, authors, abstracts, and citations",
+        "Patents — Patent number, name, year, and the compounds they cover",
+        "PDB Structures — Protein-to-structure mappings",
         "All Relations — Complete edge table for all relationships",
     ]
     for i, s in enumerate(sheets):
-        ws.cell(row=15 + i, column=1, value=s).font = normal_font
+        ws.cell(row=16 + i, column=1, value=s).font = normal_font
 
     ws.column_dimensions["A"].width = 40
     ws.column_dimensions["B"].width = 50
@@ -856,6 +992,7 @@ def _run_pipeline(skip_images: bool = False):
     # 5. Count inhibitors
     inhibitor_edges = [e for e in edges if e.get(":TYPE", "") in ("INHIBITS", "BINDS", "ACTIVE_AGAINST")]
     pdb_edges = [e for e in edges if e.get(":TYPE", "") == "HAS_STRUCTURE"]
+    patents, patents_by_compound = patent_records(nodes, edges)
 
     # 6. Write Excel
     print("\n📊 Writing Excel workbook...")
@@ -866,10 +1003,12 @@ def _run_pipeline(skip_images: bool = False):
 
     write_summary_sheet(wb, len(compound_nodes), compound_enriched,
                          len(inhibitor_edges), len(pub_nodes), pub_enriched,
-                         len(pdb_edges), img_count, time.time() - start_time)
-    write_compounds_sheet(wb, compound_nodes, nodes)
+                         len(patents), len(pdb_edges), img_count,
+                         time.time() - start_time)
+    write_compounds_sheet(wb, compound_nodes, nodes, patents_by_compound)
     write_inhibitors_sheet(wb, nodes, edges)
     write_publications_sheet(wb, pub_nodes)
+    write_patents_sheet(wb, patents)
     write_pdb_sheet(wb, nodes, edges)
     write_relations_sheet(wb, nodes, edges)
 
@@ -886,6 +1025,7 @@ def _run_pipeline(skip_images: bool = False):
     print(f"  Compounds      : {len(compound_nodes):3d} ({compound_enriched} with SMILES)")
     print(f"  Inhibitor Edges: {len(inhibitor_edges):3d}")
     print(f"  Publications   : {len(pub_nodes):3d} ({pub_enriched} enriched)")
+    print(f"  Patents        : {len(patents):3d}")
     print(f"  PDB Structures : {len(pdb_edges):3d}")
     print(f"  2D Images      : {img_count:3d}")
     print(f"{'─' * 60}")
