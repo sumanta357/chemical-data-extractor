@@ -28,6 +28,11 @@ export interface SearchState {
   hops: number;
   status: 'queued' | 'running' | 'completed' | 'failed';
   progress: string | null;
+  /** Which of the engine's own pipeline steps is running (1..step_total). */
+  step?: number | null;
+  step_total?: number | null;
+  /** The engine's title for the current step, as it printed it. */
+  step_label?: string | null;
   log: string[];
   export_files: ExportFile[];
   /** Durable archive in Google Cloud Storage, when the engine made one. */
@@ -39,6 +44,12 @@ export interface SearchState {
   remote_engine_url?: string;
   /** Search id on the hosted Python engine */
   remote_search_id?: string;
+  /**
+   * Who created this search, as the browser that ran it identifies itself.
+   * `null` for a search created before ownership was recorded; those stay
+   * readable, matching the engine's guest-tier behaviour.
+   */
+  owner_key?: string | null;
   /** Consecutive failed refreshes against the hosted engine */
   remote_failures?: number;
   /** Epoch ms of the last observed change in remote status/progress/log size */
@@ -53,6 +64,7 @@ export interface SearchState {
 export interface SearchSummary {
   search_id: string;
   query: string;
+  hops?: number | null;
   status: string;
   progress: string | null;
   created_at: string;
@@ -66,6 +78,52 @@ export interface LogResponse {
   offset: number;
   total_lines: number;
   new_lines: string[];
+}
+
+/** One entity in the interactive network view, straight from nodes.csv. */
+export interface GraphNodeData {
+  id: string;
+  label: string;
+  name: string;
+  type: string;
+  color: string;
+  canonical_id: string;
+  cross_references: string;
+  smiles: string;
+  formula: string;
+  molecular_weight: string;
+  bioactivity_summary: string;
+}
+
+export interface GraphEdgeData {
+  source: string;
+  target: string;
+  label: string;
+  relation: string;
+  pchembl: string | null;
+}
+
+export interface GraphNode {
+  data: GraphNodeData;
+}
+
+export interface GraphEdge {
+  data: GraphEdgeData;
+}
+
+/**
+ * The real graph behind a finished search, read from its own nodes.csv and
+ * edges.csv. Capped for the canvas: `truncated` says so, and the totals let
+ * the UI state honestly how much of the network is on screen.
+ */
+export interface SearchGraph {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  node_count: number;
+  edge_count: number;
+  node_total: number;
+  edge_total: number;
+  truncated: boolean;
 }
 
 /** Decision intelligence computed by the engine from the finished graph. */
@@ -93,10 +151,18 @@ export interface DecisionIntel {
     note: string;
   };
   ip: {
-    status: 'green' | 'yellow' | 'red';
+    /**
+     * `insufficient_data` is the honest answer when no patent document was
+     * retrieved: it is not a green light, and it must not be rendered as one.
+     */
+    status: 'green' | 'yellow' | 'red' | 'insufficient_data';
     reason: string;
     patents: Array<{ uid: string; name: string; year: number | null }>;
     caveat: string;
+    /** What was (and was not) searched for this signal. */
+    scope?: string;
+    /** The date the signal was computed, ISO YYYY-MM-DD. */
+    assessed_at?: string;
   };
   dark_literature: {
     patent_count: number;
@@ -127,7 +193,44 @@ export interface DecisionIntel {
     registry: string;
     note: string;
   };
+  toxicity: {
+    statement_count: number;
+    compound_count: number;
+    compounds: Array<{
+      uid: string;
+      name: string;
+      statements: Array<{
+        uid: string;
+        section: string;
+        statement: string;
+        citation: string;
+      }>;
+    }>;
+    reading: string;
+    caveat: string;
+  };
   not_assessed: string[];
+}
+
+/** One patent row, exactly as the export recorded it. */
+export interface PatentRecord {
+  uid: string;
+  number: string;
+  title: string;
+  year: number | null;
+  assignee: string;
+  compound: string;
+  url: string;
+}
+
+/** The patent register for a finished search. */
+export interface SearchPatents {
+  search_id?: string;
+  patent_count: number;
+  compound_count: number;
+  compounds: string[];
+  patents: PatentRecord[];
+  truncated: boolean;
 }
 
 interface MoaEvidence {

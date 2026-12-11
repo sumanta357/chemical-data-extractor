@@ -15,26 +15,6 @@ import { getMe, authHeaders, type Entitlement } from '@/lib/billing';
 import type { SearchState } from '@/lib/types';
 
 export default function HomePage() {
-  // Did we arrive from a Supabase auth callback (the confirmation link)?
-  //
-  // Read once on mount, before the Supabase client exchanges the link and
-  // strips the params off the URL. A full page load from the mail-link target
-  // then lands on the confirmation panel instead of the home page or a 404.
-  // PKCE callbacks carry ?code=; the implicit flow puts access_token in the
-  // fragment. ?confirmed=1 is the Site URL target.
-  const [fromConfirmationLink, setFromConfirmationLink] = useState(false);
-
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (
-      params.has('code') ||
-      params.get('confirmed') === '1' ||
-      window.location.hash.includes('access_token')
-    ) {
-      setFromConfirmationLink(true);
-    }
-  }, []);
-
   const [search, setSearch] = useState<SearchState | null>(null);
   const [logLines, setLogLines] = useState<string[]>([]);
   const [isRunning, setIsRunning] = useState(false);
@@ -42,6 +22,33 @@ export default function HomePage() {
   const [accountOpen, setAccountOpen] = useState(false);
   const [entitlement, setEntitlement] = useState<Entitlement | null>(null);
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // Did we arrive from a Supabase auth callback (the confirmation link)?
+  //
+  // Read during the first render, before any effect runs, because the Supabase
+  // client strips these params off the URL as soon as it exchanges them — by
+  // the time an effect looked, the evidence would be gone. Checking the URL
+  // itself also means an ordinary visit costs nothing: no fetch, no session
+  // lookup, no change to how fast the workspace appears.
+  //
+  // PKCE callbacks carry ?code=; the implicit flow puts access_token in the
+  // fragment. Either means "this visit is the result of an auth link".
+  const [fromAuthCallback] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      window.location.search.includes('code=') ||
+      window.location.hash.includes('access_token')
+    );
+  });
+
+  const [fromSiteUrlConfirmation] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    // The default Supabase Redirect URL target is the Site URL with this query.
+    // Confirmations work without any dashboard Redirect URL change when the
+    // project's Site URL is the app origin and this parameter is present.
+    return params.get('confirmed') === '1';
+  });
 
   // The callback URL is not proof that the confirmation failed. If the link
   // yields no session -- a PKCE verifier from another browser, cleared storage,
@@ -104,6 +111,9 @@ export default function HomePage() {
   );
 
   const startPolling = useCallback((searchId: string) => {
+    // One interval per run: a second search must not leave the previous poller
+    // alive, or the older id keeps overwriting the newer search's state.
+    if (pollingRef.current) clearInterval(pollingRef.current);
     let offset = 0;
     let consecutiveErrors = 0;
 
@@ -198,16 +208,45 @@ export default function HomePage() {
   }, []);
 
   const handleViewSearch = useCallback(async (searchId: string) => {
-    // Owner-scoped like the poll: without the token this 404s and the history
-    // click-through silently loads nothing.
-    fetch(`/api/search/${searchId}`, { headers: await authHeaders() })
-      .then((res) => res.json())
-      .then((data) => {
-        setSearch(data);
-        setLogLines(data.log || []);
+    // Owner-scoped like the poll: without the token this 404s. A 404 is also
+    // what the engine answers once a search is gone (restart, or the 24-hour
+    // export cleanup), and its error body has no `export_files` or `log` —
+    // handing that to the view crashed the page on `lines.length`. So a failed
+    // load is shown as a failed run instead.
+    try {
+      const res = await fetch(`/api/search/${searchId}`, {
+        headers: await authHeaders(),
+      });
+      if (!res.ok) {
+        setSearch({
+          search_id: searchId,
+          query: 'Search unavailable',
+          query_type: 'auto',
+          hops: 0,
+          status: 'failed',
+          progress: 'Not available',
+          log: [],
+          export_files: [],
+          export_dir: '',
+          created_at: new Date().toISOString(),
+          elapsed_seconds: null,
+          error:
+            res.status === 404
+              ? 'This search is no longer available. The server may have restarted, or its export files were deleted 24 hours after it finished.'
+              : `This search could not be loaded (HTTP ${res.status}). Please try again.`,
+        });
+        setLogLines([]);
         setActiveTab('search');
-      })
-      .catch(() => {});
+        return;
+      }
+      const data = await res.json();
+      setSearch(data);
+      setLogLines(data.log || []);
+      setActiveTab('search');
+    } catch {
+      // A network blip should leave what is already on screen alone rather
+      // than replacing it with a half-built state.
+    }
   }, []);
 
   const tabs = (
@@ -246,6 +285,9 @@ export default function HomePage() {
   // the session out of the confirmation link. This renders for either entry
   // point: the dashboard Redirect URL (/?confirmed=1) and the dedicated
   // /confirm-email path when it has been added there.
+  const fromConfirmationLink =
+    fromAuthCallback || fromSiteUrlConfirmation;
+
   if (fromConfirmationLink && !callbackUnusable) {
     return (
       <div className="flex min-h-screen flex-col">
@@ -276,22 +318,35 @@ export default function HomePage() {
       />
 
       <main className="mx-auto w-full max-w-content flex-1 px-4 py-7 sm:px-6 sm:py-9">
-        {/* Page introduction. Left-aligned and short: this is a tool, so the
-            query box stays within one screen of the top. */}
-        <div className="max-w-3xl">
-          <h1 className="text-[26px] font-semibold leading-[1.2] tracking-tight text-fg sm:text-[30px]">
-            A knowledge graph from any protein or compound
-          </h1>
-          <p className="mt-2 text-[15px] leading-relaxed text-fg-muted">
-            One query, every connected public source. Export the graph as Excel,
-            CSV, GraphML or Cypher.
-          </p>
+        {/* Workspace header. Left-aligned and short: this is a tool, so the
+            query box and the results stay within one screen of the top. */}
+        <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
+          <div className="min-w-0">
+            <p className="eyebrow">Research workspace</p>
+            <h1 className="mt-1 text-[24px] font-semibold leading-tight tracking-tight text-fg sm:text-[27px]">
+              Knowledge graph explorer
+            </h1>
+            <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-fg-muted">
+              One query expands across chemistry, proteomics and pathway sources;
+              the assembled graph, its verdict and every export land here.
+            </p>
+          </div>
+          <ul className="flex flex-wrap items-center gap-1.5 text-[11px] text-fg-subtle">
+            {['Up to 4 hops', '19 sources', '15 export formats'].map((chip) => (
+              <li
+                key={chip}
+                className="rounded-md border border-line bg-surface px-2 py-1 font-medium"
+              >
+                {chip}
+              </li>
+            ))}
+          </ul>
         </div>
 
         {activeTab === 'search' && (
-          <div className="mt-7 grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
+          <div className="mt-6 grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
             {/* Query + assistant column */}
-            <div className="space-y-5 lg:col-span-5 xl:col-span-4">
+            <div className="space-y-4 lg:col-span-4 lg:sticky lg:top-[4.5rem] 2xl:col-span-3">
               <SearchForm onSearch={handleSearch} isRunning={isRunning} />
               <AIAssistant
                 searchId={search && search.search_id !== 'error' ? search.search_id : null}
@@ -300,15 +355,57 @@ export default function HomePage() {
             </div>
 
             {/* Output column */}
-            <div className="space-y-5 lg:col-span-7 xl:col-span-8">
+            <div className="space-y-4 lg:col-span-8 2xl:col-span-9">
               {hasResults && <ResultsView search={search!} />}
               {search ? (
                 <ProgressView search={search} logLines={logLines} />
               ) : (
-                <div className="panel px-5 py-10 text-center">
-                  <p className="text-sm font-medium text-fg">Nothing here yet</p>
-                  <p className="mt-1 text-sm text-fg-muted">
-                    Run a search. The network and its files appear here.
+                <div className="panel px-5 py-7 sm:px-7 sm:py-8">
+                  <p className="eyebrow">No search open</p>
+                  <h2 className="mt-1 text-lg font-semibold text-fg">
+                    Start from a target or a compound
+                  </h2>
+                  <p className="mt-1.5 max-w-prose text-sm leading-relaxed text-fg-muted">
+                    Enter a protein or compound on the left. The engine expands it
+                    across every connected source, streams its progress here, then
+                    opens a workspace with the network, verdict, patents and
+                    exports.
+                  </p>
+                  <ol className="mt-5 grid gap-2 sm:grid-cols-3">
+                    {[
+                      {
+                        n: '1',
+                        title: 'Describe the entity',
+                        body: 'A protein such as tubulin, or a compound such as aspirin.',
+                      },
+                      {
+                        n: '2',
+                        title: 'Choose a depth',
+                        body: 'Each extra hop follows one more relationship outward.',
+                      },
+                      {
+                        n: '3',
+                        title: 'Analyse and export',
+                        body: 'Inspect the network, read the verdict, download the graph.',
+                      },
+                    ].map((step) => (
+                      <li
+                        key={step.n}
+                        className="rounded-lg border border-line bg-surface-2 px-3 py-2.5"
+                      >
+                        <span className="font-mono text-[10px] font-semibold text-accent">
+                          0{step.n}
+                        </span>
+                        <p className="mt-1 text-xs font-medium text-fg">{step.title}</p>
+                        <p className="mt-0.5 text-[11px] leading-relaxed text-fg-muted">
+                          {step.body}
+                        </p>
+                      </li>
+                    ))}
+                  </ol>
+                  <p className="mt-4 text-[11px] text-fg-subtle">
+                    Searches run in parallel. If the engine is at its concurrency
+                    limit, yours queues and starts automatically.
                   </p>
                 </div>
               )}

@@ -17,16 +17,20 @@ Run: uvicorn app:app --host 0.0.0.0 --port $PORT
 """
 
 import asyncio
+import hashlib
+import hmac
 import logging
 import os
 import re
+import secrets
 import shutil
 import sys
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote, urlparse
 
 from fastapi import FastAPI, HTTPException, Query, BackgroundTasks, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
@@ -55,6 +59,82 @@ WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
 
 # Persistent runtime logger (stderr/stdout outside poll logs)
 LOG = logging.getLogger("scigraph.runtime")
+
+# ── Signed export links ─────────────────────────────────────────────────────
+# Browser downloads carry a session cookie. Cytoscape's "Network from URL"
+# does not — it fetches the URL with no cookie at all — so a graph cannot be
+# opened directly in Cytoscape without a capability URL. A link is an HMAC over
+# (search_id, filename, expiry) and is minted only for the search's owner.
+EXPORT_LINK_TTL_SECONDS = int(os.environ.get("EXPORT_LINK_TTL_SECONDS", "604800"))
+
+_EXPORT_SIGNING_SECRET = (os.environ.get("EXPORT_SIGNING_SECRET") or "").strip()
+if not _EXPORT_SIGNING_SECRET:
+    # Keep local development working without a configured secret, but say
+    # plainly that links become invalid on restart.
+    _EXPORT_SIGNING_SECRET = secrets.token_urlsafe(32)
+    LOG.warning(
+        "EXPORT_SIGNING_SECRET is not set: signed export links will stop working "
+        "when this process restarts. Set it to keep links valid across restarts."
+    )
+
+
+def _export_link_signature(search_id: str, filename: str, expires_at: int) -> str:
+    payload = f"{search_id}:{filename}:{expires_at}".encode("utf-8")
+    return hmac.new(
+        _EXPORT_SIGNING_SECRET.encode("utf-8"), payload, hashlib.sha256
+    ).hexdigest()
+
+
+def _export_link_is_valid(
+    search_id: str, filename: str, expires_at: int, signature: str
+) -> bool:
+    if expires_at < int(time.time()):
+        return False
+    expected = _export_link_signature(search_id, filename, expires_at)
+    return hmac.compare_digest(expected, signature or "")
+
+
+def _public_origin(http_request: Optional[Request]) -> str:
+    """The origin the *browser* sees, not the one uvicorn sees.
+
+    Render (and every reverse proxy) terminates TLS and forwards the request to
+    uvicorn over plain HTTP, so ``request.base_url`` reports ``http://`` for a
+    site that is actually served over HTTPS. A signed export link minted from
+    that origin points at ``http://…``, and Chrome then refuses the download
+    with "can't be downloaded securely" (its mixed-content download block).
+
+    ``PUBLIC_BASE_URL`` wins when it is set — the reliable answer for hosts that
+    do not forward proxy headers — otherwise the forwarded scheme and host are
+    used, and only then the request's own URL.
+    """
+    configured = (os.environ.get("PUBLIC_BASE_URL") or "").strip().rstrip("/")
+    if configured:
+        parsed = urlparse(configured)
+        if (
+            parsed.scheme in ("http", "https")
+            and parsed.netloc
+            and parsed.path in ("", "/")
+        ):
+            return configured
+
+    if http_request is None:
+        return ""
+
+    def _first_header(name: str) -> str:
+        raw = http_request.headers.get(name) or ""
+        return raw.split(",")[0].strip()
+
+    scheme = _first_header("x-forwarded-proto") or http_request.url.scheme or "http"
+    if scheme not in ("http", "https"):
+        scheme = http_request.url.scheme or "http"
+    host = (
+        _first_header("x-forwarded-host")
+        or http_request.headers.get("host")
+        or http_request.url.netloc
+    ).strip()
+    if not host:
+        return ""
+    return f"{scheme}://{host}".rstrip("/")
 LOG.setLevel(logging.DEBUG)
 if not LOG.handlers:
     h = logging.StreamHandler(sys.stderr)
@@ -78,8 +158,8 @@ except Exception as _billing_import_error:  # pragma: no cover - defensive
 
 
 # ── Durable export storage (optional layer) ──────────────────────────────────
-# Exports are written to local disk and swept about half an hour after a search
-# finishes, so nothing a user ran is still there tomorrow. With GCS_BUCKET and
+# Exports are written to local disk and swept 24 hours after a search finishes,
+# so nothing a user ran is still there a day later. With GCS_BUCKET and
 # GOOGLE_APPLICATION_CREDENTIALS_JSON set, every completed search is also
 # archived to Google Cloud Storage and given a durable link. Unset, the search
 # path is unchanged.
@@ -489,6 +569,12 @@ class SearchStatus(BaseModel):
     query: str
     status: str  # queued | running | completed | failed
     progress: Optional[str] = None
+    # Which of the engine's own pipeline steps is running (1..step_total), and
+    # the title the engine printed for it. Taken from the engine's output, so
+    # the UI shows the work that is actually happening rather than a guess.
+    step: Optional[int] = None
+    step_total: Optional[int] = None
+    step_label: Optional[str] = None
     log: list[str] = []
     export_files: list[dict] = []
     created_at: str = ""
@@ -510,10 +596,14 @@ class SearchStatus(BaseModel):
 # Both limits are set generously for the memory-constrained free tier, where a
 # large query is slow rather than hung and a premature kill throws away real
 # work: a genuinely dead process is rare, and the ceiling still guarantees a
-# search slot is released.
+# search slot is released. Both limits read from the environment so a host sets
+# its own budget rather than living with a number compiled in for a smaller one.
+# MAX_SEARCH_SECONDS = 0 removes the wall clock entirely: a search that keeps
+# printing or burning CPU then runs until it finishes, however long it takes.
+# The idle detector still applies, so a genuinely wedged engine is cleaned up.
 STALL_POLL_SECONDS = 10.0
-STALL_TIMEOUT = 1500.0
-MAX_SEARCH_SECONDS = 3000.0
+STALL_TIMEOUT = float(os.environ.get("STALL_TIMEOUT_SECONDS", "1500"))
+MAX_SEARCH_SECONDS = float(os.environ.get("MAX_SEARCH_SECONDS", "3000"))
 
 
 def _process_cpu_seconds(pid: int) -> Optional[float]:
@@ -567,7 +657,7 @@ def _is_stalled(quiet_for: float, running_for: float) -> bool:
     a process can spin without ever printing, and a search must not hold a
     search slot for ever.
     """
-    if running_for >= MAX_SEARCH_SECONDS:
+    if MAX_SEARCH_SECONDS > 0 and running_for >= MAX_SEARCH_SECONDS:
         return True
     return quiet_for >= STALL_TIMEOUT
 
@@ -653,11 +743,16 @@ async def _run_search_locked(search_id: str, query: str, query_type: str, hops: 
         stall_detected = False
         output_generation = 0
 
+        log_filter = _UserLogFilter()
+
         async def _read_output():
             nonlocal output_generation
             async for raw_line in process.stdout:
                 output_generation += 1
                 line = raw_line.decode("utf-8", errors="replace").rstrip("\n\r")
+                if not log_filter.keep(line):
+                    LOG.warning("engine[%s] internal: %s", search_id, line)
+                    continue
                 state["log"].append(line)
                 _update_progress(state, line)
 
@@ -683,29 +778,53 @@ async def _run_search_locked(search_id: str, query: str, query_type: str, hops: 
 
         if stall_detected:
             quiet_for = time.monotonic() - quiet_since
-            LOG.error("search subprocess stalled (no output for %.0fs, no CPU "
-                      "advance, ran %.0fs) — killing pid=%s",
-                      quiet_for, time.monotonic() - started_monotonic, process.pid)
+            ran_for = time.monotonic() - started_monotonic
+            # Two rules can trip this, and they mean opposite things. The ceiling
+            # fires while the engine is still busy, so reporting silence then
+            # would name a cause the watchdog never observed.
+            hit_ceiling = MAX_SEARCH_SECONDS > 0 and ran_for >= MAX_SEARCH_SECONDS
+            LOG.error("search subprocess killed (%s) after %.0fs, quiet for %.0fs "
+                      "— pid=%s",
+                      "time limit" if hit_ceiling else "no progress",
+                      ran_for, quiet_for, process.pid)
             try:
                 process.kill()
             except ProcessLookupError:
                 pass
             read_task.cancel()
             state["status"] = "failed"
-            state["error"] = (
-                "This search was stopped because the engine stopped making progress. "
-                f"It either printed nothing for {STALL_TIMEOUT / 60:g} minutes while using "
-                f"no CPU, or it ran past the {MAX_SEARCH_SECONDS / 60:g}-minute time limit "
-                "for a single query. That normally means the free container could not keep "
-                "up with this particular query rather than anything being broken. Running it "
-                "again often works; the Render Starter plan (1GB) is the permanent fix."
-            )
-            state["progress"] = "Failed: engine stalled"
-            state["log"].append(
-                f"[engine] no output for {quiet_for:.0f}s with no CPU advance "
-                f"({time.monotonic() - started_monotonic:.0f}s total) — subprocess "
-                "killed. This was a slow query on a small container, not an engine fault."
-            )
+            if hit_ceiling:
+                state["error"] = (
+                    "This search was stopped because it ran past the "
+                    f"{MAX_SEARCH_SECONDS / 60:g}-minute time limit for a single query. "
+                    "The engine was still working when it was stopped, so nothing is "
+                    "broken — this query is just larger than this container finishes "
+                    "inside that budget. Raise MAX_SEARCH_SECONDS (or set it to 0 for no "
+                    "time limit) to let it run to completion, or ask for fewer hops."
+                )
+            else:
+                state["error"] = (
+                    "This search was stopped because the engine stopped making progress: "
+                    f"it printed nothing for {STALL_TIMEOUT / 60:g} minutes while using "
+                    "no CPU. That is a wedged engine rather than a slow query — run it "
+                    "again, and if it repeats the log above shows the step it died in."
+                )
+            state["progress"] = (
+                "Failed: time limit reached" if hit_ceiling
+                else "Failed: engine stalled")
+            if hit_ceiling:
+                state["log"].append(
+                    f"[engine] stopped at the {MAX_SEARCH_SECONDS / 60:g}-minute time "
+                    f"limit ({ran_for:.0f}s total) while still working — subprocess "
+                    "killed. The query outran the time budget, it did not crash. Set "
+                    "MAX_SEARCH_SECONDS=0 to remove the limit."
+                )
+            else:
+                state["log"].append(
+                    f"[engine] no output for {quiet_for:.0f}s with no CPU advance "
+                    f"({ran_for:.0f}s total) — subprocess killed. The engine wedged "
+                    "rather than running long."
+                )
             state["elapsed_seconds"] = time.time() - start_time
             _save_search(state)
             _discard_failed_export(export_dir)
@@ -732,8 +851,12 @@ async def _run_search_locked(search_id: str, query: str, query_type: str, hops: 
                     cwd=str(ENGINE_DIR),
                 )
                 assert enrich_proc.stdout is not None
+                enrich_filter = _UserLogFilter()
                 async for raw_line in enrich_proc.stdout:
                     line = raw_line.decode("utf-8", errors="replace").rstrip("\n\r")
+                    if not enrich_filter.keep(line):
+                        LOG.warning("enrich[%s] internal: %s", search_id, line)
+                        continue
                     state["log"].append(line)
                     if "Enriching compounds" in line:
                         state["progress"] = "🧪 " + line.strip()[:80]
@@ -755,7 +878,7 @@ async def _run_search_locked(search_id: str, query: str, query_type: str, hops: 
             # --- Finalize ---
             state["status"] = "completed"
             state["elapsed_seconds"] = time.time() - start_time
-            state["export_files"] = _list_export_files(export_dir)
+            state["export_files"] = _list_export_files(export_dir, search_id)
             # Archive before saving, so the durable link is present in the state
             # the very first completed poll sees. Best-effort by construction —
             # upload_search_exports swallows its own failures, because a
@@ -776,7 +899,11 @@ async def _run_search_locked(search_id: str, query: str, query_type: str, hops: 
             _record_search_usage(search_id)
         else:
             state["status"] = "failed"
-            state["error"] = f"Process exited with code {rc}"
+            state["error"] = (
+                "The engine stopped before it finished, which is a fault on our "
+                f"side rather than a problem with your query (exit code {rc}). "
+                "Run the search again — the log above shows how far it got."
+            )
             _discard_failed_export(export_dir)
             state["elapsed_seconds"] = time.time() - start_time
             _save_search(state)
@@ -789,11 +916,60 @@ async def _run_search_locked(search_id: str, query: str, query_type: str, hops: 
         _discard_failed_export(export_dir)
 
 
+class _UserLogFilter:
+    """Decide whether one engine output line belongs in the customer's log.
+
+    A Python traceback or a missing wheel is an operator problem: it needs a
+    `pip install`, not a chemist's attention, and printing it in the run log of
+    a paid search suggests the product is broken when it is really the build.
+    Those lines go to the server log for whoever runs the container; the search
+    itself reports the same failure, in words, through `error`. Everything the
+    engine prints about the actual work is kept — including warnings, which a
+    user does need to see.
+    """
+
+    _TRACEBACK_START = "Traceback (most recent call last)"
+    _FRAME = re.compile(r'^\s+File "')
+    _EXCEPTION = re.compile(r"^[A-Za-z_][\w.]*(Error|Exception):")
+    _ADVICE = ("Missing critical dependencies", "Please run: pip install")
+
+    def __init__(self) -> None:
+        self._in_traceback = False
+
+    def keep(self, line: str) -> bool:
+        if self._TRACEBACK_START in line:
+            self._in_traceback = True
+            return False
+        if self._in_traceback:
+            # Frames and echoed source are indented; the first unindented line
+            # ends the traceback and is the exception itself, judged below.
+            if line[:1].isspace() or not line.strip():
+                return False
+            self._in_traceback = False
+        if any(marker in line for marker in self._ADVICE):
+            return False
+        if self._FRAME.match(line) or self._EXCEPTION.match(line.strip()):
+            return False
+        return True
+
+
+# `── Step 2/6: Entity Resolution & Deduplication` — the engine's own step
+# headers. Parsing them means the UI can show which part of the pipeline is
+# running without inventing phases the engine does not have.
+_STEP_HEADER = re.compile(r"──\s*Step\s+(\d+)\s*/\s*(\d+):\s*(.+)$")
+# The engine also prints bare section headers, e.g. "[3/6] ENTITIES & ...".
+_SECTION_HEADER = re.compile(r"^\s*\[(\d+)\s*/\s*(\d+)\]\s*(.+)$")
+
+
 def _update_progress(state: dict, line: str):
-    if ("[1/6]" in line or "[2/6]" in line or "[3/6]" in line
-            or "[4/6]" in line or "[5/6]" in line or "[6/6]" in line):
+    step = _STEP_HEADER.search(line) or _SECTION_HEADER.search(line)
+    if step:
+        state["step"] = int(step.group(1))
+        state["step_total"] = int(step.group(2))
+        state["step_label"] = step.group(3).strip().rstrip(":")
         state["progress"] = line.strip()
-    elif "╔══ Hop" in line:
+        return
+    if "╔══ Hop" in line:
         state["progress"] = line.strip()
     elif "Pipeline finished" in line or "finished successfully" in line:
         state["progress"] = "✅ Complete!"
@@ -801,8 +977,13 @@ def _update_progress(state: dict, line: str):
         state["progress"] = f"⚠️ {line.strip()[:100]}"
 
 
-def _list_export_files(export_dir: str) -> list[dict]:
-    """List files in the export directory. Directory missing means nothing to list."""
+def _list_export_files(export_dir: str, search_id: str = "") -> list[dict]:
+    """List files in the export directory. Directory missing means nothing to list.
+
+    The `url` carries the search id because a download needs it: the export
+    route accepts a signed link or the search's owner, and neither can be
+    resolved from a bare filename.
+    """
     files: list[dict] = []
     path = Path(export_dir)
     if not path.exists():
@@ -817,7 +998,10 @@ def _list_export_files(export_dir: str) -> list[dict]:
                 "name": f.name,
                 "size_bytes": st.st_size,
                 "size_display": _format_size(st.st_size),
-                "url": f"/api/exports/{f.name}",
+                "url": (
+                    f"/api/exports/{f.name}?search_id={search_id}"
+                    if search_id else f"/api/exports/{f.name}"
+                ),
             })
     return files
 
@@ -939,7 +1123,10 @@ async def start_search(request: SearchRequest, background_tasks: BackgroundTasks
         "export_files": [],
         "export_dir": export_dir,
         "owner_user_id": user["id"] if user else None,
-        "created_at": datetime.utcnow().isoformat(),
+        # Timezone-aware UTC: the browser parses this string directly, and a
+        # naive timestamp is read as *local* time there, which shifted every
+        # history entry by the viewer's UTC offset.
+        "created_at": datetime.now(timezone.utc).isoformat(),
         "elapsed_seconds": None,
         "error": None,
     }
@@ -972,7 +1159,8 @@ async def get_search_status(search_id: str, http_request: Request = None):
     _require_search_owner(search_id, state, http_request)
 
     if state.get("status") == "completed" and not state.get("export_files"):
-        state["export_files"] = _list_export_files(state.get("export_dir", ""))
+        state["export_files"] = _list_export_files(
+            state.get("export_dir", ""), search_id)
         _save_search(state)
 
     # Purge cached state that is no longer useful.
@@ -1024,43 +1212,50 @@ async def get_search_graph(search_id: str, http_request: Request = None):
     if not nodes_file.exists() or not edges_file.exists():
         raise HTTPException(status_code=404, detail="Graph data not available yet")
 
-    # `:LABEL` is a semicolon list such as "Entity;Compound", so the map is
-    # looked up per segment. Matching the whole string sent every node to the
-    # grey default, which made the graph look colourless and unrelated.
     COLOR_MAP = {
-        "COMPOUND": "#4f46e5", "LIGAND": "#4f46e5", "DRUG": "#4f46e5",
-        "PROTEIN": "#dc2626", "TARGET": "#dc2626", "ENZYME": "#dc2626",
-        "STRUCTURE": "#059669", "PDB": "#059669",
-        "GENE": "#7c3aed", "PATHWAY": "#d97706",
-        "PATENT": "#b45309", "PUBLICATION": "#0891b2",
-        "DISEASE": "#db2777",
+        "COMPOUND": "#3b82f6", "LIGAND": "#3b82f6",  # Blue
+        "PROTEIN": "#ef4444", "TARGET": "#ef4444",    # Red
+        "STRUCTURE": "#22c55e", "PDB": "#22c55e",      # Green
+        "ENZYME": "#f97316",                            # Orange
+        "GENE": "#a855f7", "PATHWAY": "#eab308",       # Purple, Yellow
     }
 
-    def _primary_label(raw: str) -> str:
-        for part in str(raw).split(";"):
-            clean = part.strip().upper()
-            if clean and clean != "ENTITY":
-                return clean
-        return "OTHER"
+    # A hop-4 graph can hold thousands of entities; a browser canvas cannot draw
+    # that usefully and nobody can read it. The CSV is already ordered by the
+    # engine's relevance score, so the first N are the ones worth showing — the
+    # rest stay in the downloadable exports, and the response says so.
+    node_limit, edge_limit = 450, 1200
 
     nodes: list[dict] = []
+    node_total = 0
+    kept: set[str] = set()
     try:
         with open(nodes_file, "r", encoding="utf-8", newline="") as f:
             for row in _csv.DictReader(f):
                 uid = row.get("uid:ID", "").strip()
                 if not uid:
                     continue
-                label = _primary_label(row.get(":LABEL", "Other"))
-                name = row.get("name", uid)
-                color = COLOR_MAP.get(label, "#78716c")
+                node_total += 1
+                if len(nodes) >= node_limit:
+                    continue
+                kept.add(uid)
+                raw_label = (row.get(":LABEL") or "Other").strip()
+                # "Entity;Compound" -> "Compound": the useful half of the label.
+                kind = raw_label.split(";")[-1] or "Other"
+                name = (row.get("name") or uid).strip()
                 nodes.append({
                     "data": {
                         "id": uid,
-                        "label": name[:60],
-                        "type": label,
-                        "color": color,
-                        "smiles": row.get("smiles", ""),
-                        "formula": row.get("formula", ""),
+                        "label": name[:48],
+                        "name": name,
+                        "type": kind,
+                        "color": COLOR_MAP.get(kind.upper(), "#6b7280"),
+                        "canonical_id": (row.get("canonical_id") or "").strip(),
+                        "cross_references": (row.get("cross_references") or "").strip(),
+                        "smiles": (row.get("smiles") or "").strip(),
+                        "formula": (row.get("formula") or "").strip(),
+                        "molecular_weight": (row.get("molecular_weight") or "").strip(),
+                        "bioactivity_summary": (row.get("bioactivity_summary") or "").strip()[:160],
                     }
                 })
     except OSError as e:
@@ -1068,6 +1263,7 @@ async def get_search_graph(search_id: str, http_request: Request = None):
         raise HTTPException(status_code=500, detail="Graph node read error")
 
     edges: list[dict] = []
+    edge_total = 0
     try:
         with open(edges_file, "r", encoding="utf-8", newline="") as f:
             for row in _csv.DictReader(f):
@@ -1075,16 +1271,25 @@ async def get_search_graph(search_id: str, http_request: Request = None):
                 tgt = row.get(":END_ID", "").strip()
                 if not src or not tgt:
                     continue
+                edge_total += 1
+                # An edge to a node outside the window would draw a line to
+                # nowhere, so only edges between shown entities are returned.
+                if src not in kept or tgt not in kept:
+                    continue
+                if len(edges) >= edge_limit:
+                    continue
                 rel = row.get(":TYPE", "interacts")
                 activity = row.get("activity_type", "")
                 value = row.get("activity_value", "")
-                edge_label = f"{activity}={value}" if value else rel
+                units = row.get("units", "")
+                edge_label = f"{activity} {value} {units}".strip() if value else rel
                 edges.append({
                     "data": {
                         "source": src,
                         "target": tgt,
-                        "label": edge_label[:40],
+                        "label": edge_label[:48],
                         "relation": rel,
+                        "pchembl": row.get("pchembl_value", "") or None,
                     }
                 })
     except OSError as e:
@@ -1096,7 +1301,51 @@ async def get_search_graph(search_id: str, http_request: Request = None):
         "edges": edges,
         "node_count": len(nodes),
         "edge_count": len(edges),
+        "node_total": node_total,
+        "edge_total": edge_total,
+        "truncated": len(nodes) < node_total or len(edges) < edge_total,
     }
+
+
+@app.get("/api/search/{search_id}/patents")
+async def search_patents(search_id: str, http_request: Request = None):
+    """The patents behind a finished search, as a readable list.
+
+    The graph is where patents were technically present but practically
+    invisible: hundreds of grey dots, no numbers, no links. This returns the
+    same rows the workbook carries, newest first, so the results screen can
+    show what was found without a download.
+    """
+    import csv as _csv
+
+    if _decision is None:
+        raise HTTPException(status_code=501, detail="Patent register unavailable")
+
+    state = searches.get(search_id)
+    if not state:
+        raise HTTPException(status_code=404, detail="Search not found")
+    _require_search_owner(search_id, state, http_request)
+
+    export_dir = Path(state.get("export_dir", ""))
+    if not _export_dir_is_safe(str(export_dir)):
+        raise HTTPException(status_code=404, detail="Patent data not available yet")
+    nodes_file = export_dir / "nodes.csv"
+    edges_file = export_dir / "edges.csv"
+    if not nodes_file.exists() or not edges_file.exists():
+        raise HTTPException(status_code=404, detail="Patent data not available yet")
+
+    def rows(path: Path) -> list:
+        with open(path, "r", encoding="utf-8", newline="") as handle:
+            return list(_csv.DictReader(handle))
+
+    try:
+        nodes = rows(nodes_file)
+        edges = rows(edges_file)
+    except OSError as e:
+        LOG.warning("Failed to read patents for search_id=%s: %s", search_id, e)
+        raise HTTPException(status_code=500, detail="Patent read error")
+
+    return {"search_id": search_id, **_decision.patent_register(nodes, edges)}
 
 
 @app.get("/api/search/{search_id}/decision-intel")
@@ -1165,9 +1414,91 @@ async def search_cloud_link(search_id: str, http_request: Request = None):
     }
 
 
+@app.get("/api/search/{search_id}/export-link")
+async def search_export_link(
+    search_id: str,
+    filename: str = Query(..., alias="file", min_length=1),
+    base_url: Optional[str] = Query(None),
+    http_request: Request = None,
+):
+    """Mint a signed, expiring URL for one export file.
+
+    This is what makes "open directly in Cytoscape" possible: Cytoscape imports
+    a network from a URL but cannot send the browser's session cookie, so the
+    owner asks this endpoint for a capability URL and pastes that into
+    File -> Import -> Network from URL.
+    """
+    state = searches.get(search_id)
+    if not state:
+        raise HTTPException(status_code=404, detail="Search not found")
+    _require_search_owner(search_id, state, http_request)
+
+    filename = filename.strip()
+    if not filename or filename in (".", ".."):
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    if Path(filename).parts != (filename,):
+        raise HTTPException(status_code=400, detail="Invalid filename")
+
+    export_dir = Path(state.get("export_dir", ""))
+    target = export_dir / filename
+    if not target.is_file():
+        raise HTTPException(
+            status_code=404, detail=f"File not found: {filename}"
+        )
+
+    origin = (base_url or "").strip().rstrip("/")
+    if origin:
+        # Only a bare web origin is accepted, so a link can never be minted
+        # that points somewhere the owner did not intend.
+        parsed = urlparse(origin)
+        if (
+            parsed.scheme not in ("http", "https")
+            or not parsed.netloc
+            or parsed.path not in ("", "/")
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="base_url must be an http(s) origin, e.g. https://app.example.com",
+            )
+    else:
+        origin = _public_origin(http_request)
+
+    expires_at = int(time.time()) + EXPORT_LINK_TTL_SECONDS
+    signature = _export_link_signature(search_id, filename, expires_at)
+    path = (
+        f"/api/exports/{quote(filename)}?search_id={quote(search_id)}"
+        f"&expires={expires_at}&signature={signature}"
+    )
+    return {
+        "file": filename,
+        "path": path,
+        "url": f"{origin}{path}" if origin else path,
+        "expires_at": expires_at,
+        "expires_in": EXPORT_LINK_TTL_SECONDS,
+    }
+
+
 @app.get("/api/exports/{filename:path}")
-async def download_export(filename: str, search_id: Optional[str] = Query(None)):
-    """Download an export file. Optionally specify a search_id to find the right directory."""
+async def download_export(
+    filename: str,
+    search_id: Optional[str] = Query(None),
+    expires: Optional[int] = Query(None),
+    signature: Optional[str] = Query(None),
+    http_request: Request = None,
+):
+    """Download an export file.
+
+    Two ways in, and no third:
+      * a signed link (search_id + expires + signature), which is how Cytoscape
+        and notebooks fetch a result — neither carries a session;
+      * the search's owner, signed in.
+
+    Every export lives inside one search's directory, so a request with neither
+    is refused rather than scanning every account's directory for a file of
+    that name.
+    """
     filename = filename.strip()
     if not filename or filename in (".", ".."):
         raise HTTPException(status_code=400, detail="Invalid filename")
@@ -1175,28 +1506,49 @@ async def download_export(filename: str, search_id: Optional[str] = Query(None))
     if safe.parts != (filename,):
         raise HTTPException(status_code=400, detail="Invalid filename")
 
-    file_path: Optional[Path] = None
-    if search_id:
-        state = searches.get(search_id)
-        if state:
-            file_path = Path(state.get("export_dir", "")) / filename
+    if not search_id:
+        raise HTTPException(
+            status_code=403,
+            detail="Use a signed export link, or sign in as the search's owner.",
+        )
+
+    state = searches.get(search_id)
+    if state is None:
+        raise HTTPException(status_code=404, detail=f"File not found: {filename}")
+
+    if expires is not None or signature:
+        if expires is None or not signature:
+            raise HTTPException(
+                status_code=403,
+                detail="A signed link needs search_id, expires and signature.",
+            )
+        if not _export_link_is_valid(search_id, filename, expires, signature):
+            raise HTTPException(
+                status_code=403,
+                detail="This export link has expired or is not valid for this file.",
+            )
     else:
-        for s in searches.values():
-            candidate = Path(s.get("export_dir", "")) / filename
-            if candidate.exists() and candidate.is_file():
-                file_path = candidate
-                break
-    if file_path is None:
-        candidate = EXPORTS_DIR / filename
-        if candidate.exists() and candidate.is_file():
-            file_path = candidate
-    if file_path is None or not file_path.exists() or not file_path.is_file():
+        # A present, valid signature is proof on its own; without one the caller
+        # has to be the account the search belongs to.
+        _require_search_owner(search_id, state, http_request)
+
+    file_path = Path(state.get("export_dir", "")) / filename
+    if not _export_dir_is_safe(str(state.get("export_dir", ""))):
+        raise HTTPException(status_code=404, detail=f"File not found: {filename}")
+    if not file_path.exists() or not file_path.is_file():
         raise HTTPException(status_code=404, detail=f"File not found: {filename}")
 
     return FileResponse(
         path=str(file_path),
         filename=filename,
         media_type=_guess_mime(filename),
+        headers={
+            # The file is private to this search; never let a shared cache hold
+            # it, and never let a browser guess a different type and render a
+            # downloaded graph as a page.
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 
@@ -1245,6 +1597,7 @@ async def list_searches(limit: int = Query(20, ge=1, le=100),
         mine.append({
             "search_id": s["search_id"],
             "query": s["query"],
+            "hops": s.get("hops"),
             "status": s["status"],
             "progress": s["progress"],
             "created_at": s["created_at"],
@@ -1276,13 +1629,18 @@ STATIC_DIR = Path(
 
 # ── AI Analyst (ported from app/api/analyze/route.ts) ────────────────────────
 
-# Built-in provider keys (user-supplied, committed by explicit request so the
-# deployed app works with zero environment configuration). Env vars override.
-# NOTE: keep the repository private; anyone who can read this file can use
-# these keys. If the repo ever goes public, rotate them in their consoles.
-DEFAULT_AGENTROUTER_KEY = "sk-W0U5Yo0MM3wbY3xB0ZpS1f19iyABhATRCBK7N3hyJYjbF6ez"
-DEFAULT_GEMINI_KEY = "AQ.Ab8RN6KLITc78xyz1ke-xlDGzavLpKWrka-gmVcHlkI8njvDJA"
-DEFAULT_OPENCODE_KEY = "sk-y2338SzSUvBqPKHmjQ75DbWY0D78CfTbzl6jcBqMnthziB0XaEmGI9QJ6a6IpOum"
+# Provider keys come from the environment only.
+#
+# They used to be committed here as built-in fallbacks "so the deployed app
+# works with zero environment configuration". That put live credentials in a
+# public repository history, and deleting them from HEAD does not revoke them:
+# each key must also be rotated in its provider console. A deployment that has
+# been given no key now reports the analyst as unconfigured (HTTP 503) instead
+# of spending a credential nobody can see.
+#
+#   OPENCODE_API_KEY        OpenCode Zen
+#   AGENTROUTER_API_KEY     AgentRouter
+#   GEMINI_API_KEY          Google AI Studio (GOOGLE_AI_STUDIO_API_KEY also read)
 
 _COOLDOWN_S = 300.0  # 5 minutes
 _provider_cooldowns: dict[str, float] = {}
@@ -1339,7 +1697,7 @@ def _get_providers() -> list[dict]:
     # "OpenCode's free tier can only be used from within OpenCode", and
     # deepseek-v4-flash-free answers 400 "Model is unavailable". Listing them
     # cost three dead round-trips on every request and then failed anyway.
-    oc_key = os.environ.get("OPENCODE_API_KEY") or DEFAULT_OPENCODE_KEY
+    oc_key = (os.environ.get("OPENCODE_API_KEY") or "").strip()
     if oc_key:
         oc_models = [os.environ.get("OPENCODE_MODEL") or "space-bunny-free"]
         for model in oc_models:
@@ -1361,7 +1719,7 @@ def _get_providers() -> list[dict]:
 
     # AgentRouter (OpenAI-compatible). Datacenter IPs are usually rejected,
     # so in production this trips the breaker and the next provider takes over.
-    ar_key = os.environ.get("AGENTROUTER_API_KEY") or DEFAULT_AGENTROUTER_KEY
+    ar_key = (os.environ.get("AGENTROUTER_API_KEY") or "").strip()
     if ar_key:
         providers.append(
             {
@@ -1379,8 +1737,8 @@ def _get_providers() -> list[dict]:
     gemini_key = (
         os.environ.get("GEMINI_API_KEY")
         or os.environ.get("GOOGLE_AI_STUDIO_API_KEY")
-        or DEFAULT_GEMINI_KEY
-    )
+        or ""
+    ).strip()
     if gemini_key:
         providers.append(
             {
@@ -2589,6 +2947,7 @@ def _guess_mime(filename: str) -> str:
         ".json": "application/json",
         ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         ".graphml": "application/xml",
+        ".cyjs": "application/json",
         ".ttl": "text/turtle",
         ".cypher": "text/plain",
         ".parquet": "application/octet-stream",
@@ -2603,9 +2962,11 @@ def _guess_mime(filename: str) -> str:
 
 # ── Storage Management ───────────────────────────────────────────────────────
 
-MAX_STORAGE_MB = int(os.environ.get("MAX_STORAGE_MB", "500"))
+# Retention and the exports disk cap are both env-overridable so a deployment
+# can tune them without a code change. The defaults are 24 hours and 1GB.
+MAX_STORAGE_MB = int(os.environ.get("MAX_STORAGE_MB", "1024"))
 MAX_LOG_LINES_COMPLETED = 100  # Keep only last 100 log lines for completed searches
-EXPORT_MAX_AGE_MINUTES = 30  # Auto-delete exports older than 30 minutes
+EXPORT_MAX_AGE_MINUTES = int(os.environ.get("EXPORT_MAX_AGE_MINUTES", "1440"))  # 24 hours
 CLEANUP_INTERVAL_SECONDS = 1800  # Run cleanup every 30 minutes
 
 def _enrich_command(export_dir: str) -> list:
@@ -2718,7 +3079,10 @@ async def startup():
     LOG.info("   Engine dir: %s", ENGINE_DIR)
     LOG.info("   Exports dir: %s", EXPORTS_DIR)
     LOG.info("   Workspace dir: %s", WORKSPACE_DIR)
-    LOG.info("   Storage limit: %sMB | Export retention: %s min", MAX_STORAGE_MB, EXPORT_MAX_AGE_MINUTES)
+    LOG.info("   Storage limit: %sMB | Export retention: %.1f h", MAX_STORAGE_MB,
+             EXPORT_MAX_AGE_MINUTES / 60)
+    LOG.info("   Search watchdog: idle %.0f min | time limit %s", STALL_TIMEOUT / 60,
+             f"{MAX_SEARCH_SECONDS / 60:g} min" if MAX_SEARCH_SECONDS > 0 else "none")
 
     # Accounts store: say out loud which backend is in use, and shout if it is
     # ephemeral (accounts silently disappear on every redeploy otherwise).

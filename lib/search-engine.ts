@@ -1,14 +1,43 @@
 import { spawn } from 'child_process';
 import path from 'path';
 import fs from 'fs';
-import type { SearchState, ExportFile } from './types';
+import { buildExportLink, type ExportLink } from './export-token';
+import { isPatentDocument, patentLink } from './patents';
+import type {
+  SearchState,
+  ExportFile,
+  SearchGraph,
+  GraphNode,
+  GraphEdge,
+  PatentRecord,
+  SearchPatents,
+  DecisionIntel,
+} from './types';
+
+// python-api lives next to the Next app; decision.py owns the verdict maths.
+const PY_API_DIR = path.join(process.cwd(), 'python-api');
 
 // ── In-memory search state ──────────────────────────────────────────────
-const searches = new Map<string, SearchState>();
+//
+// Next bundles every route handler separately, so a module-level Map is
+// duplicated per route: the POST /api/search handler kept the only copy of a
+// running search, and GET /api/search/{id} — a different bundle — answered 404
+// for the search it had just created. The UI therefore reported "Search lost —
+// engine restarted" for a run that completed and wrote all its exports, and
+// History listed nothing. Process-wide state in route handlers belongs on
+// globalThis, which every bundle in the process shares and a dev recompile does
+// not reset.
+type SearchStore = Map<string, SearchState>;
+const globalForSearches = globalThis as unknown as {
+  __scigraphSearches?: SearchStore;
+};
+const searches: SearchStore =
+  globalForSearches.__scigraphSearches ?? new Map<string, SearchState>();
+globalForSearches.__scigraphSearches = searches;
 
 // ── Persistence ─────────────────────────────────────────────────────────
 const PERSIST_FILE = path.join(process.cwd(), '.scigraph_searches.json');
-const MAX_SEARCH_AGE_MS = 30 * 60 * 1000; // 30 minutes
+const MAX_SEARCH_AGE_MS = 24 * 60 * 60 * 1000; // 24 hours
 const CLEANUP_INTERVAL_MS = 5 * 60 * 1000; // Run cleanup every 5 minutes
 
 // Load persisted searches on module init
@@ -42,6 +71,31 @@ function loadPersistedSearches(): void {
   } catch {
     // Corrupt file or read error — start fresh
   }
+}
+
+/** Re-read one finished search from disk.
+ *
+ * A route bundle compiled or first hit before the search started has no entry
+ * for it in memory, and after a server restart nothing does. The persisted
+ * file is the same record History is built from, so reads fall back to it
+ * instead of pretending the search never existed. */
+function loadPersistedSearch(searchId: string): SearchState | undefined {
+  try {
+    if (!fs.existsSync(PERSIST_FILE)) return undefined;
+    const data: SearchState[] = JSON.parse(fs.readFileSync(PERSIST_FILE, 'utf-8'));
+    const found = data.find((s) => s.search_id === searchId);
+    if (!found) return undefined;
+    if (found.status !== 'completed' && found.status !== 'failed') return undefined;
+    searches.set(found.search_id, found);
+    return found;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The search, from memory when this bundle has it and from disk otherwise. */
+function findSearch(searchId: string): SearchState | undefined {
+  return searches.get(searchId) ?? loadPersistedSearch(searchId);
 }
 
 function persistSearches(): void {
@@ -139,6 +193,7 @@ function guessMime(filename: string): string {
     '.json': 'application/json',
     '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     '.graphml': 'application/xml',
+    '.cyjs': 'application/json',
     '.ttl': 'text/turtle',
     '.cypher': 'text/plain',
     '.parquet': 'application/octet-stream',
@@ -181,6 +236,11 @@ async function refreshRemoteState(state: SearchState): Promise<void> {
     state.remote_failures = 0;
     state.status = data.status || state.status;
     state.progress = data.progress ?? state.progress;
+    // The engine reports the pipeline step it is inside; carried through so the
+    // UI can show real stages instead of a spinner with a guess attached.
+    if (typeof data.step === 'number') state.step = data.step;
+    if (typeof data.step_total === 'number') state.step_total = data.step_total;
+    if (typeof data.step_label === 'string') state.step_label = data.step_label;
 
     // Stall watchdog: if the engine keeps answering 200 but nothing changes
     // (status, progress, log size, elapsed) for 5 minutes on an active job,
@@ -378,11 +438,18 @@ function runSearch(
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
+  const keepLine = createLogFilter();
   const handleOutput = (data: Buffer) => {
     const lines = data.toString('utf-8').split('\n');
     for (const raw of lines) {
       const line = raw.replace(/\r$/, '');
       if (line.trim()) {
+        // Interpreter internals belong in the server console, not in the run
+        // log a customer reads.
+        if (!keepLine(line)) {
+          console.error('[engine]', line);
+          continue;
+        }
         state.log.push(line);
         updateProgress(line, state);
       }
@@ -449,17 +516,52 @@ function runSearch(
   });
 }
 
+/**
+ * Interpreter internals (missing wheels, tracebacks) are an operator problem,
+ * not something a customer can act on. They are written to the server console
+ * and kept out of the run log; the search still reports the failure in words.
+ */
+function createLogFilter(): (line: string) => boolean {
+  let inTraceback = false;
+  return (line: string) => {
+    if (line.includes('Traceback (most recent call last)')) {
+      inTraceback = true;
+      return false;
+    }
+    if (inTraceback) {
+      // Frames and echoed source are indented; the first unindented line ends
+      // the traceback and is the exception itself, judged below.
+      if (/^\s/.test(line) || !line.trim()) return false;
+      inTraceback = false;
+    }
+    if (
+      line.includes('Missing critical dependencies') ||
+      line.includes('Please run: pip install')
+    ) {
+      return false;
+    }
+    if (/^\s+File "/.test(line) || /^[A-Za-z_][\w.]*(Error|Exception):/.test(line.trim())) {
+      return false;
+    }
+    return true;
+  };
+}
+
 function updateProgress(line: string, state: SearchState): void {
-  if (
-    line.includes('[1/6]') ||
-    line.includes('[2/6]') ||
-    line.includes('[3/6]') ||
-    line.includes('[4/6]') ||
-    line.includes('[5/6]') ||
-    line.includes('[6/6]')
-  ) {
+  // `── Step 2/6: Entity Resolution & Deduplication` and the bare section
+  // headers like `[3/6] ENTITIES & CONNECTIONS SUMMARY` are the engine's own
+  // step markers, so the UI can name the stage actually running.
+  const stepHeader =
+    /──\s*Step\s+(\d+)\s*\/\s*(\d+):\s*(.+)$/.exec(line) ??
+    /^\s*\[(\d+)\s*\/\s*(\d+)\]\s*(.+)$/.exec(line);
+  if (stepHeader) {
+    state.step = Number(stepHeader[1]);
+    state.step_total = Number(stepHeader[2]);
+    state.step_label = stepHeader[3].trim().replace(/:$/, '');
     state.progress = line.trim();
-  } else if (line.includes('╔══ Hop')) {
+    return;
+  }
+  if (line.includes('╔══ Hop')) {
     state.progress = line.trim();
   } else if (line.includes('Pipeline finished') || line.includes('finished successfully')) {
     state.progress = '✅ scigraph complete!';
@@ -508,11 +610,17 @@ function runEnrichment(
       }
     });
 
+    const keepErr = createLogFilter();
     proc.stderr?.on('data', (data: Buffer) => {
       const lines = data.toString('utf-8').split('\n');
       for (const raw of lines) {
         const line = raw.replace(/\r$/, '');
-        if (line.trim()) state.log.push(line);
+        if (!line.trim()) continue;
+        if (!keepErr(line)) {
+          console.error('[enrich]', line);
+          continue;
+        }
+        state.log.push(line);
       }
     });
 
@@ -530,7 +638,8 @@ function runEnrichment(
 export function createSearch(
   query: string,
   queryType: string,
-  hops: number
+  hops: number,
+  ownerKey?: string | null
 ): SearchState {
   const searchId = generateId(8);
   const cleanQ = query
@@ -551,6 +660,7 @@ export function createSearch(
     created_at: new Date().toISOString(),
     elapsed_seconds: null,
     error: null,
+    owner_key: ownerKey ?? null,
   };
 
   searches.set(searchId, state);
@@ -562,14 +672,7 @@ export function createSearch(
 }
 
 export async function getSearch(searchId: string): Promise<SearchState | undefined> {
-  let state = searches.get(searchId);
-  if (!state) {
-    // A dev reload (or a second server instance) starts a fresh Map. The
-    // finished search is still in the snapshot on disk, so read it again
-    // instead of answering 404 for a search the user can see.
-    loadPersistedSearches();
-    state = searches.get(searchId);
-  }
+  const state = findSearch(searchId);
   if (!state) return undefined;
 
   // Hosted engine: refresh from the Python host on every poll.
@@ -590,6 +693,395 @@ export async function getSearchLog(
   return { state };
 }
 
+// ── Graph reader (interactive network view) ─────────────────────────────
+
+/** Canvas budget: the CSV is relevance-ordered, so the first N are the useful
+ *  ones. Everything else stays in the downloadable exports. */
+const GRAPH_NODE_LIMIT = 450;
+const GRAPH_EDGE_LIMIT = 1200;
+
+/** Split one CSV line, honouring quoted fields that contain commas. */
+function splitCsvLine(line: string): string[] {
+  const out: string[] = [];
+  let field = '';
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quoted) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          quoted = false;
+        }
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      quoted = true;
+    } else if (ch === ',') {
+      out.push(field);
+      field = '';
+    } else {
+      field += ch;
+    }
+  }
+  out.push(field);
+  return out;
+}
+
+function readCsvRecords(file: string): Record<string, string>[] {
+  if (!fs.existsSync(file)) return [];
+  const rows: Record<string, string>[] = [];
+  // Some Excel/Windows writers start the file with a byte-order mark. Left in
+  // place it becomes part of the first header name, so `uid:ID` never matches.
+  const text = fs
+    .readFileSync(file, 'utf-8')
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n/g, '\n');
+  const lines = text.split('\n').filter((l) => l.length > 0);
+  if (lines.length < 2) return rows;
+  const header = splitCsvLine(lines[0]);
+  for (const line of lines.slice(1)) {
+    const cells = splitCsvLine(line);
+    const row: Record<string, string> = {};
+    header.forEach((key, i) => {
+      row[key] = cells[i] ?? '';
+    });
+    rows.push(row);
+  }
+  return rows;
+}
+
+const TYPE_COLOR: Record<string, string> = {
+  COMPOUND: '#3b82f6',
+  LIGAND: '#3b82f6',
+  PROTEIN: '#ef4444',
+  TARGET: '#ef4444',
+  STRUCTURE: '#22c55e',
+  PDB: '#22c55e',
+  ENZYME: '#f97316',
+  GENE: '#a855f7',
+  PATHWAY: '#eab308',
+  PATENT: '#f59e0b',
+  PUBLICATION: '#06b6d4',
+  DISEASE: '#ec4899',
+};
+
+/**
+ * The graph behind a finished search, read from its own nodes.csv / edges.csv
+ * (or proxied from the hosted engine when this app is only the UI).
+ *
+ * Returns null when the search has no graph yet — a running search has no CSV
+ * to read, and that is not an error.
+ */
+export async function getSearchGraph(
+  searchId: string
+): Promise<SearchGraph | null> {
+  const state = findSearch(searchId);
+  if (!state) return null;
+
+  if (state.remote_engine_url && state.remote_search_id) {
+    try {
+      return await fetchJson(
+        `${state.remote_engine_url}/api/search/${state.remote_search_id}/graph`,
+        { signal: AbortSignal.timeout(30_000) }
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  const dir = state.export_dir;
+  if (!dir) return null;
+  const nodeRows = readCsvRecords(path.join(dir, 'nodes.csv'));
+  const edgeRows = readCsvRecords(path.join(dir, 'edges.csv'));
+  if (nodeRows.length === 0 || edgeRows.length === 0) return null;
+
+  const nodes: GraphNode[] = [];
+  const kept = new Set<string>();
+  for (const row of nodeRows) {
+    const id = (row['uid:ID'] ?? '').trim();
+    if (!id) continue;
+    if (nodes.length >= GRAPH_NODE_LIMIT) break;
+    kept.add(id);
+    const rawLabel = (row[':LABEL'] ?? 'Other').trim();
+    const kind = rawLabel.split(';').pop() || 'Other';
+    const name = (row.name || id).trim();
+    nodes.push({
+      data: {
+        id,
+        label: name.slice(0, 48),
+        name,
+        type: kind,
+        color: TYPE_COLOR[kind.toUpperCase()] ?? '#6b7280',
+        canonical_id: (row.canonical_id ?? '').trim(),
+        cross_references: (row.cross_references ?? '').trim(),
+        smiles: (row.smiles ?? '').trim(),
+        formula: (row.formula ?? '').trim(),
+        molecular_weight: (row.molecular_weight ?? '').trim(),
+        bioactivity_summary: (row.bioactivity_summary ?? '').trim().slice(0, 160),
+      },
+    });
+  }
+
+  const edges: GraphEdge[] = [];
+  for (const row of edgeRows) {
+    const source = (row[':START_ID'] ?? '').trim();
+    const target = (row[':END_ID'] ?? '').trim();
+    if (!source || !target) continue;
+    if (!kept.has(source) || !kept.has(target)) continue;
+    if (edges.length >= GRAPH_EDGE_LIMIT) continue;
+    const relation = (row[':TYPE'] ?? 'interacts').trim();
+    const value = (row.activity_value ?? '').trim();
+    const units = (row.units ?? '').trim();
+    const activity = (row.activity_type ?? '').trim();
+    edges.push({
+      data: {
+        source,
+        target,
+        label: (value ? `${activity} ${value} ${units}`.trim() : relation).slice(0, 48),
+        relation,
+        pchembl: (row.pchembl_value ?? '').trim() || null,
+      },
+    });
+  }
+
+  return {
+    nodes,
+    edges,
+    node_count: nodes.length,
+    edge_count: edges.length,
+    node_total: nodeRows.length,
+    edge_total: edgeRows.length,
+    truncated: nodes.length < nodeRows.length || edges.length < edgeRows.length,
+  };
+}
+
+/**
+ * The earliest plausible year in a patent's identifiers, or null.
+ *
+ * Mirrors `_patent_year` in python-api/decision.py, so the number shown here
+ * matches the year the IP verdict used.
+ */
+function patentYear(...texts: string[]): number | null {
+  const nowYear = new Date().getFullYear();
+  let earliest: number | null = null;
+  for (const text of texts) {
+    for (const match of (text || '').matchAll(/(19|20)\d{2}/g)) {
+      const year = Number(match[0]);
+      if (year >= 1980 && year <= nowYear && (earliest === null || year < earliest)) {
+        earliest = year;
+      }
+    }
+  }
+  return earliest;
+}
+
+
+/**
+ * Patent rows recovered from a graph response.
+ *
+ * Used when the engine serving the search predates the patents endpoint. The
+ * graph is already capped for display, so the list can be shorter than the
+ * export — `truncated` says so.
+ */
+export function patentsFromGraph(graph: SearchGraph): SearchPatents {
+  const patents: PatentRecord[] = [];
+  const names = new Map<string, string>();
+  for (const node of graph.nodes ?? []) {
+    names.set(node.data.id, node.data.name);
+    if ((node.data.type ?? '').toUpperCase() !== 'PATENT') continue;
+    const number = (node.data.canonical_id || node.data.id.split(':').pop() || '').trim();
+    if (!number || !isPatentDocument(node.data.id, number)) continue;
+    patents.push({
+      uid: node.data.id,
+      number,
+      title: node.data.name || number,
+      year: patentYear(node.data.id, node.data.name, node.data.canonical_id),
+      assignee: '',
+      compound: '',
+      url: patentLink(number).href,
+    });
+  }
+
+  const patentUids = new Set(patents.map((p) => p.uid));
+  const linked = new Set<string>();
+  for (const edge of graph.edges ?? []) {
+    if ((edge.data.relation ?? '').toUpperCase() !== 'PATENTED_IN') continue;
+    if (patentUids.has(edge.data.target)) linked.add(edge.data.source);
+  }
+
+  patents.sort((a, b) => (b.year ?? 0) - (a.year ?? 0) || a.number.localeCompare(b.number));
+  return {
+    patent_count: patents.length,
+    compound_count: linked.size,
+    compounds: Array.from(linked)
+      .sort()
+      .map((uid) => names.get(uid) || uid)
+      .slice(0, 8),
+    patents: patents.slice(0, 12),
+    truncated: patents.length > 12 || Boolean(graph.truncated),
+  };
+}
+
+/**
+ * The patents behind a search, read from its own nodes.csv and edges.csv.
+ *
+ * Mirrors `GET /api/search/{id}/patents` in python-api/app.py. The graph is
+ * where patents used to be technically present and practically invisible; this
+ * is the list a reader can actually scan.
+ */
+export async function getSearchPatents(
+  searchId: string,
+  limit?: number
+): Promise<SearchPatents | null> {
+  const state = findSearch(searchId);
+  if (!state) return null;
+
+  if (state.remote_engine_url && state.remote_search_id) {
+    const base = `${state.remote_engine_url}/api/search/${state.remote_search_id}`;
+    try {
+      return await fetchJson(`${base}/patents`, { signal: AbortSignal.timeout(30_000) });
+    } catch {
+      // A hosted engine built before this endpoint existed answers with its
+      // index page or a 404. The graph endpoint carries the same patent nodes,
+      // so fall back to it rather than showing the customer nothing until the
+      // engine is rebuilt.
+      try {
+        const graph = (await fetchJson(`${base}/graph`, {
+          signal: AbortSignal.timeout(30_000),
+        })) as SearchGraph;
+        return patentsFromGraph(graph);
+      } catch {
+        return null;
+      }
+    }
+  }
+
+  const dir = state.export_dir;
+  if (!dir) return null;
+  const nodeRows = readCsvRecords(path.join(dir, 'nodes.csv'));
+  const edgeRows = readCsvRecords(path.join(dir, 'edges.csv'));
+  if (nodeRows.length === 0) return null;
+
+  const patents: PatentRecord[] = [];
+  for (const row of nodeRows) {
+    const uid = (row['uid:ID'] ?? '').trim();
+    const label = (row[':LABEL'] ?? '').split(';').pop()?.trim().toUpperCase() ?? '';
+    if (!uid.startsWith('PATENT:') && label !== 'PATENT') continue;
+    const name = (row.name ?? '').trim();
+    const number = (row.patent_number || row.canonical_id || uid.split(':').pop() || '').trim();
+    if (!number || !isPatentDocument(uid, number)) continue;
+    patents.push({
+      uid,
+      number,
+      title: (row.title ?? '').trim() || name,
+      year: patentYear(uid, name, row.canonical_id ?? '', row.publication_year ?? ''),
+      assignee: (row.assignee ?? '').trim(),
+      compound: (row.queried_compound ?? '').trim(),
+      // Canonical document link: the recorded value is hyphenated
+      // (`US-2019-0021252-A1`), which is not a Google Patents document URL.
+      url: patentLink(number, row.google_patents_url).href,
+    });
+  }
+
+  const patentUids = new Set(patents.map((p) => p.uid));
+  const names = new Map(nodeRows.map((r) => [(r['uid:ID'] ?? '').trim(), (r.name ?? '').trim()]));
+  const linked = new Set<string>();
+  for (const row of edgeRows) {
+    if ((row[':TYPE'] ?? '').trim().toUpperCase() !== 'PATENTED_IN') continue;
+    if (patentUids.has((row[':END_ID'] ?? '').trim())) {
+      linked.add((row[':START_ID'] ?? '').trim());
+    }
+  }
+
+  patents.sort((a, b) => (b.year ?? 0) - (a.year ?? 0) || a.number.localeCompare(b.number));
+  // Every patent by default: a twelve-row cap made a 30-patent search read as
+  // "12 of 30", which looks like data went missing. `limit` stays available
+  // for callers that want a preview.
+  const listed = typeof limit === 'number' ? patents.slice(0, limit) : patents;
+  return {
+    patent_count: patents.length,
+    compound_count: linked.size,
+    compounds: Array.from(linked)
+      .sort()
+      .map((uid) => names.get(uid) || uid)
+      .slice(0, 8),
+    patents: listed,
+    truncated: listed.length < patents.length,
+  };
+}
+
+/**
+ * The verdict bundle for a finished search: efficacy grade, IP freedom,
+ * prior-art overlap, MoA evidence, vendor links and the toxicity statements.
+ *
+ * The arithmetic lives in python-api/decision.py, so this either proxies to the
+ * hosted engine or runs that module locally — it never reimplements it. The
+ * Next app had no route for this at all, so the panel 404'd in production and
+ * none of the IP, prior-art or toxicity information could be seen.
+ */
+export async function getDecisionIntel(
+  searchId: string
+): Promise<DecisionIntel | null> {
+  const state = findSearch(searchId);
+  if (!state) return null;
+
+  if (state.remote_engine_url && state.remote_search_id) {
+    try {
+      return (await fetchJson(
+        `${state.remote_engine_url}/api/search/${state.remote_search_id}/decision-intel`,
+        { signal: AbortSignal.timeout(30_000) }
+      )) as DecisionIntel;
+    } catch {
+      return null;
+    }
+  }
+
+  const dir = state.export_dir;
+  if (!dir || !fs.existsSync(path.join(dir, 'nodes.csv'))) return null;
+
+  const script = [
+    'import json, sys, pathlib',
+    'sys.path.insert(0, sys.argv[1])',
+    'import decision',
+    'bundle = decision.decision_intel(sys.argv[2], sys.argv[3], exports_root=sys.argv[4])',
+    'print(json.dumps(bundle) if bundle else "null")',
+  ].join('\n');
+
+  try {
+    const out = await new Promise<string>((resolve, reject) => {
+      // Pass this app's own exports root: decision.py otherwise validates
+      // against the FastAPI service's EXPORTS_DIR, which is a different
+      // directory in the two-process layout, so every verdict 404'd.
+      const child = spawn(
+        'python3',
+        ['-c', script, PY_API_DIR, dir, state.query, EXPORTS_DIR],
+        { cwd: path.dirname(PY_API_DIR) }
+      );
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (chunk) => {
+        stdout += chunk.toString();
+      });
+      child.stderr.on('data', (chunk) => {
+        stderr += chunk.toString();
+      });
+      child.on('error', reject);
+      child.on('close', (code) => {
+        if (code === 0) resolve(stdout);
+        else reject(new Error(stderr.slice(0, 300) || `decision.py exited ${code}`));
+      });
+    });
+    const parsed = JSON.parse(out);
+    return parsed ? ({ search_id: searchId, ...parsed } as DecisionIntel) : null;
+  } catch {
+    return null;
+  }
+}
+
 export function listSearches(limit: number = 20): SearchState[] {
   return Array.from(searches.values())
     .sort(
@@ -599,16 +1091,38 @@ export function listSearches(limit: number = 20): SearchState[] {
     .slice(0, limit);
 }
 
+/**
+ * The ownership record for a search, or undefined when there is no such search.
+ *
+ * `ownerKey` is null for a search created before owners were recorded; those
+ * stay readable, like the engine's guest-tier searches. `hosted` says whether a
+ * Python engine owns the files, and therefore the account, too.
+ */
+export function getSearchOwnership(
+  searchId: string
+): { ownerKey: string | null; hosted: boolean } | undefined {
+  const state = findSearch(searchId);
+  if (!state) return undefined;
+  return {
+    ownerKey: state.owner_key ?? null,
+    hosted: Boolean(state.remote_engine_url && state.remote_search_id),
+  };
+}
+
 export function getExportFilePath(
   filename: string,
   searchId?: string
 ): string | null {
   if (searchId) {
-    const state = searches.get(searchId);
-    if (state) {
-      const p = path.resolve(state.export_dir, filename);
-      if (fs.existsSync(p)) return p;
-    }
+    // Scoped to one search: never fall through to another search's directory,
+    // or an identically named file (nodes.csv, graph.graphml) would be served
+    // from whichever run happened to be scanned first.
+    const state = findSearch(searchId);
+    if (!state?.export_dir) return null;
+    const base = path.resolve(state.export_dir);
+    const p = path.resolve(base, filename);
+    if (!p.startsWith(base + path.sep)) return null;
+    return fs.existsSync(p) ? p : null;
   }
 
   // Fallback: search all export dirs
@@ -634,7 +1148,7 @@ export function getBase64File(
   filename: string
 ): string | null {
   if (!searchId) return null;
-  const state = searches.get(searchId);
+  const state = findSearch(searchId);
   if (state?.base64_files) {
     const b64 = state.base64_files[filename];
     if (b64) return b64;
@@ -651,13 +1165,58 @@ export function getRemoteExportUrl(
   filename: string
 ): string | null {
   if (!searchId) return null;
-  const state = searches.get(searchId);
+  const state = findSearch(searchId);
   if (state?.remote_engine_url && state.remote_search_id) {
     return `${state.remote_engine_url}/api/exports/${encodeURIComponent(
       filename
     )}?search_id=${state.remote_search_id}`;
   }
   return null;
+}
+
+/**
+ * A signed, expiring URL for one export file.
+ *
+ * Cytoscape imports a network from a URL but cannot send a session cookie, so
+ * the owner mints a capability URL here: from the hosted engine when there is
+ * one (the engine mints it against its own public origin), otherwise locally.
+ */
+export async function getSearchExportLink(
+  searchId: string,
+  filename: string,
+  origin: string,
+  authorization?: string | null
+): Promise<ExportLink | null> {
+  const state = findSearch(searchId);
+  if (!state) return null;
+
+  if (state.remote_engine_url && state.remote_search_id) {
+    const engineOrigin = state.remote_engine_url.replace(/\/+$/, '');
+    const query = new URLSearchParams({
+      file: filename,
+      // The link points at the engine, because that is the host that signs it
+      // and the one that verifies it when Cytoscape fetches the file.
+      base_url: engineOrigin,
+    });
+    try {
+      return (await fetchJson(
+        `${engineOrigin}/api/search/${state.remote_search_id}/export-link?${query.toString()}`,
+        {
+          headers: authorization ? { authorization } : undefined,
+          signal: AbortSignal.timeout(30_000),
+        }
+      )) as ExportLink;
+    } catch {
+      return null;
+    }
+  }
+
+  const dir = state.export_dir;
+  if (!dir) return null;
+  const base = path.resolve(dir);
+  const resolved = path.resolve(base, filename);
+  if (path.dirname(resolved) !== base || !fs.existsSync(resolved)) return null;
+  return buildExportLink(origin, searchId, filename);
 }
 
 export { guessMime, EXPORTS_DIR };

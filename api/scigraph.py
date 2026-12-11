@@ -396,6 +396,7 @@ class EntityType(str, Enum):
     BIOASSAY = "Bioassay"
     PUBLICATION = "Publication"
     PATENT = "Patent"
+    TOXICITY = "Toxicity"
     DISEASE = "Disease"
     ORGANISM = "Organism"
     STRUCTURE = "Structure"
@@ -490,7 +491,13 @@ PMID_REGEX = re.compile(r"^\d+$")
 # numbers put a letter between the country code and the digits
 # (JPS63188694A, from "JP-S63188694-A"). The stricter former pattern rejected
 # every legacy number.
-PATENT_REGEX = re.compile(r"^[A-Z]{2}[A-Z]?\d+[A-Z0-9]*$", re.IGNORECASE)
+# A publication number: office code, an optional letter series, digits, an
+# optional kind code. The series can be two letters (US reissues RE…, plant
+# patents PP…), which a single optional letter used to reject — so real
+# documents were failing validation and being dropped before they reached a
+# graph. See PATENT_DOCUMENT_RE in python-api/decision.py for the stricter
+# check applied when reading a graph back.
+PATENT_REGEX = re.compile(r"^[A-Z]{2}[A-Z]{0,3}\d{3,}[A-Z0-9]*$", re.IGNORECASE)
 # A publication number with an optional kind code: US6280349, US 6,280,349 B1,
 # WO2004018667A1. Distinguishes "search this patent" from a compound name.
 PATENT_NUMBER_RE = re.compile(
@@ -526,6 +533,25 @@ def validate_pmid(pmid: Optional[str]) -> Optional[str]:
     if not PMID_REGEX.match(pmid_str):
         raise ValueError(f"Invalid PMID format: '{pmid}' (must be numeric)")
     return pmid_str
+
+
+def patent_document_url(raw: str) -> str:
+    """The Google Patents *document* URL for a publication number.
+
+    Google Patents addresses a document by its publication number with the
+    punctuation removed (`US20190021252A1`). Sources hand over the punctuated
+    form — PubChem's patent xrefs look like `US-20190021252-A1` — and pasting
+    that into the document path lands on "no results", which is what "the
+    patent links don't open" looked like. Anything we cannot read as a document
+    falls back to a patent search, so an exported link never dead-ends.
+    """
+    value = (raw or "").strip().upper()
+    compact = re.sub(r"[^A-Z0-9]", "", value)
+    if compact.startswith("PATENT"):
+        compact = compact[len("PATENT"):]
+    if compact and PATENT_REGEX.match(compact):
+        return f"https://patents.google.com/patent/{compact}"
+    return f"https://patents.google.com/?q={quote(value)}"
 
 
 def validate_patent_number(patent_number: Optional[str]) -> Optional[str]:
@@ -1025,14 +1051,73 @@ def rank_matches(query: str, entities: List[Entity]) -> List[Tuple[Entity, float
     return scored
 
 
+# GraphML and Cytoscape carry attribute *types*, not just values. Everything
+# used to be coerced with str(), so a graph opened in Cytoscape had a text
+# pchembl_value that could not drive a numeric visual mapping or filter.
+_GRAPH_NUMERIC_KEYS = {
+    "activity_value", "pchembl_value", "molecular_weight", "confidence",
+    "confidence_score", "max_phase", "publication_year", "year",
+}
+
+
+def _enum_text(value: Any) -> str:
+    """The vocabulary word ('Compound'), not 'EntityType.COMPOUND'."""
+    return str(getattr(value, "value", value))
+
+
+def _graph_attr_value(key: str, value: Any) -> Any:
+    """Keep a number a number; stringify everything else.
+
+    Only the known numeric fields are coerced, and only when the text really
+    parses. Identifiers (patent numbers, accessions) must stay strings even
+    when they are all digits.
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool) or isinstance(value, (int, float)):
+        return value
+    text = str(value).strip()
+    if key in _GRAPH_NUMERIC_KEYS and text:
+        try:
+            number = float(text)
+        except ValueError:
+            return str(value)
+        return int(number) if number.is_integer() else number
+    return str(value)
+
+
 def export_to_networkx(entities: List[Entity], relations: List[Relation]) -> Any:
     G = nx.DiGraph()
     for e in entities:
-        clean_attrs = {k: str(v) for k, v in e.attributes.items() if v is not None}
-        G.add_node(e.uid, type=str(e.entity_type), name=e.preferred_name, canonical_id=e.canonical_id, **clean_attrs)
+        attrs = {
+            k: _graph_attr_value(k, v) for k, v in e.attributes.items() if v is not None
+        }
+        # Never let an attribute overwrite the identity columns; two keyword
+        # arguments with the same name would be a TypeError at export time.
+        for reserved in ("label", "name", "type", "canonical_id"):
+            attrs.pop(reserved, None)
+        G.add_node(
+            e.uid,
+            label=e.preferred_name,
+            name=e.preferred_name,
+            type=_enum_text(e.entity_type),
+            canonical_id=e.canonical_id,
+            **attrs,
+        )
     for r in relations:
-        clean_attrs = {k: str(v) for k, v in r.attributes.items() if v is not None}
-        G.add_edge(r.source_uid, r.target_uid, relation_type=str(r.relation_type), **clean_attrs)
+        attrs = {
+            k: _graph_attr_value(k, v) for k, v in r.attributes.items() if v is not None
+        }
+        for reserved in ("label", "interaction", "relation_type"):
+            attrs.pop(reserved, None)
+        G.add_edge(
+            r.source_uid,
+            r.target_uid,
+            label=_enum_text(r.relation_type),
+            interaction=r.relationship_type(),
+            relation_type=_enum_text(r.relation_type),
+            **attrs,
+        )
     return G
 
 
@@ -1083,6 +1168,83 @@ def _extra_attribute_columns(items: List[Any], base: set) -> List[str]:
     return sorted(extras - base)
 
 
+def repoint_relation_endpoints(entities: List[Entity], relations: List[Relation]) -> Tuple[List[Relation], int]:
+    """Make every exported relation join two nodes that exist, or drop it.
+
+    A connector names its neighbour by the identifier it happens to know: the
+    patent cross-references produce ``COMPOUND:ATRAZINE``, a KEGG expansion
+    produces ``COMPOUND:C06552``, a PDB search produces
+    ``PROTEIN:PDBQUERY:<hash>``. The graph, after merging, holds those nodes as
+    ``COMPOUND:MXWJVTOOROXGIU-UHFFFAOYSA-N`` and ``COMPOUND:KEGG:C06552``. The
+    relation was exported as written, so the edge dangled: in a 2-hop Atrazine
+    run 982 of 1180 patent edges pointed at nothing, which is why the patents
+    were drawn unattached and prior-art counting saw no link at all.
+
+    Resolution order, strongest first: the exact uid, an alias the entity is
+    known by (canonical id, cross-reference accession, ``COMPOUND:<accession>``,
+    preferred name), then the query string the relation itself records. A
+    relation that still matches nothing is dropped rather than exported
+    dangling, and the count is reported.
+    """
+    known = {e.uid for e in entities}
+    aliases: Dict[str, str] = {}
+
+    def remember(key: str, uid: str) -> None:
+        if key:
+            aliases.setdefault(key, uid)
+
+    for e in entities:
+        if e.canonical_id:
+            remember(str(e.canonical_id), e.uid)
+        if e.preferred_name:
+            remember("NAME:" + e.preferred_name.strip().lower(), e.uid)
+        # The common name a connector wrote ("Atrazine") usually arrives as a
+        # synonym of the merged node, whose preferred name is the IUPAC one.
+        for synonym in e.synonyms:
+            remember("NAME:" + str(synonym).strip().lower(), e.uid)
+        for xr in e.cross_references:
+            acc = str(xr.accession).strip()
+            if not acc:
+                continue
+            remember(acc, e.uid)
+            if "COMPOUND" in str(e.entity_type).upper():
+                remember(f"COMPOUND:{acc}", e.uid)
+                remember(f"COMPOUND:{str(xr.database).upper()}:{acc}", e.uid)
+
+    def match(uid: str, rel: Relation) -> Optional[str]:
+        if uid in known:
+            return uid
+        found = aliases.get(uid)
+        if found:
+            return found
+        # "COMPOUND:ATRAZINE" -> try the bare id, the prefixed form, the name.
+        for prefix in ("COMPOUND:", "PROTEIN:", "TARGET:"):
+            if uid.upper().startswith(prefix):
+                tail = uid[len(prefix):]
+                for candidate in (tail, f"COMPOUND:{tail}", f"NAME:{tail.lower()}"):
+                    if candidate in aliases:
+                        return aliases[candidate]
+        # Last resort: the connector recorded what it was searching for.
+        for key in ("query", "queried_compound", "queried_term", "compound", "target"):
+            value = str(rel.attributes.get(key) or "").strip()
+            if value and f"NAME:{value.lower()}" in aliases:
+                return aliases[f"NAME:{value.lower()}"]
+        return None
+
+    kept: List[Relation] = []
+    dropped = 0
+    for rel in relations:
+        source = match(rel.source_uid, rel)
+        target = match(rel.target_uid, rel)
+        if not source or not target or source == target:
+            dropped += 1
+            continue
+        rel.source_uid = source
+        rel.target_uid = target
+        kept.append(rel)
+    return kept, dropped
+
+
 def _pubchem_smiles(props: Dict[str, Any]) -> str:
     """The SMILES string in a PubChem property record.
 
@@ -1111,7 +1273,14 @@ def export_to_csv(entities: List[Entity], relations: List[Relation], entity_file
             w = csv.writer(f)
             w.writerow(NODE_BASE_COLUMNS + extra_node_columns)
             for e in entities:
-                xr_str = "|".join([f"{xr.database}:{xr.accession}" for xr in e.cross_references])
+                # `database` is a DatabaseSource enum; formatting it directly
+                # writes "DatabaseSource.PUBCHEM:2244", which no consumer can
+                # key on — the vendor panel fell back to a SMILES search even
+                # though the compound had a PubChem CID. Use its value.
+                xr_str = "|".join(
+                    f"{getattr(xr.database, 'value', xr.database)}:{xr.accession}"
+                    for xr in e.cross_references
+                )
                 base_row = [
                     e.uid,
                     e.preferred_name,
@@ -1155,6 +1324,49 @@ def export_to_csv(entities: List[Entity], relations: List[Relation], entity_file
 def export_to_graphml(entities: List[Entity], relations: List[Relation], filepath: str) -> None:
     G = export_to_networkx(entities, relations)
     nx.write_graphml(G, filepath)
+
+
+def export_to_cyjs(entities: List[Entity], relations: List[Relation], filepath: str) -> None:
+    """Cytoscape.js element JSON — the format Cytoscape Desktop and Web import.
+
+    The same element shape the graph endpoint serves, written to the export
+    directory so a finished search can be opened in Cytoscape without the web
+    app: File -> Import -> Network from File (graph.cyjs).
+    """
+    elements: Dict[str, List[Dict[str, Any]]] = {"nodes": [], "edges": []}
+
+    for e in entities:
+        data: Dict[str, Any] = {
+            "id": e.uid,
+            "label": e.preferred_name,
+            "name": e.preferred_name,
+            "type": _enum_text(e.entity_type),
+            "canonical_id": e.canonical_id,
+        }
+        for key, value in e.attributes.items():
+            if value is None or key in data:
+                continue
+            data[key] = _graph_attr_value(key, value)
+        elements["nodes"].append({"data": data})
+
+    for index, r in enumerate(relations):
+        data = {
+            "id": f"e{index}",
+            "source": r.source_uid,
+            "target": r.target_uid,
+            "label": r.relationship_type(),
+            "relation": _enum_text(r.relation_type),
+            "interaction": r.relationship_type(),
+        }
+        for key, value in r.attributes.items():
+            if value is None or key in data:
+                continue
+            data[key] = _graph_attr_value(key, value)
+        elements["edges"].append({"data": data})
+
+    Path(filepath).write_text(
+        json.dumps({"elements": elements}, ensure_ascii=False), encoding="utf-8"
+    )
 
 
 def export_to_rdf_ready_dicts(entities: List[Entity], relations: List[Relation]) -> Dict[str, List[Dict[str, Any]]]:
@@ -1259,7 +1471,9 @@ def export_to_excel(entities: List[Entity], relations: List[Relation], filepath:
         ws1.append([_sanitize_excel_string(v) for v in [
             e.uid,
             e.preferred_name,
-            str(e.entity_type),
+            # "EntityType.PATENT" is an internal enum repr, not a category a
+            # reader of the workbook should have to decode.
+            str(e.entity_type).replace("EntityType.", ""),
             e.canonical_id,
             e.attributes.get("smiles", ""),
             e.attributes.get("formula", ""),
@@ -1300,44 +1514,25 @@ def export_to_excel(entities: List[Entity], relations: List[Relation], filepath:
     headers3 = ["Patent ID", "Patent Title", "Assignee / Applicant", "Publication Year", "Patented Compound / Target", "Google Patent Link"]
     ws3.append(headers3)
 
-    # What each patent covers is recorded by the PATENTED_IN edge, not by the
-    # patent's own attributes: PubChem and Google Patents do not always fill
-    # queried_compound, but every claim has an edge. Read those first so the
-    # tab always names the compounds a patent is linked to.
-    patent_to_compounds: Dict[str, set] = {}
-    for r in relations:
-        if r.relationship_type() != "PATENTED_IN":
-            continue
-        patent_to_compounds.setdefault(r.target_uid, set()).add(r.source_uid)
-    uid_name = {e.uid: e.preferred_name for e in entities}
-
-    def _claim_names(patent_uid: str, fallback: str) -> str:
-        names = sorted(
-            uid_name.get(uid, uid) for uid in patent_to_compounds.get(patent_uid, set())
-        )
-        return ", ".join(names) if names else fallback
-
-    _year_re = re.compile(r"(?<!\d)(19[5-9]\d|20[0-4]\d)(?!\d)")
-
     pat_rows = set()
     for p in [e for e in entities if e.entity_type == EntityType.PATENT or e.uid.startswith("PATENT:")]:
         pat_id = p.canonical_id
         title = p.attributes.get("title", p.preferred_name)
-        assignee = p.attributes.get("assignee", "Global Patent Office")
+        # Blank, not a placeholder: "Global Patent Office" in an assignee column
+        # is a value no source supplied, and a reader has no way to tell it
+        # apart from a recorded one.
+        assignee = p.attributes.get("assignee", "")
         year = p.attributes.get("publication_year", "")
-        if not year:
-            m = _year_re.search(f"{p.preferred_name} {'|'.join(p.synonyms)} {p.uid}")
-            year = m.group(1) if m else ""
-        compound = _claim_names(p.uid, p.attributes.get("queried_compound", "Patented Small Molecule"))
-        link = f"https://patents.google.com/patent/{pat_id}"
+        compound = p.attributes.get("queried_compound", "")
+        link = patent_document_url(pat_id)
         pat_rows.add((pat_id, title, assignee, year, compound, link))
 
     for e in entities:
         for xr in e.cross_references:
             if str(xr.database).upper() in ("PATENT", "PATENTSVIEW", "LENSPATENT"):
                 pat_id = xr.accession.upper()
-                link = f"https://patents.google.com/patent/{pat_id}"
-                pat_rows.add((pat_id, f"Patent for {e.preferred_name}", "Global Patent Office", "", e.preferred_name, link))
+                link = patent_document_url(pat_id)
+                pat_rows.add((pat_id, f"Patent for {e.preferred_name}", "", "", e.preferred_name, link))
 
     for r in sorted(list(pat_rows), key=lambda x: x[0]):
         ws3.append(list(r))
@@ -1674,6 +1869,12 @@ class BaseConnector(abc.ABC):
     NAME: str = "Base"
     DEPENDENCIES: List[str] = []
     RATE_LIMIT_HZ: float = 5.0
+    # Wall clock the expander allows one connector for one query. A connector
+    # that needs longer -- Patents follows several fallbacks, Toxicity reads a
+    # 300 KB PUG-View document -- raises it, and must stay inside it: a
+    # connector cancelled at the limit returns nothing at all, so the data it
+    # had already collected is thrown away.
+    TIMEOUT: float = 25.0
 
     def __init__(self, cache: KnowledgeCache, translator: UniversalIDTranslator):
         self.cache = cache
@@ -1804,6 +2005,7 @@ class ValidationFramework:
             out_dir / "nodes.csv",
             out_dir / "edges.csv",
             out_dir / "graph.graphml",
+            out_dir / "graph.cyjs",
             out_dir / "graph.ttl",
             out_dir / "rdf_graph.json",
             out_dir / "neo4j_import.cypher",
@@ -1845,12 +2047,12 @@ class QueryRouter:
     """Intelligent Query Router selecting target databases based on query pattern."""
 
     PATTERNS = [
-        (re.compile(r"^CHEMBL\d+$", re.I), ["ChEMBL", "PubChem", "BindingDB", "Guide to Pharmacology", "PDBe-KB"]),
-        (re.compile(r"^(?:CID)?:?\d+$", re.I), ["PubChem", "ChEMBL", "BindingDB", "PDBe-KB"]),
+        (re.compile(r"^CHEMBL\d+$", re.I), ["ChEMBL", "PubChem", "BindingDB", "Guide to Pharmacology", "PDBe-KB", "Patents", "PubChem Toxicity"]),
+        (re.compile(r"^(?:CID)?:?\d+$", re.I), ["PubChem", "ChEMBL", "BindingDB", "PDBe-KB", "Patents", "PubChem Toxicity"]),
         (re.compile(r"^GO:\d{7}$", re.I), ["GeneOntology"]),
-        (re.compile(r"^DB\d{5}$", re.I), ["PubChem", "ChEMBL"]),
-        (re.compile(r"^CHEBI:\d+$", re.I), ["ChEBI", "PubChem", "ChEMBL"]),
-        (re.compile(r"^C\d{5}$", re.I), ["KEGG", "PubChem", "ChEBI", "ChEMBL"]),
+        (re.compile(r"^DB\d{5}$", re.I), ["PubChem", "ChEMBL", "Patents", "PubChem Toxicity"]),
+        (re.compile(r"^CHEBI:\d+$", re.I), ["ChEBI", "PubChem", "ChEMBL", "Patents", "PubChem Toxicity"]),
+        (re.compile(r"^C\d{5}$", re.I), ["KEGG", "PubChem", "ChEBI", "ChEMBL", "Patents", "PubChem Toxicity"]),
         (re.compile(r"^R\d{5}$", re.I), ["KEGG", "Reactome"]),
         (re.compile(r"^R-[A-Z]{3}-\d+(-\d+)?$"), ["Reactome", "UniProt"]),
         (re.compile(r"^10\.\d{4,9}/[-._;()/:A-Za-z0-9]+$", re.I), ["EuropePMC", "OpenAlex"]),
@@ -1863,7 +2065,7 @@ class QueryRouter:
         # connector -- "PatentsView"/"LensPatent" are not registered, so this
         # route used to resolve to nothing at all.
         (PATENT_NUMBER_RE, ["Patents", "PubChem"]),
-        (re.compile(r"^[A-Z0-9]{6,10}$", re.I), ["PubChem", "UniProt", "ChEMBL", "BRENDA", "BindingDB", "Patents", "PDBe-KB", "KEGG", "ChEBI", "Reactome", "Guide to Pharmacology", "STRING", "EuropePMC", "GeneOntology", "OpenAlex", "NCBI Gene", "NCBI Taxonomy"]),
+        (re.compile(r"^[A-Z0-9]{6,10}$", re.I), ["PubChem", "UniProt", "ChEMBL", "BRENDA", "BindingDB", "Patents", "PubChem Toxicity", "PDBe-KB", "KEGG", "ChEBI", "Reactome", "Guide to Pharmacology", "STRING", "EuropePMC", "GeneOntology", "OpenAlex", "NCBI Gene", "NCBI Taxonomy"]),
         (re.compile(r"^rs\d+$", re.I), ["NCBI Gene"]),
     ]
 
@@ -1873,8 +2075,8 @@ class QueryRouter:
         for pattern, connector_names in cls.PATTERNS:
             if pattern.match(q_clean):
                 return connector_names
-        # Default: broad multi-database fanout (18 active database connectors)
-        return ["PubChem", "UniProt", "ChEMBL", "BRENDA", "BindingDB", "Patents", "PDBe-KB", "KEGG", "ChEBI", "Reactome", "Guide to Pharmacology", "STRING", "EuropePMC", "GeneOntology", "OpenAlex", "NCBI Gene", "NCBI Taxonomy", "PubMed"]
+        # Default: broad multi-database fanout
+        return ["PubChem", "UniProt", "ChEMBL", "BRENDA", "BindingDB", "Patents", "PubChem Toxicity", "PDBe-KB", "KEGG", "ChEBI", "Reactome", "Guide to Pharmacology", "STRING", "EuropePMC", "GeneOntology", "OpenAlex", "NCBI Gene", "NCBI Taxonomy", "PubMed"]
 
 
     @classmethod
@@ -2120,6 +2322,13 @@ class PatentConnector(BaseConnector):
     Always generates Google Patents search links as fallback.
     """
     NAME = "Patents"
+    # PubChem answers a popular compound with tens of thousands of patent IDs
+    # in a multi-megabyte payload, and the Google Patents fallbacks are slow
+    # when Google bot-checks us. This connector therefore runs to an internal
+    # deadline and always emits at least the search link, instead of being
+    # cancelled by the expander with nothing to show for the work.
+    TIMEOUT = 40.0
+    BUDGET_SECONDS = 18.0
 
     # Google Patents answers bursts of automated requests with a 503 bot check.
     # Once seen, stop asking for a cooldown instead of paying the retry cost on
@@ -2130,6 +2339,10 @@ class PatentConnector(BaseConnector):
         entities, relations = [], []
         q_clean = query.strip()
         q_upper = q_clean.upper()
+        started = time.monotonic()
+
+        def remaining() -> float:
+            return self.BUDGET_SECONDS - (time.monotonic() - started)
 
         # Skip EC number and pathway prefix queries
         if q_upper.startswith("EC:") or q_upper.startswith("RHEA:") or q_upper.startswith("REACTOME:"):
@@ -2165,9 +2378,15 @@ class PatentConnector(BaseConnector):
         for name in names_to_try:
             if len(name) < 2 or len(name) > 200:
                 continue
+            if remaining() <= 2:
+                logger.info(f"[{self.NAME}] out of time before the name lookup for {name}")
+                break
             try:
                 url = f"https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/{quote(name)}/xrefs/PatentID/JSON"
-                data = await self._safe_get(session, url)
+                # A common compound answers with tens of thousands of patent IDs;
+                # this payload never fit the 8s default and silently produced
+                # zero patents for exactly the compounds users care about.
+                data = await self._safe_get(session, url, timeout=max(6.0, min(14.0, remaining())))
                 if data and "InformationList" in data and "Information" in data["InformationList"]:
                     for info in data["InformationList"]["Information"]:
                         pat_ids = info.get("PatentID", [])
@@ -2190,7 +2409,7 @@ class PatentConnector(BaseConnector):
                 continue
 
         # Strategy 2: Name -> CID -> Patents (more reliable fallback)
-        if not seen_patents and not q_clean.isdigit():
+        if not seen_patents and not q_clean.isdigit() and remaining() > 3:
             try:
                 cid_url = f"https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/{quote(q_clean)}/cids/JSON"
                 cid_data = await self._safe_get(session, cid_url)
@@ -2207,15 +2426,18 @@ class PatentConnector(BaseConnector):
         # documents about unrelated subjects, so a 2-hop run would import a
         # block of irrelevant patents for every structure it expanded into.
         is_structure_code = bool(re.match(r"^[0-9][A-Za-z0-9]{3}$", q_clean))
-        if not seen_patents and not is_structure_code:
-            found = await self._search_patents_by_keyword(session, q_clean, entities, relations)
+        if not seen_patents and not is_structure_code and remaining() > 3:
+            found = await self._search_patents_by_keyword(
+                session, q_clean, entities, relations, budget=remaining())
             for e in entities:
                 if e.entity_type == EntityType.PATENT:
                     seen_patents.add(e.canonical_id)
             if found:
                 return entities, relations
 
-        # Strategy 4: Google Patents search link (always generated as fallback)
+        # Strategy 4: Google Patents search link (always generated as fallback).
+        # This is built locally, so it is emitted even when the budget is gone:
+        # a patent search link is a real result, an empty connector is not.
         if not seen_patents:
             search_url = f"https://patents.google.com/?q={quote(q_clean)}&language=ENGLISH"
             search_ent = Entity(
@@ -2238,7 +2460,8 @@ class PatentConnector(BaseConnector):
 
         return entities, relations
 
-    async def _google_patents_records(self, session: aiohttp.ClientSession, query: str) -> List[Dict[str, Any]]:
+    async def _google_patents_records(self, session: aiohttp.ClientSession, query: str,
+                                     budget: Optional[float] = None) -> List[Dict[str, Any]]:
         """Fetch raw patent records from the public Google Patents XHR endpoint.
 
         Returns an empty list when the endpoint is unavailable or rate-limiting,
@@ -2259,18 +2482,22 @@ class PatentConnector(BaseConnector):
                 except Exception:
                     payload = None
             if payload is None:
+                # One attempt inside the connector's budget. Two 15s attempts
+                # plus the backoff used to exceed the expander's limit, and a
+                # cancelled connector returns nothing -- the worst outcome.
+                request_timeout = 8.0 if budget is None else max(3.0, min(8.0, budget))
                 body = None
                 for attempt in range(2):
                     await self.rate_limiter.acquire()
                     async with session.get(
                         url,
                         headers={"User-Agent": "Mozilla/5.0 (compatible; SciGraphEnterprise/3.2)"},
-                        timeout=aiohttp.ClientTimeout(total=15),
+                        timeout=aiohttp.ClientTimeout(total=request_timeout),
                     ) as resp:
                         if resp.status == 200:
                             body = await resp.text()
                             break
-                        if resp.status in (429, 503) and attempt == 0:
+                        if resp.status in (429, 503) and attempt == 0 and (budget is None or budget > 6):
                             logger.info(f"[{self.NAME}] patent lookup rate-limited; retrying once")
                             await asyncio.sleep(1.5)
                             continue
@@ -2301,7 +2528,8 @@ class PatentConnector(BaseConnector):
 
     async def _search_patents_by_keyword(self, session: aiohttp.ClientSession, query: str,
                                          entities: List[Entity], relations: List[Relation],
-                                         limit: int = 10) -> int:
+                                         limit: int = 10,
+                                         budget: Optional[float] = None) -> int:
         """Search Google Patents directly for an arbitrary term.
 
         PubChem patent cross-references only exist for compounds, so a protein
@@ -2315,7 +2543,7 @@ class PatentConnector(BaseConnector):
         """
         added = 0
         seen: Set[str] = set()
-        for rec in (await self._google_patents_records(session, query))[:limit]:
+        for rec in (await self._google_patents_records(session, query, budget=budget))[:limit]:
             pub = str(rec.get("publication_number") or "").strip().upper()
             if not pub or pub in seen:
                 continue
@@ -2329,7 +2557,7 @@ class PatentConnector(BaseConnector):
             m = re.search(r"(\d{4})", filing or grant)
             if m:
                 year = m.group(1)
-            patent_url = f"https://patents.google.com/patent/{pub}"
+            patent_url = patent_document_url(pub)
             pat_ent = Entity(
                 uid=f"PATENT:{pub}",
                 entity_type=EntityType.PATENT,
@@ -2442,7 +2670,7 @@ class PatentConnector(BaseConnector):
             m = re.search(r"(\d{4})", filing)
             if m:
                 year = m.group(1)
-            patent_url = f"https://patents.google.com/patent/{pub}"
+            patent_url = patent_document_url(pub)
             pat_ent = Entity(
                 uid=f"PATENT:{pub}",
                 entity_type=EntityType.PATENT,
@@ -2474,7 +2702,7 @@ class PatentConnector(BaseConnector):
     def _create_patent_entities(self, pid_clean: str, compound_name: str,
                                 entities: List[Entity], relations: List[Relation]) -> None:
         """Create patent entity and PATENTED_IN relation for a single patent ID."""
-        patent_url = f"https://patents.google.com/patent/{pid_clean}"
+        patent_url = patent_document_url(pid_clean)
         pat_type = "US Patent" if pid_clean.startswith("US") else "WO Patent" if pid_clean.startswith("WO") else "EP Patent" if pid_clean.startswith("EP") else "CN Patent" if pid_clean.startswith("CN") else "JP Patent" if pid_clean.startswith("JP") else "Patent"
         pat_ent = Entity(
             uid=f"PATENT:{pid_clean}",
@@ -2529,7 +2757,9 @@ class PatentConnector(BaseConnector):
         """Fetch patent cross-references for a PubChem CID."""
         try:
             url = f"https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/{cid}/xrefs/PatentID/JSON"
-            data = await self._safe_get(session, url)
+            # Same large-payload problem as the name lookup: a popular compound
+            # returns tens of thousands of IDs. 14s, not the 8s default.
+            data = await self._safe_get(session, url, timeout=14.0)
             if data and "InformationList" in data and "Information" in data["InformationList"]:
                 name = query_name or f"CID {cid}"
                 for info in data["InformationList"]["Information"]:
@@ -2537,7 +2767,7 @@ class PatentConnector(BaseConnector):
                         pid_clean = pid.strip().upper()
                         if pid_clean and pid_clean not in seen_patents:
                             seen_patents.add(pid_clean)
-                            patent_url = f"https://patents.google.com/patent/{pid_clean}"
+                            patent_url = patent_document_url(pid_clean)
                             pat_type = "US Patent" if pid_clean.startswith("US") else "WO Patent" if pid_clean.startswith("WO") else "EP Patent" if pid_clean.startswith("EP") else "Patent"
                             pat_ent = Entity(
                                 uid=f"PATENT:{pid_clean}",
@@ -2763,7 +2993,12 @@ class BindingDBConnector(BaseConnector):
                                     bdb_items = []
                                 for item in bdb_items[:50]:
                                     lig_id = str(item.get("bdb.monomerid", cid))
-                                    lig_name = item.get("bdb.inhibitor", q_clean)
+                                    # This endpoint is queried by the compound's
+                                    # own SMILES, so every row is that compound.
+                                    # `bdb.inhibitor` is BindingDB's internal
+                                    # label ("Cobweb_bdb") — naming the results
+                                    # after it hid the compound the user typed.
+                                    lig_name = q_clean
                                     target_name = item.get("bdb.target", "Unknown Target")
                                     target_id = f"BINDINGDB:{lig_id}"
                                     bdb_smiles = item.get("bdb.smiles", smiles)
@@ -3221,6 +3456,253 @@ class PubChemConnector(BaseConnector):
                     ent.add_cross_ref("INCHIKEY", inchikey)
                 entities.append(ent)
         return entities, relations
+
+
+# PubChem's own Toxicity section, in the order a chemist reads it: the
+# classification first, then measured values, then the narrative. Everything
+# the connector emits comes from one of these headings; nothing is inferred.
+TOXICITY_HEADINGS: Tuple[str, ...] = (
+    "Carcinogen Classification",
+    "Non-Human Toxicity Values",
+    "Human Toxicity Values",
+    "Lethal Dose",
+    "Effect Level",
+    "Toxicity Data",
+    "Target Organs",
+    "Acute Effects",
+    "Signs and Symptoms",
+    "Health Effects",
+    "Ecotoxicity Values",
+    "Toxicity Summary",
+)
+
+
+@ConnectorRegistry.register
+class PubChemToxicityConnector(BaseConnector):
+    """Hazard and toxicity statements from PubChem's Toxicity section.
+
+    PubChem publishes a compound's curated toxicity record as structured
+    PUG-View data: GHS/IARC carcinogen classification, LD50 and lethal-dose
+    values, target organs, acute effects, and the HSDB toxicity summary. This
+    connector reads that section and turns each statement into a Toxicity node
+    joined to the compound by `has_toxicity`, so the statement reaches the CSV,
+    the Excel workbook and the graph instead of stopping at a summary field.
+
+    Every node carries the PubChem citation the statement came from, and a
+    compound with no toxicity section produces no nodes -- an empty result is
+    reported as "not listed", never as "non-toxic".
+    """
+
+    NAME = "PubChem Toxicity"
+    # The PUG-View document for one compound is ~300 KB before any of it is
+    # parsed, so this connector needs more than the default budget.
+    TIMEOUT = 30.0
+    MAX_FACTS = 10
+    MAX_CHARS = 600
+
+    async def search(self, session: aiohttp.ClientSession, query: str,
+                     query_type: str = "auto") -> Tuple[List[Entity], List[Relation]]:
+        entities: List[Entity] = []
+        relations: List[Relation] = []
+        q_clean = query.strip()
+        if not q_clean:
+            return entities, relations
+
+        # Toxicity is a property of a chemical. A protein query has none of its
+        # own, and these identifier shapes are not compound names at all --
+        # asking PubChem would only burn a request per hop.
+        if query_type == "protein":
+            return entities, relations
+        if q_clean.upper().startswith(("EC:", "GO:", "RHEA:", "REACTOME:", "PMID:")):
+            return entities, relations
+        if PATENT_NUMBER_RE.match(q_clean) or re.match(r"^10\.\d{4,9}/", q_clean):
+            return entities, relations
+
+        cid = q_clean if q_clean.isdigit() else await self._resolve_cid(session, q_clean)
+        if not cid:
+            return entities, relations
+
+        props = await self._safe_get(
+            session,
+            "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/"
+            f"{cid}/property/InChIKey,Title,MolecularFormula/JSON",
+        )
+        prop = {}
+        if props and "PropertyTable" in props:
+            rows = props["PropertyTable"].get("Properties") or []
+            if rows:
+                prop = rows[0]
+        inchikey = str(prop.get("InChIKey") or "").strip()
+        title = str(prop.get("Title") or "").strip() or q_clean
+
+        document = await self._safe_get(
+            session,
+            f"https://pubchem.ncbi.nlm.nih.gov/rest/pug_view/data/compound/{cid}/JSON?heading=Toxicity",
+            timeout=15.0,
+        )
+        facts = self._facts(document)
+        if not facts:
+            # PubChem has no toxicity section for this compound. Saying nothing
+            # is the honest answer; a "no toxicity" node would be a claim the
+            # source does not make.
+            return entities, relations
+
+        section_url = f"https://pubchem.ncbi.nlm.nih.gov/compound/{cid}#section=Toxicity"
+        compound_uid = f"COMPOUND:{inchikey or cid}"
+        compound = Entity(
+            uid=compound_uid,
+            entity_type=EntityType.COMPOUND,
+            preferred_name=title,
+            canonical_id=inchikey or str(cid),
+            evidence=[Evidence(
+                database=DatabaseSource.PUBCHEM,
+                source_url=f"https://pubchem.ncbi.nlm.nih.gov/compound/{cid}",
+                evidence_type="PubChem compound record",
+            )],
+            attributes={"formula": str(prop.get("MolecularFormula") or "")},
+        )
+        compound.add_cross_ref(DatabaseSource.PUBCHEM, str(cid))
+        entities.append(compound)
+
+        seen_statements: Set[str] = set()
+        for heading, statement, citation in facts:
+            fingerprint = re.sub(r"\W+", "", statement.lower())[:160]
+            if fingerprint in seen_statements:
+                continue
+            seen_statements.add(fingerprint)
+            digest = hashlib.md5(statement.encode("utf-8")).hexdigest()[:10]
+            tox = Entity(
+                uid=f"TOXICITY:{cid}:{digest}",
+                entity_type=EntityType.TOXICITY,
+                preferred_name=f"{heading}: {statement[:110]}".strip(),
+                canonical_id=f"PUBCHEM-TOX-{cid}-{digest}",
+                evidence=[Evidence(
+                    database=self.NAME,
+                    source_url=section_url,
+                    citation=citation or None,
+                    evidence_type="PubChem Toxicity section",
+                )],
+                attributes={
+                    "toxicity_section": heading,
+                    "toxicity_statement": statement,
+                    "source_citation": citation,
+                    "pubchem_cid": str(cid),
+                    "bioactivity_summary": statement[:400],
+                },
+            )
+            # Deliberately no PubChem CID cross-reference here: the resolver
+            # merges entities that share a Cid, so a statement keyed to the
+            # compound would be folded into the compound node and its section
+            # and citation lost. The statement's link lives on its evidence.
+            entities.append(tox)
+            relations.append(Relation(
+                source_uid=compound_uid,
+                target_uid=tox.uid,
+                relation_type=RelationType.HAS_TOXICITY,
+                evidence=[Evidence(
+                    database=self.NAME,
+                    source_url=section_url,
+                    evidence_type="PubChem Toxicity section",
+                )],
+                attributes={
+                    "activity_type": heading,
+                    "mechanism_of_action": statement[:400],
+                    "assay_id": f"PUBCHEM-TOX-{cid}",
+                },
+            ))
+
+        return entities, relations
+
+    async def _resolve_cid(self, session: aiohttp.ClientSession, query: str) -> Optional[str]:
+        """PubChem CID for a compound name or a registry identifier.
+
+        A ChEMBL or CAS number resolves through PubChem's xref index, which is
+        how a user who searches "CHEMBL25" still gets its toxicity record.
+        """
+        for path in (f"name/{quote(query)}", f"xref/RegistryID/{quote(query)}"):
+            data = await self._safe_get(
+                session, f"https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/{path}/cids/JSON"
+            )
+            if data and "IdentifierList" in data:
+                cids = data["IdentifierList"].get("CID") or []
+                if cids:
+                    return str(cids[0])
+        return None
+
+    @classmethod
+    def _facts(cls, document: Optional[Dict[str, Any]]) -> List[Tuple[str, str, str]]:
+        """(heading, statement, citation) for every usable toxicity statement."""
+        collected: List[Tuple[int, str, str, str]] = []
+        if not isinstance(document, dict):
+            return []
+
+        def walk(section: Dict[str, Any]) -> None:
+            heading = str(section.get("TOCHeading") or "")
+            if heading in TOXICITY_HEADINGS:
+                for info in section.get("Information") or []:
+                    statement = cls._information_text(info)
+                    if not statement:
+                        continue
+                    if len(statement) > cls.MAX_CHARS:
+                        statement = statement[: cls.MAX_CHARS - 1].rstrip() + "\u2026"
+                    citation = ""
+                    refs = info.get("Reference") or []
+                    if refs:
+                        citation = re.sub(r"\s+", " ", str(refs[0])).strip()[:240]
+                    collected.append((TOXICITY_HEADINGS.index(heading), heading, statement, citation))
+            for child in section.get("Section") or []:
+                walk(child)
+
+        record = document.get("Record") or {}
+        for section in record.get("Section") or []:
+            walk(section)
+
+        # Breadth before depth: one statement from every section first, then a
+        # second round. Otherwise a compound with six carcinogen-classification
+        # entries would fill the node budget and hide its LD50 values.
+        by_rank: Dict[int, List[Tuple[str, str, str]]] = {}
+        for rank, heading, statement, citation in collected:
+            by_rank.setdefault(rank, []).append((heading, statement, citation))
+
+        out: List[Tuple[str, str, str]] = []
+        round_index = 0
+        while len(out) < cls.MAX_FACTS:
+            progressed = False
+            for rank in sorted(by_rank):
+                facts = by_rank[rank]
+                if round_index < len(facts):
+                    out.append(facts[round_index])
+                    progressed = True
+                    if len(out) >= cls.MAX_FACTS:
+                        break
+            if not progressed:
+                break
+            round_index += 1
+        return out
+
+    @staticmethod
+    def _information_text(info: Dict[str, Any]) -> str:
+        """The human-readable text of one PUG-View Information block."""
+        value = info.get("Value") or {}
+        parts: List[str] = []
+        markup = value.get("StringWithMarkup")
+        if isinstance(markup, list):
+            parts = [str(m.get("String") or "").strip() for m in markup if isinstance(m, dict)]
+        elif isinstance(value.get("String"), str):
+            parts = [value["String"].strip()]
+        elif isinstance(value.get("Number"), list):
+            parts = [
+                " ".join(str(x) for x in (n.get("Number"), n.get("Unit") or "") if x).strip()
+                for n in value["Number"] if isinstance(n, dict)
+            ]
+        elif value.get("Number") is not None:
+            parts = [str(value["Number"])]
+
+        text = re.sub(r"\s+", " ", " ".join(p for p in parts if p)).strip()
+        name = str(info.get("Name") or "").strip()
+        if name and text and not text.lower().startswith(name.lower()):
+            text = f"{name}: {text}"
+        return text
 
 
 @ConnectorRegistry.register
@@ -4153,9 +4635,12 @@ class RecursiveGraphExpander:
         if not q_active: q_active = list(self.connectors.values())[:3]
         print(f"    Searching '{q}' via {len(q_active)} connectors... ", end="", flush=True)
 
-        async def _search_with_connector_timeout(c, sess, q, qt, timeout=25):
+        async def _search_with_connector_timeout(c, sess, q, qt, timeout=None):
+            # Each connector declares its own budget; 25s is the default so a
+            # slow source cannot hold up the whole hop.
+            limit = timeout if timeout is not None else getattr(c, "TIMEOUT", 25.0)
             try:
-                return await asyncio.wait_for(c.search(sess, q, qt), timeout=timeout)
+                return await asyncio.wait_for(c.search(sess, q, qt), timeout=limit)
             except asyncio.TimeoutError:
                 return [], []
             except Exception:
@@ -4534,6 +5019,12 @@ def run_automated_search(query: str, workspace_dir: str = "./scigraph_data", exp
     # Sort entities using Multi-Factor Scientific Relevance Score (S_rel)
     entities = BioactivityRankingEngine.rank_entities(entities)
 
+    # Every export below reads `relations`, so the endpoints are fixed once, at
+    # the point where the graph is complete.
+    relations, dropped_relations = repoint_relation_endpoints(entities, relations)
+    if dropped_relations:
+        print(f"  * Relations not exported (no matching node): {dropped_relations}")
+
     repo.save_entities_bulk(entities)
     if relations:
         repo.save_relations_bulk(relations)
@@ -4578,7 +5069,7 @@ def run_automated_search(query: str, workspace_dir: str = "./scigraph_data", exp
     print(f"  * Potential Hypotheses Generated: {len(repurposing)}")
 
     progress.step_start(6, 6, "Generating Multi-Format Export Files & Excel Spreadsheets")
-    print(f"  * Formats: Excel (.xlsx) | CSV | Cypher | GraphML | RDF JSON-LD | Turtle | Parquet")
+    print(f"  * Formats: Excel (.xlsx) | CSV | Cypher | GraphML | Cytoscape (.cyjs) | RDF JSON-LD | Turtle | Parquet")
     export_start = time.time()
     first_term = query.split(',')[0].strip()
     clean_q_filename = re.sub(r'[^a-zA-Z0-9_\-]', '_', first_term).strip('_')
@@ -4589,6 +5080,7 @@ def run_automated_search(query: str, workspace_dir: str = "./scigraph_data", exp
     (out_dir / "neo4j_import.cypher").write_text(export_to_neo4j_cypher(entities, relations), encoding="utf-8")
     export_to_csv(entities, relations, str(out_dir / "nodes.csv"), str(out_dir / "edges.csv"))
     export_to_graphml(entities, relations, str(out_dir / "graph.graphml"))
+    export_to_cyjs(entities, relations, str(out_dir / "graph.cyjs"))
     (out_dir / "rdf_graph.json").write_text(json.dumps(export_to_rdf_ready_dicts(entities, relations), indent=2), encoding="utf-8")
     export_to_turtle(entities, relations, str(out_dir / "graph.ttl"))
     export_to_parquet(entities, relations, str(out_dir / "nodes.parquet"), str(out_dir / "edges.parquet"))

@@ -3,8 +3,8 @@
 **Chemical Data Extractor v3.2 · what each downloaded file contains**
 
 Every completed search writes up to 15 files. This reference lists what each one
-holds and the tool to open it with. Files are removed from the server about
-30 minutes after the search completes.
+holds and the tool to open it with. Files are removed from the server 24 hours
+after the search completes.
 
 ---
 
@@ -47,20 +47,15 @@ table pair.
 
 The multi-sheet workbook. It is the most convenient file for most people.
 
-`enriched_data.xlsx` is the enriched workbook. Its sheets are:
-
 | Sheet | Contents |
 | --- | --- |
 | Summary | Counts for compounds, activities, publications, patents and structures |
-| Compounds | SMILES, formula, weight, identifiers, source, bioactivity, **Patents**, 2D structure |
+| Compounds | SMILES, formula, weight, identifiers, source, bioactivity, 2D structure image |
 | Inhibitor Activities | Compound → target binding values with pChEMBL |
-| Publications | DOI, title, authors, journal, year, citations |
-| Patents | Patent number, name, year, jurisdiction, type, **compounds it covers**, Google Patents link |
+| Publications | DOI, title, authors, journal, year, citation counts |
 | PDB Structures | Protein-to-structure mappings |
-| All Relations | Every edge, with **Patent Number** and **Patent Link** on patent rows |
-
-The Patents sheet is built from the `PATENT:` nodes and the `PATENTED_IN` edges
-in the graph, so a patent always names the compounds that claim it.
+| All Relations | Every edge, including the patent references that carry them |
+| Patents | Patent number, title, assignee, year, **linked compound**, Google Patents link |
 
 ---
 
@@ -74,6 +69,38 @@ tools.
 - **yEd** — import as a graph; edge labels show the relation type.
 
 Use this file whenever the shape of the network is the result you need.
+
+`graph.cyjs` holds the same network as Cytoscape element JSON, which Cytoscape
+Desktop, Cytoscape Web and Cytoscape.js read natively. In both files numeric
+values such as `pchembl_value` stay numeric, so they can drive visual mappings
+and filters instead of arriving as text.
+
+**In the app:** the results workspace has a **Network** tab that renders the
+graph with Cytoscape.js — switch between force-directed, concentric, hierarchy,
+circle and grid layouts, filter by entity type, hover to isolate a
+neighbourhood, click a node for its identifiers, evidence and relationships,
+and expand the canvas or save it as a PNG. This is the same node and edge data
+as the exports, capped to the highest-ranked entities; the files below hold the
+complete graph.
+
+**In Cytoscape desktop:** press **Copy Cytoscape link** in the Network tab (or
+**Cytoscape link** beside a GraphML/.cyjs file under **Files**), then paste the
+copied URL into **File → Import → Network from URL**. The link is signed and
+expires, and it works without signing in to this app — which is what Cytoscape
+needs, since its importer sends no cookies.
+
+Every download from the results screen takes the same route: the row mints a
+signed link for that one file and follows it. A bare
+`/api/exports/<file>?search_id=…` URL — no signature, and not signed in as the
+search's owner — answers 404. Search ids are short enough to guess, and exports
+are customer data.
+
+**If a download is blocked:** Chrome refuses a file served over `http` from an
+`https` page with “can't be downloaded securely”. The engine builds signed links
+from `PUBLIC_BASE_URL` when it is set, otherwise from the proxy's
+`X-Forwarded-Proto`/`X-Forwarded-Host`. Set `PUBLIC_BASE_URL` to the site's
+public origin (for example `https://chemical-data-extractor.onrender.com`) on a
+host that does not forward those headers, and restart.
 
 ---
 
@@ -119,7 +146,9 @@ directly in DuckDB, Spark, R and Python-based tools.
 Produced by the enrichment stage near the end of a run.
 
 - `enriched_data.xlsx` — compounds with SMILES, molecular properties and
-  publication metadata added after extraction.
+  publication metadata added after extraction, plus a **Patents** sheet listing
+  every patent the search surfaced with its Google Patents link (the same rows
+  the results screen shows).
 - `structure_images/` — one rendered 2D structure image per compound, for
   figures and visual screening.
 
@@ -140,5 +169,5 @@ file list can be shorter than this reference.
 | Handle a very large result set | `nodes.parquet`, `edges.parquet` |
 | Make a figure for a paper | `enriched_data.xlsx`, `structure_images/` |
 
-**Retention:** downloads are deleted from the server roughly 30 minutes after
-the search finishes. Save anything you need immediately.
+**Retention:** downloads are deleted from the server 24 hours after the search
+finishes. Save anything you need before then.

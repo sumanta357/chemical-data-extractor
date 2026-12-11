@@ -11,7 +11,12 @@ interface Props {
 }
 
 function formatWhen(iso: string) {
-  const date = new Date(iso);
+  // Rows written before the engine emitted a timezone were naive UTC. A bare
+  // ISO string is parsed as *local* time by the browser, so those rows showed a
+  // time shifted by the viewer's UTC offset; make the UTC explicit. Values that
+  // already carry an offset ("…Z", "…+05:30") are left untouched.
+  const normalized = /[zZ]$|[+-]\d{2}:?\d{2}$/.test(iso) ? iso : `${iso}Z`;
+  const date = new Date(normalized);
   if (Number.isNaN(date.getTime())) return '';
   const today = new Date();
   const sameDay = date.toDateString() === today.toDateString();
@@ -53,7 +58,9 @@ export default function HistoryPanel({ onViewSearch }: Props) {
         <h2 id="history-heading" className="text-base font-semibold text-fg">
           Search history
         </h2>
-        <p className="text-xs text-fg-subtle">Last 20 · newest first</p>
+        <p className="text-xs text-fg-subtle">
+          Your 20 most recent searches, newest first
+        </p>
       </div>
 
       {loading && (
@@ -74,7 +81,10 @@ export default function HistoryPanel({ onViewSearch }: Props) {
               <p className="text-sm font-medium text-fg">
                 Could not load your search history
               </p>
-              <p className="mt-1 text-sm text-fg-muted">{error} Try again.</p>
+              <p className="mt-1 text-sm text-fg-muted">
+                {error} If you are signed in, try again — and check your
+                connection if it keeps failing.
+              </p>
               <button type="button" onClick={() => void load()} className={`${btnSecondary} mt-3`}>
                 Try again
               </button>
@@ -86,7 +96,10 @@ export default function HistoryPanel({ onViewSearch }: Props) {
       {!loading && !error && searches.length === 0 && (
         <div className="panel mt-4 px-5 py-12 text-center">
           <p className="text-sm font-medium text-fg">No searches yet</p>
-          <p className="mt-1 text-sm text-fg-muted">Run one from the Search tab.</p>
+          <p className="mx-auto mt-1.5 max-w-sm text-sm text-fg-muted">
+            Searches you run are listed here with their status, runtime and
+            export count. Run one from the Search tab to get started.
+          </p>
         </div>
       )}
 
@@ -128,7 +141,9 @@ export default function HistoryPanel({ onViewSearch }: Props) {
 
       {!loading && !error && searches.length > 0 && (
         <p className={cx(note('info'), 'mt-4')}>
-          Export files are deleted about 30 minutes after a search finishes.
+          Opening a past search re-loads its status and log. The export files
+          themselves are deleted from the server 24 hours after that search
+          finished.
         </p>
       )}
     </section>

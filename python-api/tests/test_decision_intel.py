@@ -18,6 +18,7 @@ os.environ["EXPORTS_DIR"] = str(os.path.join(_TEST_DIR, "exports"))
 os.environ["WORKSPACE_DIR"] = str(os.path.join(_TEST_DIR, "workspace"))
 os.environ["REQUIRE_AUTH"] = "1"
 
+import csv
 import sqlite3
 import sys
 import unittest
@@ -75,10 +76,79 @@ class DecisionMath(unittest.TestCase):
         self.assertEqual(by_name["Dartacitinib"]["datapoints"], 2)
 
     def test_no_affinity_data_degrades_honestly(self):
-        edges = [e for e in self.edges if not e["pchembl_value"]]
+        # Without a pChEMBL and without units a raw number cannot be placed on
+        # the potency scale, so it must not be graded.
+        edges = [dict(e, pchembl_value="", units="") for e in self.edges]
         result = decision.feasibility_verdict(self.nodes, edges)
         self.assertEqual(result["grade"], "N/A")
         self.assertIn("No quantitative affinity", result["note"])
+
+    def test_nanomolar_ic50_is_converted_to_pchembl(self):
+        """Connectors such as BindingDB report nM without a pChEMBL value, and
+        the raw measurement used to be graded as if it were one: 19,490,000 nM
+        displayed as potency 19490000 and grade A. It is 1.9e-2 M, pChEMBL 1.7."""
+        edges = list(
+            csv.DictReader(
+                """:START_ID,:END_ID,:TYPE,activity_type,activity_value,units,pchembl_value
+COMPOUND:CHEMBL111,TARGET:EGFR,INHIBITS,IC50,19490000,nM,
+COMPOUND:CHEMBL222,TARGET:EGFR,INHIBITS,IC50,2.1,nM,
+""".splitlines()
+            )
+        )
+        result = decision.feasibility_verdict(self.nodes, edges)
+        by_uid = {c["uid"]: c for c in result["compounds"]}
+        self.assertAlmostEqual(
+            by_uid["COMPOUND:CHEMBL111"]["potency_score"], 1.71, places=2
+        )
+        self.assertEqual(by_uid["COMPOUND:CHEMBL111"]["grade"], "F")
+        self.assertAlmostEqual(
+            by_uid["COMPOUND:CHEMBL222"]["potency_score"], 8.68, places=2
+        )
+        self.assertEqual(by_uid["COMPOUND:CHEMBL222"]["grade"], "B")
+        self.assertLess(result["median_pchembl"], 9)
+
+    def test_units_are_honoured_for_micromolar_and_log_values(self):
+        edges = list(
+            csv.DictReader(
+                """:START_ID,:END_ID,:TYPE,activity_type,activity_value,units,pchembl_value
+COMPOUND:CHEMBL111,TARGET:EGFR,BINDS,IC50,1.5,uM,
+COMPOUND:CHEMBL222,TARGET:EGFR,BINDS,pKi,7.4,,
+""".splitlines()
+            )
+        )
+        result = decision.feasibility_verdict(self.nodes, edges)
+        by_uid = {c["uid"]: c for c in result["compounds"]}
+        self.assertAlmostEqual(
+            by_uid["COMPOUND:CHEMBL111"]["potency_score"], 5.82, places=2
+        )
+        self.assertAlmostEqual(
+            by_uid["COMPOUND:CHEMBL222"]["potency_score"], 7.4, places=2
+        )
+
+    def test_raw_value_in_the_pchembl_column_is_not_trusted(self):
+        edges = [
+            dict(
+                self.edges[0],
+                pchembl_value="19490000",
+                activity_value="19490000",
+                units="nM",
+            )
+        ]
+        result = decision.feasibility_verdict(self.nodes, edges)
+        self.assertAlmostEqual(result["median_pchembl"], 1.71, places=2)
+        self.assertEqual(result["compounds"][0]["grade"], "F")
+
+    def test_moa_reads_activities_without_a_recorded_pchembl(self):
+        edges = list(
+            csv.DictReader(
+                """:START_ID,:END_ID,:TYPE,activity_type,activity_value,units,pchembl_value
+COMPOUND:CHEMBL111,TARGET:EGFR,INHIBITS,IC50,2.1,nM,
+""".splitlines()
+            )
+        )
+        result = decision.moa_storyboard(self.nodes, edges, "kinase y")
+        self.assertEqual(result["targets"][0]["name"], "TARGET:EGFR")
+        self.assertAlmostEqual(result["targets"][0]["best"]["pchembl"], 8.68, places=2)
 
     def test_ip_green_when_newest_patent_is_old(self):
         result = decision.ip_status(self.nodes, self.edges, now_year=2098)
@@ -100,11 +170,116 @@ class DecisionMath(unittest.TestCase):
         # the parser must ignore it rather than back a verdict on it.
         self.assertIsNone(decision._patent_year("PATENT:WO2999111"))
 
-    def test_ip_green_when_no_patents_at_all(self):
+    def test_no_patents_is_insufficient_data_not_green(self):
+        # Zero records is the most common outcome of a name lookup and the most
+        # dangerous answer to dress in green: it must never read as
+        # freedom to operate.
         nodes = [n for n in self.nodes if "Entity;Patent" not in n[":LABEL"]]
         edges = [e for e in self.edges if e[":TYPE"] != "PATENTED_IN"]
         result = decision.ip_status(nodes, edges, now_year=2095)
-        self.assertEqual(result["status"], "green")
+        self.assertEqual(result["status"], "insufficient_data")
+        self.assertEqual(result["patents"], [])
+        self.assertIn("not evidence that no patent exists", result["reason"])
+        self.assertIn("not an FTO opinion", result["scope"])
+        self.assertTrue(result["assessed_at"])
+
+    def test_patent_search_link_is_not_a_patent(self):
+        """The connector's fallback entity is a link, not a document."""
+        search_link = {
+            "uid:ID": "PATENTSEARCH:abc12345",
+            "name": "Patent Search: kinase y",
+            ":LABEL": "Entity;Patent",
+            "canonical_id": "SEARCH:kinase y",
+        }
+
+        # A search that found only the link has no patent evidence at all.
+        nodes = [n for n in self.nodes if "Entity;Patent" not in n[":LABEL"]]
+        verdict = decision.ip_status(nodes + [search_link], [], now_year=2026)
+        self.assertEqual(verdict["status"], "insufficient_data")
+        self.assertEqual(verdict["patents"], [])
+
+        # The link must not be listed alongside real documents either.
+        register = decision.patent_register(list(self.nodes) + [search_link], self.edges)
+        self.assertNotIn(
+            "PATENTSEARCH:abc12345", {p["uid"] for p in register["patents"]}
+        )
+        self.assertEqual(register["patent_count"], 2)
+
+    def test_japanese_era_series_documents_are_patents(self):
+        """JP Showa (S) and Reiwa (R) numbers are real publications. S was not
+        in the series list, so five 1980s JP patents were counted as prior art
+        but dropped from the register, making the two counts disagree."""
+        for number in ("JP-S5534457-A", "JP-S60188338-A", "JP-R123456-A"):
+            with self.subTest(number=number):
+                row = {
+                    "uid:ID": f"PATENT:{number}",
+                    "name": f"JP Patent {number}",
+                    ":LABEL": "Entity;Patent",
+                    "canonical_id": number,
+                }
+                register = decision.patent_register([row], [])
+                self.assertEqual([p["number"] for p in register["patents"]], [number])
+
+    def test_enum_serialised_cross_refs_still_resolve(self):
+        """Older exports wrote `DatabaseSource.PUBCHEM:2244`; those saved
+        searches must still resolve their PubChem CID for the vendor link."""
+        rows = [
+            {
+                "uid:ID": "COMPOUND:BSYNRYMUTXBXSQ-UHFFFAOYSA-N",
+                "name": "2-acetyloxybenzoic acid",
+                "canonical_id": "BSYNRYMUTXBXSQ-UHFFFAOYSA-N",
+                "cross_references": "DatabaseSource.PUBCHEM:2244|DatabaseSource.OTHER:BSYNRYMUTXBXSQ-UHFFFAOYSA-N",
+                "smiles": "CC(=O)OC1=CC=CC=C1C(=O)O",
+            }
+        ]
+        compound = decision.vendor_sourcing(rows)["compounds"][0]
+        self.assertEqual(compound["identifier"], "2244")
+        self.assertEqual(compound["identifier_kind"], "pubchem_cid")
+        self.assertTrue(compound["vendors_url"].endswith("2244#section=Chemical-Vendors"))
+
+    def test_us_series_documents_are_still_patents(self):
+        """Reissues, designs, plant patents, SIRs and defensive publications put
+        a letter series after the office code. They are real documents and used
+        to be silently dropped by the number filter."""
+        documents = [
+            ("USRE45123E1", "Reissue of US5444444"),
+            ("USD123456S1", "Design for a tablet"),
+            ("USPP12345P2", "Plant patent for a rose"),
+            ("USH1234H1", "Statutory invention registration"),
+            ("UST123456I4", "Defensive publication"),
+        ]
+        nodes = [n for n in self.nodes if "Entity;Patent" not in n[":LABEL"]]
+        for number, name in documents:
+            with self.subTest(number=number):
+                row = {
+                    "uid:ID": f"PATENT:{number}",
+                    "name": name,
+                    ":LABEL": "Entity;Patent",
+                    "canonical_id": number,
+                }
+                register = decision.patent_register(nodes + [row], [])
+                self.assertEqual(
+                    [p["number"] for p in register["patents"]], [number],
+                    f"{number} is a real document and was dropped",
+                )
+                verdict = decision.ip_status(nodes + [row], [], now_year=2026)
+                self.assertNotEqual(verdict["status"], "insufficient_data")
+
+    def test_a_search_link_with_a_year_is_not_a_patent(self):
+        """Widening the series must not readmit the link rows: only the known
+        series letters count, so query text is never a publication number."""
+        link = {
+            "uid:ID": "PATENT:PATENTSEARCH:egfr2024",
+            "name": "Patent Search: EGFR 2024",
+            ":LABEL": "Entity;Patent",
+            "canonical_id": "EGFR2024",
+        }
+        nodes = [n for n in self.nodes if "Entity;Patent" not in n[":LABEL"]]
+        self.assertEqual(decision.patent_register(nodes + [link], [])["patents"], [])
+        self.assertEqual(
+            decision.ip_status(nodes + [link], [], now_year=2026)["status"],
+            "insufficient_data",
+        )
 
     def test_dark_literature_counts_overlap(self):
         result = decision.dark_literature(self.nodes, self.edges)
@@ -114,6 +289,16 @@ class DecisionMath(unittest.TestCase):
         self.assertEqual(result["overlap_signals"], 1)  # US5444444 has 2 compounds
         self.assertEqual(result["compounds"][0]["name"], "Failtolinib")  # 2 patents
         self.assertIn("prior art", result["reading"])
+
+    def test_dark_literature_does_not_call_one_compounds_portfolio_overlap(self):
+        """One compound linked to many patents is coverage, not shared prior art.
+        The reading used to claim records were linked to multiple compounds."""
+        edges = [e for e in self.edges if e[":START_ID"] == "COMPOUND:CHEMBL222"]
+        result = decision.dark_literature(self.nodes, edges)
+        self.assertEqual(result["compounds_with_patents"], 1)
+        self.assertEqual(result["overlap_signals"], 0)
+        self.assertIn("not detected", result["reading"])
+        self.assertNotIn("more than one compound from this query —", result["reading"])
 
     def test_dark_literature_quiet_when_no_overlap(self):
         edges = [e for e in self.edges if e[":START_ID"] != "COMPOUND:CHEMBL222"]
@@ -134,11 +319,68 @@ class DecisionMath(unittest.TestCase):
         dart = by_name["Dartacitinib"]
         self.assertTrue(dart["vendors_url"].startswith("https://pubchem.ncbi.nlm.nih.gov/"))
         self.assertEqual(dart["identifier"], "ABCDEFGHABCDEFGH-OOOOOO")
-        self.assertEqual(dart["identifier_kind"], "inchikey/pubchem")
+        self.assertEqual(dart["identifier_kind"], "inchikey")
+        self.assertTrue(dart["vendors_url"].endswith("query=ABCDEFGHABCDEFGH-OOOOOO"))
+        self.assertEqual(by_name["Failtolinib"]["identifier"], "CHEMBL222")
+
+    def test_vendors_parse_pipe_separated_export_refs(self):
+        # Exports join cross_references with "|" (scigraph.export_to_csv). The
+        # old parser split on ";" only, so the identifier became the whole
+        # "ChEMBL:CHEMBL25|PUBCHEM:2244" string and the vendor link matched
+        # nothing in PubChem — the broken links this guards against.
+        rows = [
+            {
+                "uid:ID": "COMPOUND:CHEMBL25",
+                "name": "Aspirin",
+                "canonical_id": "CHEMBL25",
+                "cross_references": "ChEMBL:CHEMBL25|PUBCHEM:2244",
+                "smiles": "CC(=O)Oc1ccccc1C(=O)O",
+            },
+            {
+                "uid:ID": "COMPOUND:CHEMBL111",
+                "name": "Dartacitinib",
+                "canonical_id": "CHEMBL111",
+                "cross_references": "ChEMBL:CHEMBL111|PDB:1ABX|INCHIKEY:ABCDEFGHABCDEFGH-OOOOOO",
+                "smiles": "CCOc1cc2nccc(O)c2cc1",
+            },
+        ]
+        by_name = {c["name"]: c for c in decision.vendor_sourcing(rows)["compounds"]}
+
+        aspirin = by_name["Aspirin"]
+        self.assertEqual(aspirin["identifier"], "2244")
+        self.assertEqual(aspirin["identifier_kind"], "pubchem_cid")
+        self.assertEqual(
+            aspirin["vendors_url"],
+            "https://pubchem.ncbi.nlm.nih.gov/compound/2244#section=Chemical-Vendors",
+        )
+
+        dart = by_name["Dartacitinib"]
+        self.assertEqual(dart["identifier"], "ABCDEFGHABCDEFGH-OOOOOO")
+        self.assertEqual(dart["identifier_kind"], "inchikey")
+        self.assertNotIn("|", dart["vendors_url"])
+        self.assertNotIn("CHEMBL", dart["vendors_url"])
 
     def test_decision_intel_rejects_outside_dirs(self):
         self.assertIsNone(decision.decision_intel("/etc", "q"))
         self.assertIsNone(decision.decision_intel("", "q"))
+
+    def test_explicit_exports_root_is_honoured(self):
+        """The Next.js reader keeps its exports outside the FastAPI app's
+        EXPORTS_DIR. Passing its root explicitly must both accept that
+        directory and still refuse anything outside it."""
+        with TemporaryDirectory(dir=engine_app.EXPORTS_DIR) as tmp:
+            (Path(tmp) / "nodes.csv").write_text(NODES_CSV, encoding="utf-8")
+            (Path(tmp) / "edges.csv").write_text(EDGES_CSV, encoding="utf-8")
+            bundle = decision.decision_intel(
+                tmp, "kinase y", exports_root=str(engine_app.EXPORTS_DIR)
+            )
+            self.assertIsNotNone(bundle)
+            self.assertEqual(bundle["feasibility"]["grade"], "B")
+            self.assertIsNone(
+                decision.decision_intel(
+                    "/etc", "q", exports_root=str(engine_app.EXPORTS_DIR)
+                )
+            )
 
 
 class DecisionEndpoint(unittest.TestCase):
@@ -192,7 +434,12 @@ class DecisionEndpoint(unittest.TestCase):
         self.assertEqual(body["ip"]["status"], "red")  # WO2099111 vs real now-year
         self.assertIn("dark_literature", body)
         self.assertIn("vendors", body)
-        self.assertIn("CompTox", "".join(body["not_assessed"]))
+        # Toxicity is real data now, not a limitation note: this fixture graph
+        # has no Toxicity nodes, so the block is empty and says why.
+        self.assertEqual(body["toxicity"]["statement_count"], 0)
+        self.assertEqual(body["toxicity"]["compounds"], [])
+        self.assertIn("not evidence of safety", body["toxicity"]["caveat"])
+        self.assertIn("Predicted toxicity", "".join(body["not_assessed"]))
 
     def test_owner_scoped_like_every_other_search_endpoint(self):
         anon = TestClient(engine_app.app)
