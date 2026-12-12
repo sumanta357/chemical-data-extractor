@@ -149,9 +149,14 @@ if not LOG.handlers:
 # signed-in account and can be metered against that account's plan.
 try:
     import billing as _billing
+    # Search ownership lives in the accounts store. app.py reads it directly
+    # (after a restart the in-memory owner is gone), so the module that owns
+    # the table must be imported here, not only inside billing.py.
+    import billing_store
     from routes_billing import router as billing_router
 except Exception as _billing_import_error:  # pragma: no cover - defensive
     _billing = None
+    billing_store = None
     billing_router = None
     LOG.warning("Billing layer unavailable (%s) — continuing without accounts",
                 _billing_import_error)
@@ -525,7 +530,7 @@ def _require_search_owner(search_id: str, state: dict, http_request: Optional[Re
     so the response does not confirm that someone else's search exists.
     """
     owner_id = state.get("owner_user_id")
-    if owner_id is None:
+    if owner_id is None and billing_store is not None:
         try:
             owner_id = billing_store.get_search_owner(search_id)
         except Exception as exc:
@@ -567,6 +572,11 @@ class SearchStatus(BaseModel):
     """Public search status. Empty fields are omitted on the wire."""
     search_id: str
     query: str
+    # The UI labels a run "2-hop expansion" and reopens it with the type it was
+    # started with, so both must survive the response model. Without them the
+    # card read "ibuprofen -hop" on the Docker path.
+    query_type: str = "auto"
+    hops: int = 1
     status: str  # queued | running | completed | failed
     progress: Optional[str] = None
     # Which of the engine's own pipeline steps is running (1..step_total), and
@@ -1218,6 +1228,11 @@ async def get_search_graph(search_id: str, http_request: Request = None):
         "STRUCTURE": "#22c55e", "PDB": "#22c55e",      # Green
         "ENZYME": "#f97316",                            # Orange
         "GENE": "#a855f7", "PATHWAY": "#eab308",       # Purple, Yellow
+        # Kept identical to TYPE_COLOR in lib/search-engine.ts: the Next path
+        # already coloured these, and the Docker path left them grey.
+        "PATENT": "#f59e0b",                             # Amber
+        "PUBLICATION": "#06b6d4",                        # Cyan
+        "DISEASE": "#ec4899",                            # Pink
     }
 
     # A hop-4 graph can hold thousands of entities; a browser canvas cannot draw
@@ -1579,7 +1594,7 @@ async def list_searches(limit: int = Query(20, ge=1, le=100),
         if len(mine) >= limit:
             break
         owner_id = s.get("owner_user_id")
-        if owner_id is None:
+        if owner_id is None and billing_store is not None:
             # Rows reloaded from SQLite after a restart carry no in-memory owner.
             try:
                 owner_id = billing_store.get_search_owner(s["search_id"])

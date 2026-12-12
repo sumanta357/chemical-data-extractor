@@ -175,6 +175,17 @@ class SearchStatusContract(unittest.TestCase):
         )
         self.assertEqual(status.storage["object"], "exports/7/abc123/a.zip")
 
+    def test_status_model_keeps_hops_and_query_type(self):
+        """The results card prints "2-hop expansion"; pydantic drops unknown
+        fields, so an omitted model field silently became "-hop" in Docker."""
+        status = engine_app.SearchStatus(
+            search_id="abc123", query="EGFR", query_type="protein", hops=2,
+            status="completed",
+        )
+        payload = status.model_dump()
+        self.assertEqual(payload["hops"], 2)
+        self.assertEqual(payload["query_type"], "protein")
+
     def test_status_model_tolerates_a_search_with_no_archive(self):
         status = engine_app.SearchStatus(
             search_id="abc123", query="EGFR", query_type="auto", hops=2,
