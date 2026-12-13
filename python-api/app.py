@@ -360,6 +360,27 @@ _shutdown = asyncio.Event()
 # search — while staying inside what 512MB survives. Raise it on a bigger plan
 # (Starter, 1GB+) with MAX_CONCURRENT_SEARCHES; 1 restores the old queue.
 MAX_CONCURRENT_SEARCHES = max(1, int(os.environ.get("MAX_CONCURRENT_SEARCHES", "2")))
+
+# Colours for the network view, keyed by entity type in upper case. Kept
+# identical to TYPE_COLOR in lib/search-engine.ts: both paths serve the same
+# graph, and a type missing here reached the canvas as an anonymous grey dot.
+# The grey fallback is only for a type this map has never seen.
+GRAPH_TYPE_COLORS = {
+    "COMPOUND": "#3b82f6", "LIGAND": "#3b82f6",     # Blue
+    "PROTEIN": "#ef4444", "TARGET": "#ef4444",       # Red
+    "STRUCTURE": "#22c55e", "PDB": "#22c55e",         # Green
+    "ENZYME": "#f97316",                               # Orange
+    "GENE": "#a855f7",                                 # Purple
+    "PATHWAY": "#eab308",                              # Yellow
+    "PATENT": "#f59e0b",                               # Amber
+    "PUBLICATION": "#06b6d4",                          # Cyan
+    "DISEASE": "#ec4899",                              # Pink
+    "TOXICITY": "#14b8a6",                             # Teal
+    "ONTOLOGYTERM": "#f43f5e",                         # Rose
+    "REACTION": "#0ea5e9",                             # Sky
+    "DRUG": "#8b5cf6",                                 # Violet
+    "ORGANISM": "#84cc16",                             # Lime
+}
 _search_slots = asyncio.Semaphore(MAX_CONCURRENT_SEARCHES)
 
 def _parse_flag(raw: str) -> bool:
@@ -1222,19 +1243,6 @@ async def get_search_graph(search_id: str, http_request: Request = None):
     if not nodes_file.exists() or not edges_file.exists():
         raise HTTPException(status_code=404, detail="Graph data not available yet")
 
-    COLOR_MAP = {
-        "COMPOUND": "#3b82f6", "LIGAND": "#3b82f6",  # Blue
-        "PROTEIN": "#ef4444", "TARGET": "#ef4444",    # Red
-        "STRUCTURE": "#22c55e", "PDB": "#22c55e",      # Green
-        "ENZYME": "#f97316",                            # Orange
-        "GENE": "#a855f7", "PATHWAY": "#eab308",       # Purple, Yellow
-        # Kept identical to TYPE_COLOR in lib/search-engine.ts: the Next path
-        # already coloured these, and the Docker path left them grey.
-        "PATENT": "#f59e0b",                             # Amber
-        "PUBLICATION": "#06b6d4",                        # Cyan
-        "DISEASE": "#ec4899",                            # Pink
-    }
-
     # A hop-4 graph can hold thousands of entities; a browser canvas cannot draw
     # that usefully and nobody can read it. The CSV is already ordered by the
     # engine's relevance score, so the first N are the ones worth showing — the
@@ -1264,7 +1272,9 @@ async def get_search_graph(search_id: str, http_request: Request = None):
                         "label": name[:48],
                         "name": name,
                         "type": kind,
-                        "color": COLOR_MAP.get(kind.upper(), "#6b7280"),
+                        "color": GRAPH_TYPE_COLORS.get(
+                            re.sub(r"[^A-Z0-9]", "", kind.upper()), "#6b7280"
+                        ),
                         "canonical_id": (row.get("canonical_id") or "").strip(),
                         "cross_references": (row.get("cross_references") or "").strip(),
                         "smiles": (row.get("smiles") or "").strip(),

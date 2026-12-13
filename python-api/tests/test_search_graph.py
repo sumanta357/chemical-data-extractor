@@ -37,6 +37,8 @@ COMPOUND:CHEMBL25,Aspirin,Entity;Compound,CHEMBL25,,ChEMBL:CHEMBL25;PUBCHEM:2244
 TARGET:P23219,COX-1,Entity;Target,P23219,,UniProt:P23219,,,,
 STRUCTURE:1EQG,COX-1 with aspirin,Entity;Structure,1EQG,,,,,,
 PATHWAY:R-HSA-2162123,Prostaglandin synthesis,Entity;Pathway,R-HSA-2162123,,,,,,
+TOXICITY:2244:abc123,Carcinogen Classification: Group 3,Entity;Toxicity,,,,,,
+ONTOLOGY:GO:0006954,Inflammatory response,Entity;OntologyTerm,GO:0006954,,,,,,
 """
 
 EDGES_CSV = """:START_ID,:END_ID,:TYPE,confidence,activity_type,activity_value,units,pchembl_value,mechanism_of_action,assay_id
@@ -86,7 +88,7 @@ class GraphEndpoint(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         body = res.json()
 
-        self.assertEqual(body["node_count"], 4)
+        self.assertEqual(body["node_count"], 6)
         self.assertEqual(body["edge_count"], 3)
         self.assertFalse(body["truncated"])
 
@@ -96,6 +98,16 @@ class GraphEndpoint(unittest.TestCase):
         self.assertIn("ChEMBL:CHEMBL25", aspirin["cross_references"])
         self.assertEqual(aspirin["formula"], "C9H8O4")
         self.assertEqual(aspirin["type"], "Compound")  # "Entity;Compound" -> Compound
+
+        # Every type the engine emits has its own colour. Toxicity and
+        # OntologyTerm were missing from both maps, so the Docker canvas drew
+        # ten real toxicity statements as anonymous grey dots.
+        colours = {
+            n["data"]["type"]: n["data"]["color"] for n in body["nodes"]
+        }
+        self.assertEqual(colours["Toxicity"], "#14b8a6")
+        self.assertEqual(colours["OntologyTerm"], "#f43f5e")
+        self.assertNotIn("#6b7280", colours.values())
 
         inhibited = next(
             e["data"] for e in body["edges"] if e["data"]["relation"] == "INHIBITS"

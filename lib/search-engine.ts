@@ -767,6 +767,13 @@ const TYPE_COLOR: Record<string, string> = {
   PATENT: '#f59e0b',
   PUBLICATION: '#06b6d4',
   DISEASE: '#ec4899',
+  // Every type the engine can emit needs a colour here and in GRAPH_TYPE_COLORS
+  // (python-api/app.py). A missing key draws the node as anonymous grey (#6b7280).
+  TOXICITY: '#14b8a6',
+  ONTOLOGYTERM: '#f43f5e',
+  REACTION: '#0ea5e9',
+  DRUG: '#8b5cf6',
+  ORGANISM: '#84cc16',
 };
 
 /**
@@ -815,7 +822,8 @@ export async function getSearchGraph(
         label: name.slice(0, 48),
         name,
         type: kind,
-        color: TYPE_COLOR[kind.toUpperCase()] ?? '#6b7280',
+        color:
+          TYPE_COLOR[kind.toUpperCase().replace(/[\s_]/g, '')] ?? '#6b7280',
         canonical_id: (row.canonical_id ?? '').trim(),
         cross_references: (row.cross_references ?? '').trim(),
         smiles: (row.smiles ?? '').trim(),
