@@ -32,16 +32,20 @@ NODES_FILE: str = ""
 EDGES_FILE: str = ""
 OUTPUT_XLSX: str = ""
 IMG_DIR: str = ""
+PROPS_FILE: str = ""
 
 
 def set_export_dir(path: str):
     """Configure all paths to point at the given export directory."""
-    global EXPORT_DIR, NODES_FILE, EDGES_FILE, OUTPUT_XLSX, IMG_DIR
+    global EXPORT_DIR, NODES_FILE, EDGES_FILE, OUTPUT_XLSX, IMG_DIR, PROPS_FILE
     EXPORT_DIR = path
     NODES_FILE = os.path.join(path, "nodes.csv")
     EDGES_FILE = os.path.join(path, "edges.csv")
     OUTPUT_XLSX = os.path.join(path, "enriched_data.xlsx")
     IMG_DIR = os.path.join(path, "structure_images")
+    # Hidden so the results screen can read it without offering it as a
+    # download file. decision.py reads this to fill the compound cards.
+    PROPS_FILE = os.path.join(path, ".compound_properties.json")
     os.makedirs(IMG_DIR, exist_ok=True)
 
 # PubChem API
@@ -232,6 +236,41 @@ def _pubchem_cid_properties(cid: int) -> Optional[dict]:
             pass
 
     return result
+
+
+def _pubchem_smiles_properties(smiles: str) -> Optional[dict]:
+    """PubChem properties for a compound that already has a SMILES string."""
+    encoded = urllib.parse.quote(smiles, safe="")
+    url = (
+        f"{PUBCHEM_BASE}/compound/smiles/{encoded}/property/"
+        "MolecularFormula,MolecularWeight,CanonicalSMILES,IsomericSMILES,"
+        "XLogP,TPSA,HBondDonorCount,HBondAcceptorCount,RotatableBondCount/JSON"
+    )
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "ChemicalDataExtractor/1.0"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read())
+        props = data["PropertyTable"]["Properties"][0]
+    except Exception:
+        return None
+    if not isinstance(props, dict):
+        return None
+    return {
+        "smiles": (
+            props.get("ConnectivitySMILES")
+            or props.get("CanonicalSMILES")
+            or props.get("IsomericSMILES")
+            or ""
+        ),
+        "formula": props.get("MolecularFormula", ""),
+        "mw": _num_text(props.get("MolecularWeight")),
+        "cid": _num_text(props.get("CID")),
+        "xlogp": _num_text(props.get("XLogP")),
+        "tpsa": _num_text(props.get("TPSA")),
+        "hbd": _num_text(props.get("HBondDonorCount")),
+        "hba": _num_text(props.get("HBondAcceptorCount")),
+        "rotbonds": _num_text(props.get("RotatableBondCount")),
+    }
 
 
 def _pubchem_name_to_cid(name: str) -> Optional[int]:
@@ -445,7 +484,15 @@ def enrich_compounds(nodes, edges):
 
         if existing_smiles:
             node["_enriched_smiles"] = existing_smiles
-            node["_pubchem_cid"] = node.get("canonical_id", "").replace("CID:", "")
+            # A compound with SMILES still needs its physical properties. The
+            # card and the workbook show them for every compound.
+            cid = node.get("canonical_id", "").replace("CID:", "").strip()
+            result = _pubchem_cid_properties(int(cid)) if cid.isdigit() else None
+            if not result:
+                result = _pubchem_smiles_properties(existing_smiles)
+            if result:
+                _apply_pubchem_props(node, result)
+                enriched += 1
             continue
 
         if not name:
@@ -453,22 +500,69 @@ def enrich_compounds(nodes, edges):
 
         result = pubchem_smiles(name)
         if result:
-            node["_enriched_smiles"] = result["smiles"]
-            node["_enriched_formula"] = result["formula"]
-            node["_enriched_mw"] = result["mw"]
-            node["_enriched_inchi"] = result["inchi"]
-            node["_enriched_inchikey"] = result["inchikey"]
-            node["_enriched_iupac"] = result["iupac"]
-            node["_pubchem_cid"] = result["cid"]
-            node["_enriched_xlogp"] = result.get("xlogp", "")
-            node["_enriched_tpsa"] = result.get("tpsa", "")
-            node["_enriched_hbd"] = result.get("hbd", "")
-            node["_enriched_hba"] = result.get("hba", "")
-            node["_enriched_rotbonds"] = result.get("rotbonds", "")
+            _apply_pubchem_props(node, result)
             enriched += 1
 
     print(f"  Enriched {enriched} compounds with PubChem data")
     return compound_nodes
+
+
+def _apply_pubchem_props(node: dict, result: dict) -> None:
+    """Copy fetched PubChem properties onto a compound node."""
+    for key, field in (
+        ("smiles", "_enriched_smiles"),
+        ("formula", "_enriched_formula"),
+        ("mw", "_enriched_mw"),
+        ("inchi", "_enriched_inchi"),
+        ("inchikey", "_enriched_inchikey"),
+        ("iupac", "_enriched_iupac"),
+        ("cid", "_pubchem_cid"),
+        ("xlogp", "_enriched_xlogp"),
+        ("tpsa", "_enriched_tpsa"),
+        ("hbd", "_enriched_hbd"),
+        ("hba", "_enriched_hba"),
+        ("rotbonds", "_enriched_rotbonds"),
+    ):
+        value = result.get(key, "")
+        if value not in (None, ""):
+            node[field] = str(value)
+
+
+def write_compound_properties(compound_nodes) -> Optional[str]:
+    """Save the compound properties next to the export as hidden JSON.
+
+    The enriched workbook has these values on its Compounds sheet, but the
+    results screen computes the Overview from the CSV export. This sidecar
+    lets the compound cards show the same numbers without opening the
+    workbook.
+    """
+    payload = {}
+    for uid, node in compound_nodes.items():
+        mw = node.get("_enriched_mw", node.get("molecular_weight", ""))
+        xlogp = node.get("_enriched_xlogp", "")
+        tpsa = node.get("_enriched_tpsa", "")
+        hbd = node.get("_enriched_hbd", "")
+        hba = node.get("_enriched_hba", "")
+        values = {
+            "smiles": node.get("_enriched_smiles", node.get("smiles", "")),
+            "formula": node.get("_enriched_formula", node.get("formula", "")),
+            "molecular_weight": mw,
+            "pubchem_cid": node.get("_pubchem_cid", ""),
+            "xlogp": xlogp,
+            "tpsa": tpsa,
+            "hbd": hbd,
+            "hba": hba,
+            "rotatable_bonds": node.get("_enriched_rotbonds", ""),
+            "lipinski_violations": _lipinski_violations(mw, xlogp, hbd, hba),
+        }
+        values = {k: str(v).strip() for k, v in values.items() if str(v).strip()}
+        if values:
+            payload[uid] = values
+    if not payload:
+        return None
+    with open(PROPS_FILE, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, indent=1, sort_keys=True)
+    return PROPS_FILE
 
 
 def enrich_publications(nodes):
@@ -1062,6 +1156,9 @@ def _run_pipeline(skip_images: bool = False):
     print("\n🧪 Enriching compounds (PubChem)...")
     compound_nodes = enrich_compounds(nodes, edges)
     compound_enriched = sum(1 for n in compound_nodes.values() if n.get("_enriched_smiles"))
+    props_file = write_compound_properties(compound_nodes)
+    if props_file:
+        print("  Saved compound properties for the results screen")
 
     # 3. Download structure images
     # Skipped on small containers: one HTTP fetch and image write per compound

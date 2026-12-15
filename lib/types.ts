@@ -157,6 +157,16 @@ export interface TargetGrade {
   families: { binding: FamilyStat; functional: FamilyStat };
 }
 
+/** Physical properties from PubChem, saved by enrichment. */
+export interface PhyschemProps {
+  xlogp?: string;
+  tpsa?: string;
+  hbd?: string;
+  hba?: string;
+  rotatable_bonds?: string;
+  lipinski_violations?: string;
+}
+
 /** What the active target / pChEMBL filter kept and left out. */
 export interface ScopeInfo {
   target: string | null;
@@ -222,6 +232,7 @@ export interface DecisionIntel {
       smiles?: string;
       formula?: string;
       molecular_weight?: string;
+      physchem?: PhyschemProps | null;
       pubchem_cid?: string;
       pubchem_image?: string;
       chembl_url?: string;

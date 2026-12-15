@@ -19,6 +19,7 @@ os.environ["WORKSPACE_DIR"] = str(os.path.join(_TEST_DIR, "workspace"))
 os.environ["REQUIRE_AUTH"] = "1"
 
 import csv
+import json
 import sqlite3
 import sys
 import unittest
@@ -425,6 +426,34 @@ class DecisionEndpoint(unittest.TestCase):
         engine_app.SEARCH_DB = self._orig_db
         self.tmp.cleanup()
 
+    def test_physchem_sidecar_reaches_the_compound_cards(self):
+        props = Path(self.search_dir) / ".compound_properties.json"
+        props.write_text(
+            json.dumps(
+                {
+                    "COMPOUND:CHEMBL111": {
+                        "xlogp": "2.1",
+                        "tpsa": "58.2",
+                        "hbd": "1",
+                        "hba": "3",
+                        "rotatable_bonds": "2",
+                        "lipinski_violations": "0",
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.addCleanup(lambda: props.unlink(missing_ok=True))
+        res = self.client.get("/api/search/ab12cd34/decision-intel")
+        self.assertEqual(res.status_code, 200)
+        dart = next(
+            c
+            for c in res.json()["feasibility"]["compounds"]
+            if c["name"] == "Dartacitinib"
+        )
+        self.assertEqual(dart["physchem"]["xlogp"], "2.1")
+        self.assertEqual(dart["physchem"]["tpsa"], "58.2")
+
     def test_returns_full_bundle(self):
         res = self.client.get("/api/search/ab12cd34/decision-intel")
         self.assertEqual(res.status_code, 200)
@@ -574,6 +603,46 @@ COMPOUND:CHEMBL222,PATENT:US5444444-1995,PATENTED_IN,1.0,,,,,,,
         self.assertIn("12345/PNG", dart["pubchem_image"])
         self.assertIn("CHEMBL111", dart["chembl_url"])
         self.assertEqual(dart["formula"], "C17H21N5O")
+        # No sidecar means no invented physical properties.
+        self.assertEqual(dart["physchem"]["xlogp"], "")
+
+    def test_compound_payload_carries_physchem_from_sidecar(self):
+        props = {
+            "COMPOUND:CHEMBL111": {
+                "xlogp": "2.3",
+                "tpsa": "61.4",
+                "hbd": "1",
+                "hba": "4",
+                "rotatable_bonds": "3",
+                "lipinski_violations": "0",
+            }
+        }
+        result = decision.feasibility_verdict(
+            self.nodes, self.edges, properties=props
+        )
+        by_name = {c["name"]: c for c in result["compounds"]}
+        dart = by_name["Dartacitinib"]["physchem"]
+        self.assertEqual(dart["xlogp"], "2.3")
+        self.assertEqual(dart["tpsa"], "61.4")
+        self.assertEqual(dart["rotatable_bonds"], "3")
+        self.assertEqual(dart["lipinski_violations"], "0")
+        # A compound with no sidecar row keeps empty fields.
+        self.assertEqual(by_name["Failtolinib"]["physchem"]["xlogp"], "")
+
+    def test_lipinski_violations_are_computed_when_not_saved(self):
+        props = {
+            "COMPOUND:CHEMBL111": {
+                "xlogp": "6.1",
+                "hbd": "6",
+                "hba": "11",
+            }
+        }
+        result = decision.feasibility_verdict(
+            self.nodes, self.edges, properties=props
+        )
+        dart = next(c for c in result["compounds"] if c["name"] == "Dartacitinib")
+        # MW 327.4 is under 500; the other three rules are violated.
+        self.assertEqual(dart["physchem"]["lipinski_violations"], "3")
 
 
 if __name__ == "__main__":  # pragma: no cover

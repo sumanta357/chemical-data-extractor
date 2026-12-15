@@ -16,6 +16,7 @@ import { authHeaders } from '@/lib/billing';
 import type {
   DecisionIntel,
   ExportFile,
+  PhyschemProps,
   SearchPatents,
   SearchState,
 } from '@/lib/types';
@@ -436,15 +437,30 @@ function familyLine(families: DecisionIntel['feasibility']['families']): string 
   return parts.length ? parts.join(' · ') : null;
 }
 
+const PHYSCHEM_FIELDS: { key: keyof PhyschemProps; label: string }[] = [
+  { key: 'xlogp', label: 'XLogP3' },
+  { key: 'tpsa', label: 'TPSA (Å²)' },
+  { key: 'hbd', label: 'H-bond donors' },
+  { key: 'hba', label: 'H-bond acceptors' },
+  { key: 'rotatable_bonds', label: 'Rotatable bonds' },
+  { key: 'lipinski_violations', label: 'Lipinski violations' },
+];
+
+function hasPhyschem(props?: PhyschemProps | null): boolean {
+  return !!props && PHYSCHEM_FIELDS.some((f) => (props[f.key] ?? '').trim() !== '');
+}
+
 /** One compound with its structure, per-target grades and evidence. */
 function CompoundCards({
   compounds,
 }: {
   compounds: DecisionIntel['feasibility']['compounds'];
 }) {
+  const shown = compounds.slice(0, 6);
   return (
-    <ul className="mt-3 space-y-2.5">
-      {compounds.slice(0, 6).map((c) => {
+    <div className="mt-3">
+      <ul className="space-y-2.5">
+      {shown.map((c) => {
         const best = c.targets?.[0];
         return (
           <li
@@ -502,6 +518,19 @@ function CompoundCards({
                   {c.formula && <span>{c.formula}</span>}
                   {c.molecular_weight && <span>{c.molecular_weight} g/mol</span>}
                 </div>
+
+                {hasPhyschem(c.physchem) && (
+                  <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] sm:grid-cols-3">
+                    {PHYSCHEM_FIELDS.map((f) => (
+                      <div key={f.key} className="min-w-0">
+                        <dt className="text-fg-subtle">{f.label}</dt>
+                        <dd className="tabular-nums text-fg-muted">
+                          {c.physchem?.[f.key] || '—'}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                )}
 
                 {c.targets && c.targets.length > 0 && (
                   <ul className="mt-2 space-y-1">
@@ -568,7 +597,225 @@ function CompoundCards({
           </li>
         );
       })}
-    </ul>
+      </ul>
+      {!shown.some((c) => hasPhyschem(c.physchem)) && (
+        <p className="mt-2 text-[11px] leading-relaxed text-fg-subtle">
+          Physical properties are not in this export. Enrichment adds them from
+          PubChem: XLogP3, TPSA, H-bond donors and acceptors, rotatable bonds and
+          Lipinski violations.
+        </p>
+      )}
+    </div>
+  );
+}
+
+type VerdictCompound = DecisionIntel['feasibility']['compounds'][number];
+type CompoundSortKey =
+  | 'name'
+  | 'grade'
+  | 'median'
+  | 'low'
+  | 'evidence'
+  | 'targets'
+  | 'mw'
+  | 'xlogp'
+  | 'tpsa'
+  | 'hbd'
+  | 'hba'
+  | 'rotbonds'
+  | 'lipinski';
+
+function propNumber(value: string | undefined | null): number | null {
+  if (value == null || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+interface CompoundColumn {
+  key: CompoundSortKey;
+  label: string;
+  /** Value used to sort; null means missing and always sorts last. */
+  sortValue: (c: VerdictCompound) => string | number | null;
+  render: (c: VerdictCompound) => React.ReactNode;
+}
+
+const COMPOUND_COLUMNS: CompoundColumn[] = [
+  {
+    key: 'name',
+    label: 'Compound',
+    sortValue: (c) => c.name.toLowerCase(),
+    render: (c) => (
+      <span className="block min-w-[8rem] break-words font-medium text-fg">{c.name}</span>
+    ),
+  },
+  {
+    key: 'grade',
+    label: 'Grade',
+    sortValue: (c) => c.grade,
+    render: (c) => <span className={cx('font-semibold', gradeTone(c.grade))}>{c.grade}</span>,
+  },
+  {
+    key: 'median',
+    label: 'Median pChEMBL',
+    sortValue: (c) => c.potency_score,
+    render: (c) => c.potency_score.toFixed(2),
+  },
+  {
+    key: 'low',
+    label: 'Range',
+    sortValue: (c) => c.low ?? null,
+    render: (c) =>
+      c.low != null && c.high != null ? `${c.low.toFixed(2)}–${c.high.toFixed(2)}` : '—',
+  },
+  {
+    key: 'evidence',
+    label: 'Measurements',
+    sortValue: (c) => c.evidence_count ?? c.datapoints,
+    render: (c) => c.evidence_count ?? c.datapoints,
+  },
+  {
+    key: 'targets',
+    label: 'Targets',
+    sortValue: (c) => c.target_count ?? 1,
+    render: (c) => c.target_count ?? 1,
+  },
+  {
+    key: 'mw',
+    label: 'MW (g/mol)',
+    sortValue: (c) => propNumber(c.molecular_weight),
+    render: (c) => c.molecular_weight || '—',
+  },
+  {
+    key: 'xlogp',
+    label: 'XLogP3',
+    sortValue: (c) => propNumber(c.physchem?.xlogp),
+    render: (c) => c.physchem?.xlogp || '—',
+  },
+  {
+    key: 'tpsa',
+    label: 'TPSA (Å²)',
+    sortValue: (c) => propNumber(c.physchem?.tpsa),
+    render: (c) => c.physchem?.tpsa || '—',
+  },
+  {
+    key: 'hbd',
+    label: 'H-bond donors',
+    sortValue: (c) => propNumber(c.physchem?.hbd),
+    render: (c) => c.physchem?.hbd || '—',
+  },
+  {
+    key: 'hba',
+    label: 'H-bond acceptors',
+    sortValue: (c) => propNumber(c.physchem?.hba),
+    render: (c) => c.physchem?.hba || '—',
+  },
+  {
+    key: 'rotbonds',
+    label: 'Rot. bonds',
+    sortValue: (c) => propNumber(c.physchem?.rotatable_bonds),
+    render: (c) => c.physchem?.rotatable_bonds || '—',
+  },
+  {
+    key: 'lipinski',
+    label: 'Lipinski',
+    sortValue: (c) => propNumber(c.physchem?.lipinski_violations),
+    render: (c) => c.physchem?.lipinski_violations || '—',
+  },
+];
+
+/** Sortable table of every scored compound in scope, with its properties. */
+function CompoundTable({ compounds }: { compounds: VerdictCompound[] }) {
+  const [sortKey, setSortKey] = useState<CompoundSortKey>('median');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+
+  const rows = useMemo(() => {
+    const column = COMPOUND_COLUMNS.find((c) => c.key === sortKey) ?? COMPOUND_COLUMNS[2];
+    return [...compounds].sort((a, b) => {
+      const av = column.sortValue(a);
+      const bv = column.sortValue(b);
+      const aMissing = av == null || av === '';
+      const bMissing = bv == null || bv === '';
+      if (aMissing || bMissing) return aMissing === bMissing ? 0 : aMissing ? 1 : -1;
+      const order =
+        typeof av === 'number' && typeof bv === 'number'
+          ? av - bv
+          : String(av).localeCompare(String(bv));
+      return sortDir === 'asc' ? order : -order;
+    });
+  }, [compounds, sortKey, sortDir]);
+
+  function toggle(key: CompoundSortKey) {
+    if (key === sortKey) {
+      setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortKey(key);
+      // Numbers read best from high to low (potency, counts, properties);
+      // names read best from A to Z.
+      setSortDir(key === 'name' ? 'asc' : 'desc');
+    }
+  }
+
+  return (
+    <div className="mt-2 overflow-x-auto rounded-lg border border-line bg-surface">
+      <table className="w-full min-w-[900px] border-collapse text-left text-[11px]">
+        <thead>
+          <tr className="border-b border-line bg-surface-2 text-[10px] text-fg-subtle">
+            {COMPOUND_COLUMNS.map((col) => {
+              const active = col.key === sortKey;
+              const ariaSort: 'ascending' | 'descending' | 'none' = active
+                ? sortDir === 'asc'
+                  ? 'ascending'
+                  : 'descending'
+                : 'none';
+              const rightAligned = col.key !== 'name' && col.key !== 'grade';
+              return (
+                <th
+                  key={col.key}
+                  scope="col"
+                  aria-sort={ariaSort}
+                  className={cx('px-3 py-2 font-semibold', rightAligned && 'text-right')}
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggle(col.key)}
+                    title={`Sort by ${col.label}`}
+                    className={cx(
+                      'inline-flex items-center gap-1 text-left uppercase tracking-[0.06em] transition-colors hover:text-fg',
+                      active ? 'text-fg' : 'text-fg-subtle'
+                    )}
+                  >
+                    {col.label}
+                    <span aria-hidden className="text-[9px]">
+                      {active ? (sortDir === 'asc' ? '▲' : '▼') : '↕'}
+                    </span>
+                  </button>
+                </th>
+              );
+            })}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((c) => (
+            <tr key={c.uid} className="border-b border-line last:border-b-0">
+              {COMPOUND_COLUMNS.map((col) => {
+                const rightAligned = col.key !== 'name' && col.key !== 'grade';
+                return (
+                  <td
+                    key={col.key}
+                    className={cx(
+                      'px-3 py-2 align-top tabular-nums text-fg-muted',
+                      rightAligned && 'text-right'
+                    )}
+                  >
+                    {col.render(c)}
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -745,6 +992,16 @@ function Overview({
           </p>
         )}
       </div>
+
+      {intel.feasibility.compounds.length > 0 && (
+        <div className="rounded-lg border border-line bg-surface-2 p-3.5">
+          <SectionHead
+            title="Compound table"
+            detail="All compounds in scope with their grades and physical properties. Select a column heading to sort. Missing values always sit at the bottom."
+          />
+          <CompoundTable compounds={intel.feasibility.compounds} />
+        </div>
+      )}
 
       {intel.feasibility.targets && intel.feasibility.targets.length > 0 && (
         <div className="rounded-lg border border-line bg-surface-2 p-3.5">

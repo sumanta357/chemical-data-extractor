@@ -24,6 +24,7 @@ no flag. The graph is the only input.
 from __future__ import annotations
 
 import csv
+import json
 import math
 import re
 from datetime import datetime, timezone
@@ -335,11 +336,65 @@ def _median(values: List[float]) -> float:
     return (ordered[mid - 1] + ordered[mid]) / 2.0
 
 
+def _load_compound_properties(directory: Path) -> Dict[str, Dict[str, str]]:
+    """Compound properties saved by enrichment, keyed by compound UID.
+
+    The file is a hidden sidecar next to nodes.csv. Old exports do not have
+    it, so a missing or broken file returns an empty map and the cards show
+    no physical properties rather than failing the verdict.
+    """
+    path = directory / ".compound_properties.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {
+        str(uid): {str(k): v for k, v in row.items()}
+        for uid, row in data.items()
+        if isinstance(row, dict)
+    }
+
+
+def _lipinski_count(mw, xlogp, hbd, hba) -> str:
+    """Rule-of-five violations from four property values, or blank."""
+    try:
+        mw_v, logp_v, hbd_v, hba_v = float(mw), float(xlogp), float(hbd), float(hba)
+    except (TypeError, ValueError):
+        return ""
+    return str(
+        int(mw_v > 500) + int(logp_v > 5) + int(hbd_v > 5) + int(hba_v > 10)
+    )
+
+
+def _physchem(props: Dict[str, Any], mw: str) -> Dict[str, str]:
+    """The six physical properties shown on each compound card."""
+    def text(key: str) -> str:
+        value = props.get(key, "")
+        return "" if value is None else str(value).strip()
+
+    out = {
+        "xlogp": text("xlogp"),
+        "tpsa": text("tpsa"),
+        "hbd": text("hbd"),
+        "hba": text("hba"),
+        "rotatable_bonds": text("rotatable_bonds"),
+        "lipinski_violations": text("lipinski_violations"),
+    }
+    if not out["lipinski_violations"]:
+        out["lipinski_violations"] = _lipinski_count(
+            mw, out["xlogp"], out["hbd"], out["hba"]
+        )
+    return out
+
+
 def feasibility_verdict(
     nodes: List[Dict[str, str]],
     edges: List[Dict[str, str]],
     target: Optional[str] = None,
     min_pchembl: Optional[float] = None,
+    properties: Optional[Dict[str, Dict[str, str]]] = None,
 ) -> Dict[str, Any]:
     """Aggregate affinity values per compound and per compound x target.
 
@@ -428,10 +483,16 @@ def feasibility_verdict(
         )
         row = compound_rows.get(uid, {})
         refs = _cross_refs(row) if row else {}
-        cid = refs.get("PUBCHEM", "")
+        props = (properties or {}).get(uid, {})
+        cid = refs.get("PUBCHEM", "") or str(props.get("pubchem_cid", "") or "")
         if cid and not cid.isdigit():
             cid = ""
         chembl = _chembl_id(row, refs, uid) if row else ""
+        smiles = (row.get("smiles") or props.get("smiles") or "").strip()
+        formula = (row.get("formula") or props.get("formula") or "").strip()
+        molecular_weight = (
+            row.get("molecular_weight") or props.get("molecular_weight") or ""
+        ).strip()
         compounds.append(
             {
                 "uid": uid,
@@ -448,9 +509,10 @@ def feasibility_verdict(
                 "target_count": len(target_entries),
                 "selectivity_gap": selectivity_gap,
                 "families": _family_stats(recs),
-                "smiles": (row.get("smiles") or "").strip(),
-                "formula": (row.get("formula") or "").strip(),
-                "molecular_weight": (row.get("molecular_weight") or "").strip(),
+                "smiles": smiles,
+                "formula": formula,
+                "molecular_weight": molecular_weight,
+                "physchem": _physchem(props, molecular_weight),
                 "pubchem_cid": cid,
                 "pubchem_image": (
                     f"https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/{cid}/PNG"
@@ -1419,9 +1481,14 @@ def decision_intel(
     scoped_nodes, scoped_edges, scope = _apply_scope(
         nodes, edges, target, min_pchembl
     )
+    properties = _load_compound_properties(directory)
 
     verdict = feasibility_verdict(
-        scoped_nodes, scoped_edges, target=target, min_pchembl=min_pchembl
+        scoped_nodes,
+        scoped_edges,
+        target=target,
+        min_pchembl=min_pchembl,
+        properties=properties,
     )
     ip = ip_status(scoped_nodes, scoped_edges, now_year=now_year)
     dark = dark_literature(scoped_nodes, scoped_edges)
