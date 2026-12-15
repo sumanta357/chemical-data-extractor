@@ -104,13 +104,37 @@ def auto_width(ws, ncols, max_width=60):
 
 # ── API Helpers ─────────────────────────────────────────────────────────────
 
+def _num_text(value) -> str:
+    """A PubChem numeric property as text, or empty when it was not returned."""
+    return "" if value is None else str(value)
+
+
+def _lipinski_violations(mw, xlogp, hbd, hba) -> str:
+    """Count Lipinski rule-of-five violations; blank when values are missing."""
+    try:
+        values = [float(mw), float(xlogp), float(hbd), float(hba)]
+    except (TypeError, ValueError):
+        return ""
+    if any("" == str(v) for v in (mw, xlogp, hbd, hba)):
+        return ""
+    mw_v, logp_v, hbd_v, hba_v = values
+    return str(
+        int(mw_v > 500) + int(logp_v > 5) + int(hbd_v > 5) + int(hba_v > 10)
+    )
+
+
 def _pubchem_cid_properties(cid: int) -> Optional[dict]:
     """Get compound properties from PubChem by CID.
     Uses /property/ endpoint first, falls back to full /JSON record if SMILES missing."""
     result = None
 
     # Try /property/ endpoint first (fast)
-    url = f"{PUBCHEM_BASE}/compound/cid/{cid}/property/MolecularFormula,MolecularWeight,CanonicalSMILES,IsomericSMILES,InChI,InChIKey,IUPACName,Title/JSON"
+    url = (
+        f"{PUBCHEM_BASE}/compound/cid/{cid}/property/"
+        "MolecularFormula,MolecularWeight,CanonicalSMILES,IsomericSMILES,InChI,"
+        "InChIKey,IUPACName,Title,XLogP,TPSA,HBondDonorCount,HBondAcceptorCount,"
+        "RotatableBondCount,HeavyAtomCount/JSON"
+    )
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "ChemicalDataExtractor/1.0"})
         with urllib.request.urlopen(req, timeout=15) as resp:
@@ -135,6 +159,12 @@ def _pubchem_cid_properties(cid: int) -> Optional[dict]:
                     "iupac": props.get("IUPACName", ""),
                     "cid": str(props.get("CID", cid)),
                     "title": props.get("Title", ""),
+                    "xlogp": _num_text(props.get("XLogP")),
+                    "tpsa": _num_text(props.get("TPSA")),
+                    "hbd": _num_text(props.get("HBondDonorCount")),
+                    "hba": _num_text(props.get("HBondAcceptorCount")),
+                    "rotbonds": _num_text(props.get("RotatableBondCount")),
+                    "heavy_atoms": _num_text(props.get("HeavyAtomCount")),
                 }
                 if smiles:  # Got SMILES, return immediately
                     return result
@@ -430,6 +460,11 @@ def enrich_compounds(nodes, edges):
             node["_enriched_inchikey"] = result["inchikey"]
             node["_enriched_iupac"] = result["iupac"]
             node["_pubchem_cid"] = result["cid"]
+            node["_enriched_xlogp"] = result.get("xlogp", "")
+            node["_enriched_tpsa"] = result.get("tpsa", "")
+            node["_enriched_hbd"] = result.get("hbd", "")
+            node["_enriched_hba"] = result.get("hba", "")
+            node["_enriched_rotbonds"] = result.get("rotbonds", "")
             enriched += 1
 
     print(f"  Enriched {enriched} compounds with PubChem data")
@@ -530,7 +565,9 @@ def write_compounds_sheet(wb, compound_nodes, all_nodes):
     headers = [
         "Name", "SMILES", "Molecular Formula", "Molecular Weight",
         "InChI Key", "IUPAC Name", "PubChem CID", "Source DB",
-        "Bioactivity Summary", "2D Structure"
+        "Bioactivity Summary", "XLogP3", "TPSA (A2)", "H-Bond Donors",
+        "H-Bond Acceptors", "Rotatable Bonds", "Lipinski Violations",
+        "2D Structure",
     ]
 
     for col, h in enumerate(headers, 1):
@@ -559,14 +596,24 @@ def write_compounds_sheet(wb, compound_nodes, all_nodes):
         ws.cell(row=row, column=7, value=cid)
         ws.cell(row=row, column=8, value=source)
         ws.cell(row=row, column=9, value=bio)
+        xlogp = node.get("_enriched_xlogp", "")
+        tpsa = node.get("_enriched_tpsa", "")
+        hbd = node.get("_enriched_hbd", "")
+        hba = node.get("_enriched_hba", "")
+        ws.cell(row=row, column=10, value=xlogp)
+        ws.cell(row=row, column=11, value=tpsa)
+        ws.cell(row=row, column=12, value=hbd)
+        ws.cell(row=row, column=13, value=hba)
+        ws.cell(row=row, column=14, value=node.get("_enriched_rotbonds", ""))
+        ws.cell(row=row, column=15, value=_lipinski_violations(mw, xlogp, hbd, hba))
 
         if img_path:
-            img_to_excel(ws, img_path, row, 10)
+            img_to_excel(ws, img_path, row, 16)
 
         row += 1
 
     style_data(ws, row - 2, len(headers))
-    ws.column_dimensions["J"].width = 22  # Image column
+    ws.column_dimensions["P"].width = 22  # Image column
     auto_width(ws, len(headers) - 1)
 
     print(f"  Sheet 'Compounds': {row - 2} rows")
@@ -626,6 +673,114 @@ def write_inhibitors_sheet(wb, nodes, edges):
     auto_width(ws, len(headers))
 
     print(f"  Sheet 'Inhibitor Activities': {row - 2} rows")
+    return ws
+
+
+def _pchembl_for_export(edge: dict) -> tuple:
+    """Return (pchembl, family, usable) for one edge, same rules as decision.py.
+
+    ChEMBL writes pChEMBL directly; BindingDB and others report nM/uM. Only
+    numeric values with a known unit are converted. % inhibition and censored
+    values (>, <) are not affinity values and are marked not usable.
+    """
+    import math
+
+    kinds = ("IC50", "KI", "EC50", "POTENCY", "KD", "AC50")
+    units = {"M": 1.0, "MM": 1e-3, "UM": 1e-6, "NM": 1e-9, "PM": 1e-12, "FM": 1e-15}
+    kind = (edge.get("activity_type") or "").strip().upper().replace(" ", "")
+    base = kind[1:] if kind.startswith("P") else kind
+    family = "binding" if base in ("KI", "KD") else "functional" if base in kinds else "other"
+
+    def valid(v):
+        return v if v is not None and 0.0 < v <= 14.0 else None
+
+    try:
+        recorded = valid(float(edge.get("pchembl_value") or ""))
+    except ValueError:
+        recorded = None
+    if recorded is not None:
+        return round(recorded, 2), family, family != "other"
+    try:
+        value = float(edge.get("activity_value") or "")
+    except ValueError:
+        return "", family, False
+    if kind.startswith("P") and base in kinds:
+        v = valid(value)
+        return (round(v, 2), family, True) if v is not None else ("", family, False)
+    if base not in kinds:
+        return "", family, False
+    unit = (edge.get("units") or "").strip().replace("µ", "u").replace("μ", "u").upper()
+    factor = units.get(unit)
+    if factor is None or value <= 0:
+        return "", family, False
+    v = valid(round(-math.log10(value * factor), 2))
+    return (v, family, True) if v is not None else ("", family, False)
+
+
+def write_activity_sheet(wb, nodes, edges):
+    """Tidy long table: one row per activity measurement, one column per field.
+
+    The Inhibitor Activities sheet only lists INHIBITS/BINDS/ACTIVE_AGAINST and
+    keeps the raw value. This sheet keeps every compound -> target measurement,
+    normalises it to pChEMBL, tags binding vs functional, and marks whether the
+    row is usable for a potency grade. It is the table to load in pandas or R.
+    """
+    ws = wb.create_sheet("Activity Evidence")
+    headers = [
+        "Compound UID", "Compound Name", "SMILES", "Target UID", "Target Name",
+        "Relation Type", "Activity Type", "Family", "Activity Value", "Units",
+        "pChEMBL", "Usable In Grade", "Assay ID", "Mechanism of Action",
+        "Confidence", "Source",
+    ]
+    for col, h in enumerate(headers, 1):
+        ws.cell(row=1, column=col, value=h)
+    style_header(ws, len(headers))
+
+    row = 2
+    for e in edges:
+        src_id = (e.get(":START_ID") or "").strip()
+        tgt_id = (e.get(":END_ID") or "").strip()
+        src_node = nodes.get(src_id, {})
+        if "COMPOUND" not in src_node.get(":LABEL", "").upper():
+            continue
+        activity = (e.get("activity_type") or "").strip()
+        value = (e.get("activity_value") or "").strip()
+        recorded = (e.get("pchembl_value") or "").strip()
+        if not activity and not value and not recorded:
+            continue
+        tgt_node = nodes.get(tgt_id, {})
+        # Toxicity, patent, structure and publication rows carry text in the
+        # activity columns but are not target affinity measurements.
+        relation = (e.get(":TYPE") or "").strip().upper()
+        is_target = tgt_id.upper().startswith(("TARGET:", "PROTEIN:", "GENE:")) or "TARGET" in tgt_node.get(":LABEL", "").upper() or "PROTEIN" in tgt_node.get(":LABEL", "").upper()
+        if not is_target and relation not in ("INHIBITS", "BINDS", "ACTIVE_AGAINST", "INTERACTS_PHYSICALLY_WITH"):
+            continue
+        pchembl, family, usable = _pchembl_for_export(e)
+        values = [
+            src_id,
+            src_node.get("name", src_id),
+            src_node.get("_enriched_smiles", src_node.get("smiles", "")),
+            tgt_id,
+            tgt_node.get("name", tgt_id),
+            e.get(":TYPE", ""),
+            activity,
+            family,
+            value,
+            e.get("units", ""),
+            pchembl,
+            "Yes" if usable else "No",
+            e.get("assay_id", ""),
+            e.get("mechanism_of_action", ""),
+            e.get("confidence", ""),
+            e.get("source", ""),
+        ]
+        for col, val in enumerate(values, 1):
+            ws.cell(row=row, column=col, value=val)
+        row += 1
+
+    style_data(ws, row - 2, len(headers))
+    auto_width(ws, len(headers))
+    print(f"  Sheet 'Activity Evidence': {row - 2} rows")
     return ws
 
 
@@ -944,6 +1099,7 @@ def _run_pipeline(skip_images: bool = False):
                          time.time() - start_time)
     write_compounds_sheet(wb, compound_nodes, nodes)
     write_inhibitors_sheet(wb, nodes, edges)
+    write_activity_sheet(wb, nodes, edges)
     write_publications_sheet(wb, pub_nodes)
     write_pdb_sheet(wb, nodes, edges)
     write_relations_sheet(wb, nodes, edges)
