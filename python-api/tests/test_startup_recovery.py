@@ -80,6 +80,45 @@ class StartupReconciliation(unittest.TestCase):
         self.assertEqual(self._row("run1")["status"], "failed")
 
 
+class RestoreCompletedSearches(unittest.TestCase):
+    """A restart must bring finished searches back into History."""
+
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.db = Path(self.tmp.name) / "searches.db"
+        with mock.patch.object(engine_app, "SEARCH_DB", self.db):
+            engine_app._init_db()
+        engine_app.searches.clear()
+
+    def tearDown(self):
+        engine_app.searches.clear()
+        self.tmp.cleanup()
+
+    def test_plain_text_truncated_log_does_not_hide_the_search(self):
+        import json
+        with sqlite3.connect(str(self.db)) as conn:
+            conn.execute(
+                "INSERT INTO searches (search_id, query, status, log, export_files, "
+                "export_dir, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "done1", "aspirin", "completed",
+                    # What _truncate_completed_logs used to write: not JSON.
+                    "[Log truncated for storage optimization]",
+                    json.dumps([{"name": "nodes.csv", "size_bytes": 1, "size_display": "1 B", "url": "/x"}]),
+                    "/tmp/does-not-matter", "2026-01-01T00:00:00",
+                ),
+            )
+        with mock.patch.object(engine_app, "SEARCH_DB", self.db):
+            engine_app._restore_searches_from_db()
+        self.assertIn("done1", engine_app.searches)
+        self.assertEqual(engine_app.searches["done1"]["query"], "aspirin")
+        self.assertEqual(len(engine_app.searches["done1"]["export_files"]), 1)
+        self.assertEqual(
+            engine_app.searches["done1"]["log"],
+            ["[Log truncated for storage optimization]"],
+        )
+
+
 class MarkInterruptedInMemory(unittest.TestCase):
     """The shutdown path still has to fail the jobs it knows about."""
 

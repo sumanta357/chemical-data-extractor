@@ -42,6 +42,71 @@ const LABEL_LIMIT = 14;
 interface Props {
   search: SearchState;
   files: ExportFile[];
+  /** Keep only this target node and the edges that touch it. */
+  targetId?: string;
+  /** Drop affinity edges below this pChEMBL, and compounds left without one. */
+  minPchembl?: number | null;
+}
+
+/**
+ * The graph after the target and pChEMBL filters, so the canvas shows the same
+ * subset as the verdict, patents and counts. The export files are untouched.
+ */
+function scopeGraph(
+  graph: SearchGraph | null,
+  targetId: string,
+  minPchembl: number | null
+): SearchGraph | null {
+  if (!graph) return null;
+  if (!targetId && minPchembl == null) return graph;
+
+  let edges = graph.edges;
+  if (targetId) {
+    edges = edges.filter(
+      (e) => e.data.source === targetId || e.data.target === targetId
+    );
+  }
+
+  const compoundIds = new Set(
+    graph.nodes.filter((n) => n.data.type === 'Compound').map((n) => n.data.id)
+  );
+
+  if (minPchembl != null) {
+    const passes = (p: string | null) => {
+      if (p == null || p === '') return false;
+      const value = Number(p);
+      return Number.isFinite(value) && value >= minPchembl;
+    };
+    const supported = new Set<string>();
+    for (const e of edges) {
+      if (!passes(e.data.pchembl)) continue;
+      if (compoundIds.has(e.data.source)) supported.add(e.data.source);
+      if (compoundIds.has(e.data.target)) supported.add(e.data.target);
+    }
+    edges = edges.filter((e) => {
+      if (compoundIds.has(e.data.source) && !supported.has(e.data.source)) return false;
+      if (compoundIds.has(e.data.target) && !supported.has(e.data.target)) return false;
+      const hasValue = e.data.pchembl != null && e.data.pchembl !== '';
+      if (hasValue && !passes(e.data.pchembl)) return false;
+      return true;
+    });
+  }
+
+  const ids = new Set<string>();
+  if (targetId) ids.add(targetId);
+  for (const e of edges) {
+    ids.add(e.data.source);
+    ids.add(e.data.target);
+  }
+  const nodes = graph.nodes.filter((n) => ids.has(n.data.id));
+
+  return {
+    ...graph,
+    nodes,
+    edges,
+    node_count: nodes.length,
+    edge_count: edges.length,
+  };
 }
 
 interface Neighbour {
@@ -120,11 +185,16 @@ function layoutFor(name: LayoutId): cytoscape.LayoutOptions {
   }
 }
 
-export default function CytoscapeNetwork({ search, files }: Props) {
+export default function CytoscapeNetwork({
+  search,
+  files,
+  targetId = '',
+  minPchembl = null,
+}: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const cyRef = useRef<CyCore | null>(null);
 
-  const [graph, setGraph] = useState<SearchGraph | null>(null);
+  const [rawGraph, setRawGraph] = useState<SearchGraph | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [layout, setLayout] = useState<LayoutId>('cose');
@@ -151,12 +221,12 @@ export default function CytoscapeNetwork({ search, files }: Props) {
         );
         if (!alive) return;
         if (res.status === 404) {
-          setGraph(null);
+          setRawGraph(null);
           return;
         }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const body = (await res.json()) as SearchGraph;
-        if (alive) setGraph(body);
+        if (alive) setRawGraph(body);
       } catch {
         if (alive) {
           setError(
@@ -172,6 +242,16 @@ export default function CytoscapeNetwork({ search, files }: Props) {
       alive = false;
     };
   }, [search.search_id]);
+
+  const graph = useMemo(
+    () => scopeGraph(rawGraph, targetId, minPchembl),
+    [rawGraph, targetId, minPchembl]
+  );
+
+  // A new filter can hide the selected node; do not show stale detail.
+  useEffect(() => {
+    setSelectedId(null);
+  }, [targetId, minPchembl]);
 
   // ── Type legend, with counts, in the graph's own colours ───────────────
   const types = useMemo(() => {
@@ -519,13 +599,20 @@ export default function CytoscapeNetwork({ search, files }: Props) {
   }
 
   if (!graph || graph.nodes.length === 0) {
+    const filtered = Boolean(targetId) || minPchembl != null;
     return (
       <p className="py-8 text-xs leading-relaxed text-fg-muted">
-        This search produced no network data to draw. Its export files are
-        still complete — open the Files tab.
+        {filtered && rawGraph && rawGraph.nodes.length > 0
+          ? 'No entity in this graph matches the active target and pChEMBL filter. Clear the filter to see the full network.'
+          : 'This search produced no network data to draw. Its export files are still complete — open the Files tab.'}
       </p>
     );
   }
+
+  const filterActive = Boolean(targetId) || minPchembl != null;
+  const hiddenCount = rawGraph
+    ? Math.max(0, rawGraph.node_count - graph.node_count)
+    : 0;
 
   const canvas = (
     <div
@@ -632,10 +719,17 @@ export default function CytoscapeNetwork({ search, files }: Props) {
           );
         })}
         <span className="ml-auto text-[11px] tabular-nums text-fg-subtle">
-          {graph.node_total.toLocaleString()} entities ·{' '}
-          {graph.edge_total.toLocaleString()} relationships
+          {filterActive
+            ? `Showing ${graph.node_count.toLocaleString()} of ${rawGraph?.node_total.toLocaleString() ?? graph.node_total.toLocaleString()} entities · ${graph.edge_count.toLocaleString()} of ${rawGraph?.edge_total.toLocaleString() ?? graph.edge_total.toLocaleString()} relationships`
+            : `${graph.node_total.toLocaleString()} entities · ${graph.edge_total.toLocaleString()} relationships`}
         </span>
       </div>
+      {filterActive && hiddenCount > 0 && (
+        <p className="text-[11px] leading-relaxed text-fg-subtle">
+          The target and pChEMBL filters hide {hiddenCount.toLocaleString()} entities from
+          this view. The export files keep the whole graph.
+        </p>
+      )}
 
       <div className={cx(expanded && 'fixed inset-0 z-50 flex flex-col bg-canvas p-4')}>
         {expanded && (

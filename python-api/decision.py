@@ -258,24 +258,73 @@ def _grade_for(score: float) -> Tuple[str, str]:
 # ── 1. Feasibility verdict ───────────────────────────────────────────────────
 
 
-def _affinity_edges(edges: List[Dict[str, str]]) -> Dict[str, List[float]]:
-    """Compound uid -> every affinity value (pChEMBL scale) attached to it.
+def _affinity_records(edges: List[Dict[str, str]]) -> List[Dict[str, Any]]:
+    """Every usable affinity measurement, with its compound and target.
 
     Every value is normalised through `_pchembl_value`, so a recorded ChEMBL
     pChEMBL and a BindingDB nanomolar IC50 land on the same scale. A bare number
     on a relation like HAS_STRUCTURE is not an affinity and never reaches the
-    grade.
+    grade. Censored values (>, <) and % inhibition are not affinity values and
+    are left out, not guessed at.
     """
-    by_compound: Dict[str, List[float]] = {}
+    records: List[Dict[str, Any]] = []
     for edge in edges:
         src = (edge.get(":START_ID") or "").strip()
+        tgt = (edge.get(":END_ID") or "").strip()
         if not _has_prefix(src, _COMPOUND_PREFIXES):
             continue
         pchembl = _pchembl_value(edge)
         if pchembl is None:
             continue
-        by_compound.setdefault(src, []).append(pchembl)
-    return by_compound
+        kind = (edge.get("activity_type") or "").strip().upper().replace(" ", "")
+        if kind.startswith("P") and kind[1:] in _AFFINITY_KINDS:
+            kind = kind[1:]
+        family = "binding" if kind in ("KI", "KD") else "functional"
+        records.append(
+            {
+                "compound": src,
+                "target": tgt,
+                "value": round(pchembl, 2),
+                "kind": kind or "AFFINITY",
+                "family": family,
+                "assay": (edge.get("assay_id") or "").strip(),
+                "value_text": (edge.get("activity_value") or "").strip(),
+                "units": (edge.get("units") or "").strip(),
+                "source": (edge.get("source") or "").strip(),
+            }
+        )
+    return records
+
+
+def _evidence_count(records: List[Dict[str, Any]]) -> int:
+    """How many independent measurements support a grade.
+
+    Mirror sources (ChEMBL, BindingDB, Guide to Pharmacology) can repeat one
+    assay. When the export carries assay IDs, count unique ones. Otherwise
+    count unique activity-kind/value pairs so an identical mirror row does
+    not inflate the evidence.
+    """
+    assays = {r["assay"] for r in records if r.get("assay")}
+    if assays:
+        return len(assays)
+    return len({(r["kind"], round(r["value"], 2)) for r in records})
+
+
+def _family_stats(records: List[Dict[str, Any]]) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    for family in ("binding", "functional"):
+        vals = [r["value"] for r in records if r["family"] == family]
+        out[family] = (
+            {
+                "n": len(vals),
+                "median": round(_median(vals), 2),
+                "low": round(min(vals), 2),
+                "high": round(max(vals), 2),
+            }
+            if vals
+            else {"n": 0, "median": None, "low": None, "high": None}
+        )
+    return out
 
 
 def _median(values: List[float]) -> float:
@@ -287,37 +336,102 @@ def _median(values: List[float]) -> float:
 
 
 def feasibility_verdict(
-    nodes: List[Dict[str, str]], edges: List[Dict[str, str]]
+    nodes: List[Dict[str, str]],
+    edges: List[Dict[str, str]],
+    target: Optional[str] = None,
+    min_pchembl: Optional[float] = None,
 ) -> Dict[str, Any]:
-    """Aggregate affinity values into one grade for the graph and per compound."""
-    by_compound = _affinity_edges(edges)
+    """Aggregate affinity values per compound and per compound x target.
+
+    A pooled grade hides selectivity: a compound that binds five kinases at
+    6.5 looks as weak as its best target allows. Each compound therefore
+    carries one grade per target (median, n, range, binding vs functional),
+    and a selectivity gap when it has two or more targets.
+    """
     names = {
         _row_uid(row): (row.get("name") or _row_uid(row)).strip()
         for row in nodes
     }
+    compound_rows = {
+        _row_uid(row): row
+        for row in nodes
+        if _has_prefix(_row_uid(row), _COMPOUND_PREFIXES)
+    }
 
-    all_values = [v for vals in by_compound.values() for v in vals]
+    records = _affinity_records(edges)
+    if target:
+        records = [r for r in records if r["target"] == target]
+    if min_pchembl is not None:
+        records = [r for r in records if r["value"] >= min_pchembl]
+
+    all_values = [r["value"] for r in records]
     if not all_values:
+        reason = (
+            "No quantitative affinity values (pChEMBL, IC50, Ki) surfaced in "
+            "this graph, so no potency grade can be computed."
+            if not target and min_pchembl is None
+            else "No quantitative affinity values remain for this filter, so "
+            "no potency grade can be computed. Clear the filter or lower the "
+            "minimum pChEMBL."
+        )
         return {
             "grade": "N/A",
             "label": None,
             "scored_compounds": 0,
             "affinity_datapoints": 0,
-            "method": "pchembl_median",
+            "method": "pchembl_median_per_target",
             "compounds": [],
-            "note": (
-                "No quantitative affinity values (pChEMBL, IC50, Ki) surfaced "
-                "in this graph, so no potency grade can be computed."
-            ),
+            "targets": [],
+            "families": _family_stats([]),
+            "note": reason,
         }
 
-    median = _median(all_values)
-    grade, word = _grade_for(median)
+    # ── Compound x target groups ────────────────────────────────────────
+    by_pair: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+    for rec in records:
+        by_pair.setdefault((rec["compound"], rec["target"]), []).append(rec)
 
-    compounds = []
-    for uid, vals in by_compound.items():
-        score = _median(vals)
+    by_compound: Dict[str, List[Dict[str, Any]]] = {}
+    for rec in records:
+        by_compound.setdefault(rec["compound"], []).append(rec)
+
+    compounds: List[Dict[str, Any]] = []
+    for uid, recs in by_compound.items():
+        score = _median([r["value"] for r in recs])
         c_grade, c_word = _grade_for(score)
+        target_entries: List[Dict[str, Any]] = []
+        seen_targets = {r["target"] for r in recs}
+        for tgt in seen_targets:
+            trecs = by_pair[(uid, tgt)]
+            tvals = [r["value"] for r in trecs]
+            tmedian = _median(tvals)
+            t_grade, t_word = _grade_for(tmedian)
+            target_entries.append(
+                {
+                    "uid": tgt,
+                    "name": names.get(tgt, tgt),
+                    "grade": t_grade,
+                    "label": t_word,
+                    "median": round(tmedian, 2),
+                    "datapoints": len(trecs),
+                    "evidence_count": _evidence_count(trecs),
+                    "low": round(min(tvals), 2),
+                    "high": round(max(tvals), 2),
+                    "families": _family_stats(trecs),
+                }
+            )
+        target_entries.sort(key=lambda t: (-t["median"], t["name"]))
+        selectivity_gap = (
+            round(target_entries[0]["median"] - target_entries[1]["median"], 2)
+            if len(target_entries) >= 2
+            else None
+        )
+        row = compound_rows.get(uid, {})
+        refs = _cross_refs(row) if row else {}
+        cid = refs.get("PUBCHEM", "")
+        if cid and not cid.isdigit():
+            cid = ""
+        chembl = _chembl_id(row, refs, uid) if row else ""
         compounds.append(
             {
                 "uid": uid,
@@ -325,28 +439,293 @@ def feasibility_verdict(
                 "grade": c_grade,
                 "label": c_word,
                 "potency_score": round(score, 2),
-                "datapoints": len(vals),
-                "best_value": round(max(vals), 2),
+                "datapoints": len(recs),
+                "evidence_count": _evidence_count(recs),
+                "best_value": round(max(r["value"] for r in recs), 2),
+                "low": round(min(r["value"] for r in recs), 2),
+                "high": round(max(r["value"] for r in recs), 2),
+                "targets": target_entries,
+                "target_count": len(target_entries),
+                "selectivity_gap": selectivity_gap,
+                "families": _family_stats(recs),
+                "smiles": (row.get("smiles") or "").strip(),
+                "formula": (row.get("formula") or "").strip(),
+                "molecular_weight": (row.get("molecular_weight") or "").strip(),
+                "pubchem_cid": cid,
+                "pubchem_image": (
+                    f"https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/{cid}/PNG"
+                    if cid
+                    else ""
+                ),
+                "chembl_url": (
+                    f"https://www.ebi.ac.uk/chembl/compound_report_card/{chembl}/"
+                    if chembl
+                    else ""
+                ),
             }
         )
     compounds.sort(key=lambda c: (-c["potency_score"], c["name"]))
-    compounds = compounds[:MAX_COMPOUND_VERDICTS]
+    compound_list = compounds[:MAX_COMPOUND_VERDICTS]
+
+    # ── Target summaries ────────────────────────────────────────────────
+    target_summaries: List[Dict[str, Any]] = []
+    for tgt in {r["target"] for r in records}:
+        trecs = [r for r in records if r["target"] == tgt]
+        tvals = [r["value"] for r in trecs]
+        tmedian = _median(tvals)
+        t_grade, t_word = _grade_for(tmedian)
+        tcompounds = {r["compound"] for r in trecs}
+        target_summaries.append(
+            {
+                "uid": tgt,
+                "name": names.get(tgt, tgt),
+                "grade": t_grade,
+                "label": t_word,
+                "median": round(tmedian, 2),
+                "datapoints": len(trecs),
+                "evidence_count": _evidence_count(trecs),
+                "low": round(min(tvals), 2),
+                "high": round(max(tvals), 2),
+                "compound_count": len(tcompounds),
+                "families": _family_stats(trecs),
+            }
+        )
+    target_summaries.sort(key=lambda t: (-t["median"], t["name"]))
+
+    median = _median(all_values)
+    grade, word = _grade_for(median)
 
     return {
         "grade": grade,
         "label": word,
         "scored_compounds": len(by_compound),
-        "affinity_datapoints": len(all_values),
+        "affinity_datapoints": len(records),
+        "evidence_count": _evidence_count(records),
         "median_pchembl": round(median, 2),
-        "method": "pchembl_median",
-        "compounds": compounds,
+        "low": round(min(all_values), 2),
+        "high": round(max(all_values), 2),
+        "families": _family_stats(records),
+        "method": "pchembl_median_per_target",
+        "compounds": compound_list,
+        "targets": target_summaries,
         "note": (
-            "Grade is the median pChEMBL across every affinity datapoint in "
-            "the graph: A >= 9.0, B >= 8.0, C >= 7.0, D >= 6.0, F below. "
-            "IC50/Ki/Kd measurements reported in nM, uM or mM are converted "
-            "to pChEMBL (-log10 molar) before ranking."
+            "Grade is the median pChEMBL (-log10 molar) across the affinity "
+            "measurements in scope: A >= 9.0, B >= 8.0, C >= 7.0, D >= 6.0, "
+            "F below. Each compound also gets one grade per target. Binding "
+            "(Ki, Kd) and functional (IC50, EC50) measurements are shown "
+            "separately. Only numeric values with a known unit or a recorded "
+            "pChEMBL are scored; % inhibition and censored values (>, <) are "
+            "left out."
         ),
     }
+
+
+# ── Target list and scope filters ────────────────────────────────────────────
+
+_TARGET_PREFIXES = ("TARGET:", "PROTEIN:", "GENE:")
+_TARGET_LABELS = {"TARGET", "PROTEIN", "GENE"}
+
+
+def _is_target_row(row: Dict[str, str]) -> bool:
+    uid = _row_uid(row)
+    return _has_prefix(uid, _TARGET_PREFIXES) or _label(row.get(":LABEL", "")) in _TARGET_LABELS
+
+
+def _is_compound_row(row: Dict[str, str]) -> bool:
+    return _has_prefix(_row_uid(row), _COMPOUND_PREFIXES) or _label(row.get(":LABEL", "")) == "COMPOUND"
+
+
+def target_options(
+    nodes: List[Dict[str, str]], edges: List[Dict[str, str]]
+) -> List[Dict[str, Any]]:
+    """Every target-like node in the graph with what the reader can get from it.
+
+    Sorted by affinity evidence first, then by linked compounds: the targets
+    with usable numbers sit at the top of the picker.
+    """
+    compound_uids = {_row_uid(r) for r in nodes if _is_compound_row(r)}
+    linked: Dict[str, set] = {}
+    affinity: Dict[str, int] = {}
+    for edge in edges:
+        src = (edge.get(":START_ID") or "").strip()
+        tgt = (edge.get(":END_ID") or "").strip()
+        if src in compound_uids and tgt:
+            linked.setdefault(tgt, set()).add(src)
+            if _pchembl_value(edge) is not None:
+                affinity[tgt] = affinity.get(tgt, 0) + 1
+        elif tgt in compound_uids and src:
+            linked.setdefault(src, set()).add(tgt)
+
+    options: List[Dict[str, Any]] = []
+    seen = set()
+    for row in nodes:
+        uid = _row_uid(row)
+        if not _is_target_row(row):
+            continue
+        comps = linked.get(uid, set())
+        aff = affinity.get(uid, 0)
+        if not comps and not aff:
+            continue
+        seen.add(uid)
+        options.append(
+            {
+                "uid": uid,
+                "name": (row.get("name") or uid).strip(),
+                "compound_count": len(comps),
+                "affinity_count": aff,
+            }
+        )
+    # Some exports reference a target in edges.csv without a nodes.csv row
+    # (the aspirin demo run does). It is still filterable, under its own ID.
+    for uid in linked:
+        if uid in seen or not _has_prefix(uid, _TARGET_PREFIXES):
+            continue
+        comps = linked.get(uid, set())
+        aff = affinity.get(uid, 0)
+        if not comps and not aff:
+            continue
+        options.append(
+            {
+                "uid": uid,
+                "name": uid.split(":", 1)[-1],
+                "compound_count": len(comps),
+                "affinity_count": aff,
+            }
+        )
+    options.sort(key=lambda o: (-o["affinity_count"], -o["compound_count"], o["name"]))
+    return options
+
+
+def _apply_scope(
+    nodes: List[Dict[str, str]],
+    edges: List[Dict[str, str]],
+    target: Optional[str],
+    min_pchembl: Optional[float],
+) -> Tuple[List[Dict[str, str]], List[Dict[str, str]], Dict[str, Any]]:
+    """Restrict the graph to one target and/or a minimum pChEMBL.
+
+    The export files stay complete. This scope only decides what the verdict
+    screens and the network view show. With no filter the inputs pass through
+    untouched, so nothing changes for callers that do not filter.
+    """
+    nodes_by_id = {_row_uid(r): r for r in nodes}
+    compound_uids = {uid for uid, r in nodes_by_id.items() if _is_compound_row(r)}
+    target_uids = {uid for uid, r in nodes_by_id.items() if _is_target_row(r)}
+
+    meta: Dict[str, Any] = {
+        "target": target,
+        "target_name": None,
+        "min_pchembl": min_pchembl,
+        "compounds_total": len(compound_uids),
+        "compounds_shown": len(compound_uids),
+        "nodes_total": len(nodes),
+        "nodes_shown": len(nodes),
+        "edges_total": len(edges),
+        "edges_shown": len(edges),
+        "patent_uids": [
+            _row_uid(r)
+            for r in nodes
+            if _has_prefix(_row_uid(r), _PATENT_PREFIXES)
+            or _label(r.get(":LABEL", "")) == "PATENT"
+        ],
+    }
+    if target and target in nodes_by_id:
+        meta["target_name"] = (nodes_by_id[target].get("name") or target).strip()
+    if not target and min_pchembl is None:
+        return nodes, edges, meta
+
+    # Compounds linked to the chosen target (any edge between target and compound).
+    if target:
+        scope_compounds = {
+            (e.get(":START_ID") or "").strip()
+            if (e.get(":START_ID") or "").strip() in compound_uids
+            else (e.get(":END_ID") or "").strip()
+            for e in edges
+            if target in ((e.get(":START_ID") or "").strip(), (e.get(":END_ID") or "").strip())
+            and (
+                (e.get(":START_ID") or "").strip() in compound_uids
+                or (e.get(":END_ID") or "").strip() in compound_uids
+            )
+        }
+    else:
+        scope_compounds = set(compound_uids)
+
+    # A minimum pChEMBL keeps only compounds with at least one measurement at
+    # or above it, on the chosen target when a target is set.
+    if min_pchembl is not None:
+        supporting = set()
+        for rec in _affinity_records(edges):
+            if rec["value"] < min_pchembl:
+                continue
+            if target and rec["target"] != target:
+                continue
+            supporting.add(rec["compound"])
+        scope_compounds &= supporting
+
+    kept_edges: List[Dict[str, str]] = []
+    kept_node_ids = set(scope_compounds)
+    if target:
+        kept_node_ids.add(target)
+    for edge in edges:
+        src = (edge.get(":START_ID") or "").strip()
+        tgt = (edge.get(":END_ID") or "").strip()
+        src_comp = src in compound_uids
+        tgt_comp = tgt in compound_uids
+        if src_comp or tgt_comp:
+            comp = src if src_comp else tgt
+            other = tgt if src_comp else src
+            if comp not in scope_compounds:
+                continue
+            if tgt_comp:
+                kept_edges.append(edge)
+                kept_node_ids.update((src, tgt))
+                continue
+            # Compound -> other. Affinity edges obey the target and pChEMBL
+            # filters; other targets are dropped when a target is chosen so
+            # patents, structures and toxicity stay with their compound.
+            if _pchembl_value(edge) is not None:
+                if target and other != target:
+                    continue
+                if min_pchembl is not None and _pchembl_value(edge) < min_pchembl:
+                    continue
+            else:
+                if target and other in target_uids and other != target:
+                    continue
+                if min_pchembl is not None and tgt_comp is False and src_comp and other in target_uids:
+                    # Non-affinity edge to a target (for example a PPI): keep
+                    # only when it touches the chosen target or no target is set.
+                    pass
+            kept_edges.append(edge)
+            kept_node_ids.add(other)
+        else:
+            # Edges between non-compound nodes (target-target, target-pathway).
+            if target and target in (src, tgt):
+                kept_edges.append(edge)
+                kept_node_ids.update((src, tgt))
+
+    kept_nodes = [
+        nodes_by_id[uid]
+        for uid in kept_node_ids
+        if uid in nodes_by_id
+    ]
+    # Keep the original node order so export-like reads stay stable.
+    order = {_row_uid(r): i for i, r in enumerate(nodes)}
+    kept_nodes.sort(key=lambda r: order.get(_row_uid(r), 0))
+
+    meta.update(
+        {
+            "compounds_shown": len(scope_compounds),
+            "nodes_shown": len(kept_nodes),
+            "edges_shown": len(kept_edges),
+            "patent_uids": [
+                _row_uid(r)
+                for r in kept_nodes
+                if _has_prefix(_row_uid(r), _PATENT_PREFIXES)
+                or _label(r.get(":LABEL", "")) == "PATENT"
+            ],
+        }
+    )
+    return kept_nodes, kept_edges, meta
 
 
 # ── IP freedom ───────────────────────────────────────────────────────────────
@@ -736,11 +1115,18 @@ def moa_storyboard(
                 structures.append({"pdb_id": ref, "compound": src_row.get("name", src)})
         pchembl = _pchembl_value(edge)
         if pchembl is not None:
+            kind = (edge.get("activity_type") or "").strip().upper().replace(" ", "")
+            if kind.startswith("P") and kind[1:] in _AFFINITY_KINDS:
+                kind = kind[1:]
             potency_edges.append(
                 {
                     "compound": src_row.get("name", src),
+                    "compound_uid": src,
                     "target": tgt_row.get("name", tgt),
+                    "target_uid": tgt,
                     "activity_type": (edge.get("activity_type") or "").strip(),
+                    "family": "binding" if kind in ("KI", "KD") else "functional",
+                    "assay_id": (edge.get("assay_id") or "").strip(),
                     "value": edge.get("activity_value", "").strip(),
                     "units": (edge.get("units") or "").strip(),
                     "pchembl": pchembl,
@@ -754,7 +1140,10 @@ def moa_storyboard(
     potency_edges.sort(key=lambda p: -p["pchembl"])
     targets: Dict[str, Dict[str, Any]] = {}
     for p in potency_edges[:12]:
-        entry = targets.setdefault(p["target"], {"name": p["target"], "best": p, "count": 0})
+        entry = targets.setdefault(
+            p["target_uid"],
+            {"uid": p["target_uid"], "name": p["target"], "best": p, "count": 0},
+        )
         entry["count"] += 1
 
     compounds = [
@@ -902,11 +1291,79 @@ def quote_plus(value: str) -> str:
 # ── Combined bundle ──────────────────────────────────────────────────────────
 
 
+def provenance(
+    nodes: List[Dict[str, str]], edges: List[Dict[str, str]]
+) -> Dict[str, Any]:
+    """What this export is made of, from its own rows.
+
+    The log lines are not stored with the CSVs, so the honest per-search
+    record is the composition of the graph itself: node and relation counts
+    and any source column the export carried.
+    """
+    node_types: Dict[str, int] = {}
+    for row in nodes:
+        kind = _label(row.get(":LABEL", "")) or "Other"
+        node_types[kind] = node_types.get(kind, 0) + 1
+    edge_types: Dict[str, int] = {}
+    sources: Dict[str, int] = {}
+    for edge in edges:
+        rel = (edge.get(":TYPE") or "").strip() or "OTHER"
+        edge_types[rel] = edge_types.get(rel, 0) + 1
+        src = (edge.get("source") or "").strip()
+        if src:
+            sources[src] = sources.get(src, 0) + 1
+    return {
+        "node_types": sorted(
+            ({"type": k, "count": v} for k, v in node_types.items()),
+            key=lambda x: (-x["count"], x["type"]),
+        ),
+        "edge_types": sorted(
+            ({"type": k, "count": v} for k, v in edge_types.items()),
+            key=lambda x: (-x["count"], x["type"]),
+        ),
+        "sources": sorted(
+            ({"source": k, "count": v} for k, v in sources.items()),
+            key=lambda x: (-x["count"], x["source"]),
+        ),
+        "note": (
+            "Counts are taken from this export's nodes.csv and edges.csv. "
+            "Connector errors and skipped sources are recorded in the search "
+            "log, not in the export files."
+        ),
+    }
+
+
+def query_resolution(nodes: List[Dict[str, str]], query: str) -> List[Dict[str, str]]:
+    """What the query matched in the graph, so 'auto' is not a black box."""
+    needle = (query or "").strip().lower()
+    if not needle:
+        return []
+    hits: List[Dict[str, str]] = []
+    for row in nodes:
+        uid = _row_uid(row)
+        name = (row.get("name") or "").strip()
+        ident = (row.get("canonical_id") or "").strip()
+        if name.lower() == needle or ident.lower() == needle:
+            hits.append(
+                {
+                    "uid": uid,
+                    "name": name or uid,
+                    "type": _label(row.get(":LABEL", "")) or "Entity",
+                    "canonical_id": ident,
+                }
+            )
+        if len(hits) >= 5:
+            break
+    return hits
+
+
 def decision_intel(
     export_dir: str,
     query: str,
     now_year: Optional[int] = None,
     exports_root: Optional[str] = None,
+    target: Optional[str] = None,
+    min_pchembl: Optional[float] = None,
 ) -> Optional[Dict[str, Any]]:
     """Everything above, computed from one search's export directory.
 
@@ -918,6 +1375,10 @@ def decision_intel(
     instead: the two processes keep their files in different places, so the
     app's default rejected every Next export as out-of-tree, and importing the
     web app also dragged FastAPI into a bare `python3` that does not have it.
+
+    `target` limits every block to one target node and its compounds;
+    `min_pchembl` keeps only measurements at or above that value. The export
+    files are never changed — the filters only shape this response.
     """
     root = str(export_dir or "")
     if not root:
@@ -942,18 +1403,42 @@ def decision_intel(
 
     nodes = _read_csv(nodes_file)
     edges = _read_csv(edges_file)
-    verdict = feasibility_verdict(nodes, edges)
-    ip = ip_status(nodes, edges, now_year=now_year)
-    dark = dark_literature(nodes, edges)
-    moa = moa_storyboard(nodes, edges, query)
-    vendors = vendor_sourcing(nodes)
-    toxicity = toxicity_profile(nodes, edges)
+    options = target_options(nodes, edges)
+    known_targets = {o["uid"] for o in options}
+    if target and target not in known_targets:
+        target = None
+    if min_pchembl is not None:
+        try:
+            min_pchembl = float(min_pchembl)
+        except (TypeError, ValueError):
+            min_pchembl = None
+        else:
+            if not (0.0 <= min_pchembl <= 14.0):
+                min_pchembl = None
+
+    scoped_nodes, scoped_edges, scope = _apply_scope(
+        nodes, edges, target, min_pchembl
+    )
+
+    verdict = feasibility_verdict(
+        scoped_nodes, scoped_edges, target=target, min_pchembl=min_pchembl
+    )
+    ip = ip_status(scoped_nodes, scoped_edges, now_year=now_year)
+    dark = dark_literature(scoped_nodes, scoped_edges)
+    moa = moa_storyboard(scoped_nodes, scoped_edges, query)
+    vendors = vendor_sourcing(scoped_nodes)
+    toxicity = toxicity_profile(scoped_nodes, scoped_edges)
 
     return {
         "search_id": "",
         "query": query,
         "node_count": len(nodes),
         "edge_count": len(edges),
+        "targets": options,
+        "filter": {"target": target, "min_pchembl": min_pchembl},
+        "scope": scope,
+        "query_resolution": query_resolution(nodes, query),
+        "provenance": provenance(nodes, edges),
         "feasibility": verdict,
         "ip": ip,
         "dark_literature": dark,
@@ -964,5 +1449,8 @@ def decision_intel(
             "Predicted toxicity (hERG, Ames mutagenicity): not computed — this "
             "bundle reports the statements PubChem publishes, not a model's "
             "guess, and an invented flag would be worse than none.",
+            "ChEMBL target confidence and assay quality scores: not exported "
+            "on the graph edges, so every numeric measurement in scope is "
+            "weighted equally.",
         ],
     }

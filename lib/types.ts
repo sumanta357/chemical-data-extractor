@@ -126,18 +126,83 @@ export interface SearchGraph {
   truncated: boolean;
 }
 
+/** Binding (Ki, Kd) or functional (IC50, EC50) measurement summary. */
+export interface FamilyStat {
+  n: number;
+  median: number | null;
+  low: number | null;
+  high: number | null;
+}
+
+/** One target the result graph contains, for the filter picker. */
+export interface TargetOption {
+  uid: string;
+  name: string;
+  compound_count: number;
+  affinity_count: number;
+}
+
+/** Grade for one compound at one target, with its evidence. */
+export interface TargetGrade {
+  uid: string;
+  name: string;
+  grade: string;
+  label: string;
+  median: number;
+  datapoints: number;
+  evidence_count: number;
+  low: number;
+  high: number;
+  compound_count?: number;
+  families: { binding: FamilyStat; functional: FamilyStat };
+}
+
+/** What the active target / pChEMBL filter kept and left out. */
+export interface ScopeInfo {
+  target: string | null;
+  target_name: string | null;
+  min_pchembl: number | null;
+  compounds_total: number;
+  compounds_shown: number;
+  nodes_total: number;
+  nodes_shown: number;
+  edges_total: number;
+  edges_shown: number;
+  patent_uids: string[];
+}
+
 /** Decision intelligence computed by the engine from the finished graph. */
 export interface DecisionIntel {
   search_id: string;
   query: string;
   node_count: number;
   edge_count: number;
+  targets: TargetOption[];
+  filter: { target: string | null; min_pchembl: number | null };
+  scope: ScopeInfo;
+  query_resolution: Array<{
+    uid: string;
+    name: string;
+    type: string;
+    canonical_id: string;
+  }>;
+  provenance: {
+    node_types: Array<{ type: string; count: number }>;
+    edge_types: Array<{ type: string; count: number }>;
+    sources: Array<{ source: string; count: number }>;
+    note: string;
+  };
   feasibility: {
     grade: string;
     label: string | null;
     scored_compounds: number;
     affinity_datapoints: number;
+    evidence_count?: number;
     median_pchembl?: number;
+    low?: number;
+    high?: number;
+    families?: { binding: FamilyStat; functional: FamilyStat };
+    targets?: TargetGrade[];
     method: string;
     compounds: Array<{
       uid: string;
@@ -146,7 +211,20 @@ export interface DecisionIntel {
       label: string;
       potency_score: number;
       datapoints: number;
+      evidence_count?: number;
       best_value: number;
+      low?: number;
+      high?: number;
+      target_count?: number;
+      selectivity_gap?: number | null;
+      targets?: TargetGrade[];
+      families?: { binding: FamilyStat; functional: FamilyStat };
+      smiles?: string;
+      formula?: string;
+      molecular_weight?: string;
+      pubchem_cid?: string;
+      pubchem_image?: string;
+      chembl_url?: string;
     }>;
     note: string;
   };
@@ -174,7 +252,7 @@ export interface DecisionIntel {
   };
   moa: {
     query: string;
-    targets: Array<{ name: string; best: MoaEvidence; count: number }>;
+    targets: Array<{ uid?: string; name: string; best: MoaEvidence; count: number }>;
     structures: Array<{ pdb_id: string; compound: string }>;
     potency_edges: MoaEvidence[];
     compounds: Array<{ uid: string; name: string; smiles: string }>;
@@ -235,8 +313,12 @@ export interface SearchPatents {
 
 interface MoaEvidence {
   compound: string;
+  compound_uid?: string;
   target: string;
+  target_uid?: string;
   activity_type: string;
+  family?: 'binding' | 'functional';
+  assay_id?: string;
   value: string;
   units: string;
   pchembl: number;

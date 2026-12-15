@@ -151,7 +151,11 @@ function ipTone(status: DecisionIntel['ip']['status']): string {
 
 function ipLabel(status: DecisionIntel['ip']['status']): string {
   if (status === 'insufficient_data') return 'No data';
-  return status.charAt(0).toUpperCase() + status.slice(1);
+  // "green" means no patent in the graph is still inside its term. It is not
+  // freedom to operate, so the label must not read like a green light.
+  if (status === 'green') return 'No current patent';
+  if (status === 'yellow') return 'Check expiry';
+  return 'Patent found';
 }
 
 /** One line of a long PubChem statement, without cutting mid-word. */
@@ -413,43 +417,209 @@ function CloudArchive({ search }: Props) {
 
 /* ── Overview ────────────────────────────────────────────────────────────── */
 
-function PotencyBars({ compounds }: { compounds: DecisionIntel['feasibility']['compounds'] }) {
-  if (compounds.length === 0) return null;
-  const max = Math.max(...compounds.map((c) => c.potency_score), 10);
+function evidenceWord(n: number | undefined | null): string {
+  if (n == null) return '';
+  return `${n} measurement${n === 1 ? '' : 's'}`;
+}
+
+function familyLine(families: DecisionIntel['feasibility']['families']): string | null {
+  if (!families) return null;
+  const parts: string[] = [];
+  if (families.binding?.n) {
+    parts.push(`Binding (Ki/Kd): ${families.binding.n}, median ${families.binding.median}`);
+  }
+  if (families.functional?.n) {
+    parts.push(
+      `Functional (IC50/EC50): ${families.functional.n}, median ${families.functional.median}`
+    );
+  }
+  return parts.length ? parts.join(' · ') : null;
+}
+
+/** One compound with its structure, per-target grades and evidence. */
+function CompoundCards({
+  compounds,
+}: {
+  compounds: DecisionIntel['feasibility']['compounds'];
+}) {
   return (
-    <ul className="mt-2 space-y-1.5">
-      {compounds.slice(0, 6).map((c) => (
-        <li key={c.uid} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1">
-          <span className="truncate text-xs text-fg" title={c.name}>
-            {c.name}
-          </span>
-          <span className="tabular-nums text-[11px] text-fg-muted">
-            {c.potency_score.toFixed(2)}
-          </span>
-          <span className="col-span-2 flex items-center gap-1.5">
-            <span aria-hidden className="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-3">
-              <span
-                className={cx(
-                  'block h-full rounded-full',
-                  c.grade === 'A' || c.grade === 'B'
-                    ? 'bg-success'
-                    : c.grade === 'C' || c.grade === 'D'
-                      ? 'bg-warning'
-                      : 'bg-danger'
+    <ul className="mt-3 space-y-2.5">
+      {compounds.slice(0, 6).map((c) => {
+        const best = c.targets?.[0];
+        return (
+          <li
+            key={c.uid}
+            className="rounded-lg border border-line bg-surface p-3"
+          >
+            <div className="flex items-start gap-3">
+              {c.pubchem_image ? (
+                // Structure image from PubChem; hidden if the browser cannot
+                // load it, so a blocked network never leaves a broken icon.
+                <img
+                  src={c.pubchem_image}
+                  alt={`2D structure of ${c.name}`}
+                  loading="lazy"
+                  className="h-16 w-16 shrink-0 rounded border border-line bg-white object-contain"
+                />
+              ) : null}
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                  <span className="min-w-0 break-words text-xs font-medium text-fg">
+                    {c.name}
+                  </span>
+                  <span className="shrink-0 tabular-nums text-[11px] text-fg-muted">
+                    median pChEMBL{' '}
+                    <span className="font-semibold text-fg">
+                      {c.potency_score.toFixed(2)}
+                    </span>
+                  </span>
+                </div>
+                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-fg-subtle">
+                  <span
+                    className={cx(
+                      'inline-flex h-4 w-4 items-center justify-center rounded text-[10px] font-semibold',
+                      c.grade === 'A' || c.grade === 'B'
+                        ? 'bg-success-soft text-success'
+                        : c.grade === 'C' || c.grade === 'D'
+                          ? 'bg-warning-soft text-warning'
+                          : 'bg-danger-soft text-danger'
+                    )}
+                  >
+                    {c.grade}
+                  </span>
+                  <span>{c.label}</span>
+                  {c.low != null && c.high != null && (
+                    <span className="tabular-nums">
+                      range {c.low.toFixed(2)}–{c.high.toFixed(2)}
+                    </span>
+                  )}
+                  <span>
+                    {evidenceWord(c.evidence_count ?? c.datapoints)}
+                    {c.target_count && c.target_count > 1
+                      ? ` · ${c.target_count} targets`
+                      : ''}
+                  </span>
+                  {c.formula && <span>{c.formula}</span>}
+                  {c.molecular_weight && <span>{c.molecular_weight} g/mol</span>}
+                </div>
+
+                {c.targets && c.targets.length > 0 && (
+                  <ul className="mt-2 space-y-1">
+                    {c.targets.slice(0, 3).map((t) => (
+                      <li
+                        key={t.uid}
+                        className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 text-[11px]"
+                      >
+                        <span className="truncate text-fg-muted" title={t.name}>
+                          {t.name}
+                        </span>
+                        <span className="tabular-nums text-fg-muted">
+                          {t.median.toFixed(2)}
+                          <span className="text-fg-subtle">
+                            {' '}
+                            · {t.evidence_count} meas.{' '}
+                          </span>
+                          <span className={cx('font-semibold', gradeTone(t.grade))}>
+                            {t.grade}
+                          </span>
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
                 )}
-                style={{ width: `${Math.max(4, (c.potency_score / max) * 100)}%` }}
-              />
-            </span>
-            <span className={cx('w-3 text-[10px] font-semibold', gradeTone(c.grade))}>
-              {c.grade}
-            </span>
-            <span className="w-16 shrink-0 text-right text-[10px] text-fg-subtle">
-              {c.datapoints} pt{c.datapoints === 1 ? '' : 's'}
-            </span>
-          </span>
-        </li>
-      ))}
+
+                {c.selectivity_gap != null && (
+                  <p className="mt-1.5 text-[11px] text-fg-muted">
+                    Selectivity: {c.selectivity_gap.toFixed(2)} log units over the next
+                    target (bigger gap means the compound prefers one target).
+                  </p>
+                )}
+                {!best && (
+                  <p className="mt-1.5 text-[11px] text-fg-muted">
+                    Best measured value {c.best_value.toFixed(2)} pChEMBL.
+                  </p>
+                )}
+                {(c.chembl_url || c.pubchem_cid) && (
+                  <div className="mt-1.5 flex flex-wrap gap-2 text-[11px]">
+                    {c.chembl_url && (
+                      <a
+                        href={c.chembl_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="font-medium text-accent hover:underline"
+                      >
+                        ChEMBL ↗
+                      </a>
+                    )}
+                    {c.pubchem_cid && (
+                      <a
+                        href={`https://pubchem.ncbi.nlm.nih.gov/compound/${c.pubchem_cid}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="font-medium text-accent hover:underline"
+                      >
+                        PubChem CID {c.pubchem_cid} ↗
+                      </a>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          </li>
+        );
+      })}
     </ul>
+  );
+}
+
+/** Per-target grade summary: what each target in scope contributes. */
+function TargetGrades({ targets }: { targets: NonNullable<DecisionIntel['feasibility']['targets']> }) {
+  if (targets.length === 0) return null;
+  return (
+    <div className="mt-2 overflow-x-auto rounded-lg border border-line bg-surface">
+      <table className="w-full min-w-[560px] border-collapse text-left text-[11px]">
+        <thead>
+          <tr className="border-b border-line bg-surface-2 text-[10px] uppercase tracking-[0.06em] text-fg-subtle">
+            <th scope="col" className="px-3 py-2 font-semibold">Target</th>
+            <th scope="col" className="px-3 py-2 text-right font-semibold">Grade</th>
+            <th scope="col" className="px-3 py-2 text-right font-semibold">Median pChEMBL</th>
+            <th scope="col" className="px-3 py-2 text-right font-semibold">Range</th>
+            <th scope="col" className="px-3 py-2 text-right font-semibold">Measurements</th>
+            <th scope="col" className="px-3 py-2 text-right font-semibold">Compounds</th>
+          </tr>
+        </thead>
+        <tbody>
+          {targets.map((t) => {
+            const fam = familyLine(t.families);
+            return (
+              <tr key={t.uid} className="border-b border-line last:border-b-0">
+                <td className="px-3 py-2 align-top">
+                  <span className="text-fg">{t.name}</span>
+                  {fam && (
+                    <p className="mt-0.5 text-[10px] leading-snug text-fg-subtle">{fam}</p>
+                  )}
+                </td>
+                <td className={cx('px-3 py-2 text-right align-top font-semibold', gradeTone(t.grade))}>
+                  {t.grade}
+                </td>
+                <td className="px-3 py-2 text-right align-top tabular-nums text-fg-muted">
+                  {t.median.toFixed(2)}
+                </td>
+                <td className="whitespace-nowrap px-3 py-2 text-right align-top tabular-nums text-fg-muted">
+                  {t.low.toFixed(2)}–{t.high.toFixed(2)}
+                </td>
+                <td className="px-3 py-2 text-right align-top tabular-nums text-fg-muted">
+                  {t.evidence_count}
+                </td>
+                <td className="px-3 py-2 text-right align-top tabular-nums text-fg-muted">
+                  {t.compound_count ?? '—'}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -511,7 +681,18 @@ function Overview({
             {intel.feasibility.label ?? 'Not scored'}
             {intel.feasibility.median_pchembl != null &&
               ` · median pChEMBL ${intel.feasibility.median_pchembl}`}
+            {intel.feasibility.evidence_count != null &&
+              ` · ${evidenceWord(intel.feasibility.evidence_count)}`}
+            {intel.feasibility.low != null && intel.feasibility.high != null &&
+              ` · range ${intel.feasibility.low}–${intel.feasibility.high}`}
           </p>
+          {intel.feasibility.grade === 'N/A' && (
+            <p className="mt-1.5 text-[11px] leading-snug text-fg-subtle">
+              {intel.feasibility.median_pchembl != null
+                ? ''
+                : 'No scored affinity measurement is in scope. % inhibition and censored values (>, <) are not graded. Clear the filter, lower the minimum pChEMBL, or check the assay sources in the evidence file.'}
+            </p>
+          )}
         </div>
 
         <div className="rounded-lg border border-line bg-surface px-3.5 py-3">
@@ -551,50 +732,59 @@ function Overview({
         </div>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2">
-        <div className="rounded-lg border border-line bg-surface-2 p-3.5">
-          <SectionHead
-            title="Strongest compounds"
-            detail="Median pChEMBL across this graph's affinity datapoints"
-          />
-          {intel.feasibility.compounds.length > 0 ? (
-            <PotencyBars compounds={intel.feasibility.compounds} />
-          ) : (
-            <p className="mt-2 text-xs text-fg-muted">
-              No quantitative affinity values (pChEMBL, IC50, Ki) surfaced.
-            </p>
-          )}
-        </div>
+      <div className="rounded-lg border border-line bg-surface-2 p-3.5">
+        <SectionHead
+          title="Compounds in scope"
+          detail="One grade per compound and target: median pChEMBL, independent measurements, low–high range. Binding (Ki, Kd) and functional (IC50, EC50) measurements stay separate."
+        />
+        {intel.feasibility.compounds.length > 0 ? (
+          <CompoundCards compounds={intel.feasibility.compounds} />
+        ) : (
+          <p className="mt-2 text-xs leading-relaxed text-fg-muted">
+            {intel.feasibility.note}
+          </p>
+        )}
+      </div>
 
+      {intel.feasibility.targets && intel.feasibility.targets.length > 0 && (
         <div className="rounded-lg border border-line bg-surface-2 p-3.5">
           <SectionHead
-            title="Mechanism of action"
-            detail="The evidence blocks behind the strongest relationships"
+            title="By target"
+            detail="Median pChEMBL for each target in scope. Mirror sources count once per assay ID."
           />
-          {intel.moa.targets.length > 0 ? (
-            <ul className="mt-2 space-y-1.5">
-              {intel.moa.targets.slice(0, 4).map((t) => (
-                <li key={t.name} className="text-xs leading-relaxed text-fg-muted">
-                  <span className="font-medium text-fg">{t.best.compound}</span>
-                  <span aria-hidden className="mx-1 text-accent">
-                    →
-                  </span>
-                  <span className="text-fg">{t.name}</span>
-                  <span className="text-fg-subtle">
-                    {' '}
-                    · {t.best.activity_type || 'binding'}
-                    {t.best.value && t.best.units ? ` ${t.best.value} ${t.best.units}` : ''} ·{' '}
-                    {t.count} record{t.count === 1 ? '' : 's'}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="mt-2 text-xs text-fg-muted">
-              No target-level mechanism could be assembled from this graph.
-            </p>
-          )}
+          <TargetGrades targets={intel.feasibility.targets} />
         </div>
+      )}
+
+      <div className="rounded-lg border border-line bg-surface-2 p-3.5">
+        <SectionHead
+          title="Mechanism of action"
+          detail="The evidence blocks behind the strongest relationships"
+        />
+        {intel.moa.targets.length > 0 ? (
+          <ul className="mt-2 space-y-1.5">
+            {intel.moa.targets.slice(0, 4).map((t) => (
+              <li key={t.uid ?? t.name} className="text-xs leading-relaxed text-fg-muted">
+                <span className="font-medium text-fg">{t.best.compound}</span>
+                <span aria-hidden className="mx-1 text-accent">
+                  →
+                </span>
+                <span className="text-fg">{t.name}</span>
+                <span className="text-fg-subtle">
+                  {' '}
+                  · {t.best.activity_type || 'binding'}
+                  {t.best.family ? ` (${t.best.family})` : ''}
+                  {t.best.value && t.best.units ? ` ${t.best.value} ${t.best.units}` : ''} ·{' '}
+                  {t.count} record{t.count === 1 ? '' : 's'}
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="mt-2 text-xs text-fg-muted">
+            No target-level mechanism could be assembled from this graph. This needs a compound → target edge with a quantitative activity value.
+          </p>
+        )}
       </div>
 
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
@@ -641,13 +831,55 @@ function Overview({
           ))}
         </ul>
       </details>
+
+      {intel.provenance && (
+        <details className="rounded-lg border border-line bg-surface-2 px-3.5 py-2.5 text-xs text-fg-muted">
+          <summary className="flex cursor-pointer select-none items-center justify-between gap-2 font-medium text-fg-muted hover:text-fg">
+            What this export contains
+            <ChevronIcon className="h-4 w-4 shrink-0" />
+          </summary>
+          <div className="mt-2 space-y-2 leading-relaxed">
+            <p>
+              {intel.provenance.node_types
+                .slice(0, 8)
+                .map((n) => `${n.type} ${n.count}`)
+                .join(' · ')}
+            </p>
+            <p>
+              {intel.provenance.edge_types
+                .slice(0, 8)
+                .map((n) => `${n.type} ${n.count}`)
+                .join(' · ')}
+            </p>
+            {intel.provenance.sources.length > 0 && (
+              <p>
+                Sources on edges:{' '}
+                {intel.provenance.sources
+                  .slice(0, 8)
+                  .map((s) => `${s.source} ${s.count}`)
+                  .join(' · ')}
+              </p>
+            )}
+            <p className="text-fg-subtle">{intel.provenance.note}</p>
+          </div>
+        </details>
+      )}
     </div>
   );
 }
 
 /* ── Patents ─────────────────────────────────────────────────────────────── */
 
-function Patents({ patents, search }: { patents: SearchPatents | null; search: SearchState }) {
+function Patents({
+  patents,
+  search,
+  scopeUids,
+}: {
+  patents: SearchPatents | null;
+  search: SearchState;
+  /** Patent node IDs kept by the active target / pChEMBL filter, or null. */
+  scopeUids: Set<string> | null;
+}) {
   if (!patents) {
     return (
       <p className="py-8 text-xs text-fg-muted">
@@ -678,13 +910,40 @@ function Patents({ patents, search }: { patents: SearchPatents | null; search: S
     );
   }
 
+  const visiblePatents = scopeUids
+    ? patents.patents.filter((p) => scopeUids.has(p.uid))
+    : patents.patents;
+  const filteredPatents = visiblePatents.length;
+
+  if (scopeUids && filteredPatents === 0) {
+    return (
+      <div className="rounded-lg border border-line bg-surface-2 px-4 py-5">
+        <p className="text-sm font-medium text-fg">No patent record in this filter</p>
+        <p className="mt-1.5 max-w-prose text-xs leading-relaxed text-fg-muted">
+          No patent retained by this search is linked to the compounds that match
+          the active target and pChEMBL filter. {patents.patent_count} patent
+          record{patents.patent_count === 1 ? '' : 's'} exist for the full graph;
+          clear the filter to see them.
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-3">
       <SectionHead
-        title={`${patents.patent_count} patent record${patents.patent_count === 1 ? '' : 's'}`}
-        detail={`Linked to ${patents.compound_count} compound${patents.compound_count === 1 ? '' : 's'} in this graph${
-          patents.compounds.length ? `: ${patents.compounds.slice(0, 4).join(', ')}` : ''
-        }`}
+        title={
+          scopeUids
+            ? `Showing ${filteredPatents} of ${patents.patent_count} patent record${patents.patent_count === 1 ? '' : 's'}`
+            : `${patents.patent_count} patent record${patents.patent_count === 1 ? '' : 's'}`
+        }
+        detail={
+          scopeUids
+            ? `Patents kept for the compounds in the active target and pChEMBL filter. The full graph links its ${patents.patent_count} patent records to ${patents.compound_count} compound${patents.compound_count === 1 ? '' : 's'}.`
+            : `Linked to ${patents.compound_count} compound${patents.compound_count === 1 ? '' : 's'} in this graph${
+                patents.compounds.length ? `: ${patents.compounds.slice(0, 4).join(', ')}` : ''
+              }`
+        }
       />
 
       <div className="overflow-x-auto rounded-lg border border-line">
@@ -709,7 +968,7 @@ function Patents({ patents, search }: { patents: SearchPatents | null; search: S
             </tr>
           </thead>
           <tbody>
-            {patents.patents.map((p) => {
+            {visiblePatents.map((p) => {
               const link = patentLink(p.number, p.url);
               return (
                 <tr key={p.uid} className="border-b border-line last:border-b-0 hover:bg-surface-2">
@@ -815,6 +1074,10 @@ function Evidence({ intel }: { intel: DecisionIntel | null }) {
                   {s.section}
                 </span>{' '}
                 {shorten(s.statement)}
+                <span className="ml-1 text-[10px] text-fg-subtle">
+                  (PubChem record{s.citation ? `; ${s.citation}` : ''} — literature
+                  statement, not a test result)
+                </span>
               </li>
             ))}
           </ul>
@@ -939,21 +1202,63 @@ const TABS: { id: TabId; label: string }[] = [
   { id: 'files', label: 'Files' },
 ];
 
+/* pChEMBL is -log10 molar: 6 is 1 uM, 7 is 100 nM, 8 is 10 nM, 9 is 1 nM. */
+const MIN_PCHEMBL_OPTIONS: { value: number | null; label: string }[] = [
+  { value: null, label: 'Any pChEMBL' },
+  { value: 5, label: '≥ 5 (10 µM)' },
+  { value: 6, label: '≥ 6 (1 µM)' },
+  { value: 7, label: '≥ 7 (100 nM)' },
+  { value: 8, label: '≥ 8 (10 nM)' },
+  { value: 9, label: '≥ 9 (1 nM)' },
+];
+
 export default function ResultsView({ search }: Props) {
   const [tab, setTab] = useState<TabId>('overview');
   const [intel, setIntel] = useState<DecisionIntel | null>(null);
   const [intelError, setIntelError] = useState<string | null>(null);
   const [intelBusy, setIntelBusy] = useState(false);
   const [patents, setPatents] = useState<SearchPatents | null>(null);
+  // Target and minimum pChEMBL live in the URL so a shared link keeps the
+  // same view. They start empty and are filled from the URL after mount.
+  const [target, setTarget] = useState('');
+  const [minPchembl, setMinPchembl] = useState<number | null>(null);
+  const [filtersReady, setFiltersReady] = useState(false);
 
   const files = search.export_files;
 
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    setTarget(params.get('target') || '');
+    const rawMin = params.get('min_pchembl');
+    const parsedMin = rawMin != null && rawMin !== '' ? Number(rawMin) : null;
+    setMinPchembl(
+      parsedMin != null && Number.isFinite(parsedMin) && parsedMin >= 0 ? parsedMin : null
+    );
+    setFiltersReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (!filtersReady) return;
+    const url = new URL(window.location.href);
+    if (target) url.searchParams.set('target', target);
+    else url.searchParams.delete('target');
+    if (minPchembl != null) url.searchParams.set('min_pchembl', String(minPchembl));
+    else url.searchParams.delete('min_pchembl');
+    window.history.replaceState({}, '', url.toString());
+  }, [target, minPchembl, filtersReady]);
+
   const loadIntel = useCallback(async () => {
+    if (!filtersReady) return;
     setIntelBusy(true);
     setIntelError(null);
     try {
+      const params = new URLSearchParams();
+      if (target) params.set('target', target);
+      if (minPchembl != null) params.set('min_pchembl', String(minPchembl));
       const res = await fetch(
-        `/api/search/${encodeURIComponent(search.search_id)}/decision-intel`,
+        `/api/search/${encodeURIComponent(search.search_id)}/decision-intel${
+          params.toString() ? `?${params.toString()}` : ''
+        }`,
         { headers: await authHeaders() }
       );
       const body = await res.json().catch(() => null);
@@ -964,13 +1269,19 @@ export default function ResultsView({ search }: Props) {
             'Could not compute the verdict for this search.'
         );
       }
-      setIntel(body as DecisionIntel);
+      const next = body as DecisionIntel;
+      setIntel(next);
+      // The server drops a target that is not in this graph; keep the URL
+      // and the control in step with the answer it actually computed.
+      if (next.filter && (next.filter.target || '') !== target) {
+        setTarget(next.filter.target || '');
+      }
     } catch (err: any) {
       setIntelError(err?.message || 'Could not compute the verdict for this search.');
     } finally {
       setIntelBusy(false);
     }
-  }, [search.search_id]);
+  }, [search.search_id, target, minPchembl, filtersReady]);
 
   useEffect(() => {
     void loadIntel();
@@ -1036,6 +1347,15 @@ export default function ResultsView({ search }: Props) {
                 {search.search_id}
               </span>
             </p>
+            {intel?.query_resolution && intel.query_resolution.length > 0 && (
+              <p className="mt-1 text-[11px] leading-relaxed text-fg-muted">
+                Query matched:{' '}
+                {intel.query_resolution
+                  .slice(0, 3)
+                  .map((q) => `${q.name} (${q.type}${q.canonical_id ? `, ${q.canonical_id}` : ''})`)
+                  .join(' · ')}
+              </p>
+            )}
           </div>
           <button
             type="button"
@@ -1070,6 +1390,89 @@ export default function ResultsView({ search }: Props) {
             <p className="text-[10px] uppercase tracking-wide text-fg-subtle">Export files</p>
             <p className="text-sm font-semibold tabular-nums text-fg">{counts.files}</p>
           </div>
+        </div>
+
+        {/* Result filters: apply to every tab; the export files stay whole. */}
+        <div className="mt-3 rounded-lg border border-line bg-surface-2 px-3 py-2.5">
+          <div className="flex flex-wrap items-end gap-x-3 gap-y-2">
+            <label className="text-[11px] text-fg-subtle">
+              <span className="mb-1 block font-medium uppercase tracking-[0.06em]">
+                Target
+              </span>
+              <select
+                value={target}
+                onChange={(e) => setTarget(e.target.value)}
+                className="h-8 max-w-[260px] rounded-md border border-line-strong bg-surface px-2 text-xs text-fg"
+              >
+                <option value="">
+                  All targets{intel?.scope ? ` (${intel.scope.compounds_total} compounds)` : ''}
+                </option>
+                {(intel?.targets ?? []).map((o) => (
+                  <option key={o.uid} value={o.uid}>
+                    {o.name} — {o.compound_count} compound{o.compound_count === 1 ? '' : 's'}
+                    {o.affinity_count > 0 ? `, ${o.affinity_count} datapoint${o.affinity_count === 1 ? '' : 's'}` : ', no affinity data'}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="text-[11px] text-fg-subtle">
+              <span className="mb-1 block font-medium uppercase tracking-[0.06em]">
+                Minimum pChEMBL
+              </span>
+              <select
+                value={minPchembl ?? ''}
+                onChange={(e) =>
+                  setMinPchembl(e.target.value === '' ? null : Number(e.target.value))
+                }
+                className="h-8 rounded-md border border-line-strong bg-surface px-2 text-xs text-fg"
+              >
+                {MIN_PCHEMBL_OPTIONS.map((o) => (
+                  <option key={o.label} value={o.value ?? ''}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {(target || minPchembl != null) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTarget('');
+                  setMinPchembl(null);
+                }}
+                className="h-8 rounded-md border border-line-strong bg-surface px-2.5 text-xs font-medium text-fg-muted hover:border-accent hover:text-accent"
+              >
+                Clear filters
+              </button>
+            )}
+            {intelBusy && (
+              <span className="inline-flex items-center gap-1.5 pb-1.5 text-[11px] text-fg-subtle">
+                <SpinnerIcon className="h-3 w-3 animate-spin-slow" /> Updating…
+              </span>
+            )}
+          </div>
+          {intel?.scope && (
+            <p className="mt-2 text-[11px] leading-relaxed text-fg-muted">
+              Showing {intel.scope.compounds_shown} of {intel.scope.compounds_total}{' '}
+              compound{intel.scope.compounds_total === 1 ? '' : 's'}
+              {intel.filter.target && intel.scope.target_name
+                ? ` for ${intel.scope.target_name}`
+                : ''}
+              {intel.filter.min_pchembl != null
+                ? ` with pChEMBL ≥ ${intel.filter.min_pchembl}`
+                : ''}
+              {' · '}
+              {intel.scope.edges_shown} of {intel.scope.edges_total} relationships ·{' '}
+              {intel.scope.patent_uids.length} of{' '}
+              {intel.provenance?.node_types.find((n) => n.type === 'Patent')?.count ??
+                patents?.patent_count ??
+                0}{' '}
+              patent records
+              {intel.filter.target || intel.filter.min_pchembl != null
+                ? '. Export files keep the full graph.'
+                : '.'}
+            </p>
+          )}
         </div>
       </div>
 
@@ -1130,13 +1533,26 @@ export default function ResultsView({ search }: Props) {
 
         {tab === 'network' && (
           <div role="tabpanel" id="panel-network" aria-labelledby="tab-network">
-            <CytoscapeNetwork search={search} files={files} />
+            <CytoscapeNetwork
+              search={search}
+              files={files}
+              targetId={target}
+              minPchembl={minPchembl}
+            />
           </div>
         )}
 
         {tab === 'patents' && (
           <div role="tabpanel" id="panel-patents" aria-labelledby="tab-patents">
-            <Patents patents={patents} search={search} />
+            <Patents
+              patents={patents}
+              search={search}
+              scopeUids={
+                target || minPchembl != null
+                  ? new Set(intel?.scope.patent_uids ?? [])
+                  : null
+              }
+            />
           </div>
         )}
 

@@ -462,6 +462,119 @@ class DecisionEndpoint(unittest.TestCase):
         res = self.client.get("/api/search/ab12cd34/decision-intel")
         self.assertEqual(res.status_code, 404)
 
+    def test_target_and_pchembl_query_params_scope_the_bundle(self):
+        res = self.client.get(
+            "/api/search/ab12cd34/decision-intel",
+            params={"target": "TARGET:EGFR", "min_pchembl": 6},
+        )
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertEqual(body["filter"]["target"], "TARGET:EGFR")
+        self.assertEqual(body["filter"]["min_pchembl"], 6.0)
+        # Failtolinib (5.51) is below the minimum; Dartacitinib stays.
+        self.assertEqual(body["scope"]["compounds_total"], 2)
+        self.assertEqual(body["scope"]["compounds_shown"], 1)
+        self.assertEqual(
+            [c["name"] for c in body["feasibility"]["compounds"]], ["Dartacitinib"]
+        )
+        # WO202411111 belongs to Failtolinib only, so it leaves the scope.
+        self.assertEqual(body["scope"]["patent_uids"], ["PATENT:US5444444-1995"])
+        self.assertEqual(body["dark_literature"]["patent_count"], 1)
+        # Target options carry counts for the picker.
+        egfr = next(t for t in body["targets"] if t["uid"] == "TARGET:EGFR")
+        self.assertEqual(egfr["name"], "EGFR")
+        self.assertEqual(egfr["affinity_count"], 3)
+        self.assertEqual(egfr["compound_count"], 2)
+
+    def test_unknown_target_falls_back_to_all_targets(self):
+        res = self.client.get(
+            "/api/search/ab12cd34/decision-intel",
+            params={"target": "TARGET:NOPE"},
+        )
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertIsNone(body["filter"]["target"])
+        self.assertEqual(body["scope"]["compounds_shown"], 2)
+
+
+class TargetFilters(unittest.TestCase):
+    """Per-target grades, assay de-duplication and scope counting."""
+
+    NODES = """uid:ID,name,:LABEL,canonical_id,synonyms,cross_references,smiles,formula,molecular_weight,bioactivity_summary
+COMPOUND:CHEMBL111,Dartacitinib,Entity;Compound,CHEMBL111,,ChEMBL:CHEMBL111|PUBCHEM:12345,CCOc1cc2nccc(O)c2cc1,C17H21N5O,327.4,
+COMPOUND:CHEMBL222,Failtolinib,Entity;Compound,CHEMBL222,,ChEMBL:CHEMBL222|PUBCHEM:67890,CCN1CCNCC1,C10H14N2,178.2,
+TARGET:EGFR,EGFR,Entity;Target,EGFR,,,,,,
+TARGET:JAK1,JAK1,Entity;Target,JAK1,,,,,,
+PATENT:US5444444-1995,Old compound patent,Entity;Patent,US5444444,,ChEMBL:,,,,US5444444 (1995)
+"""
+
+    EDGES = """:START_ID,:END_ID,:TYPE,confidence,activity_type,activity_value,units,pchembl_value,mechanism_of_action,assay_id
+COMPOUND:CHEMBL111,TARGET:EGFR,INHIBITS,0.9,IC50,2.1,nM,8.68,,CHEMBL_A1
+COMPOUND:CHEMBL111,TARGET:EGFR,INHIBITS,0.9,IC50,2.1,nM,8.68,Mirror row,CHEMBL_A1
+COMPOUND:CHEMBL111,TARGET:JAK1,BINDS,0.9,Ki,10,nM,8.0,,CHEMBL_A3
+COMPOUND:CHEMBL222,TARGET:EGFR,INHIBITS,0.9,IC50,3100,nM,5.51,,CHEMBL_A4
+COMPOUND:CHEMBL111,PATENT:US5444444-1995,PATENTED_IN,1.0,,,,,,, 
+COMPOUND:CHEMBL222,PATENT:US5444444-1995,PATENTED_IN,1.0,,,,,,,
+"""
+
+    def setUp(self):
+        self.nodes = list(csv.DictReader(self.NODES.splitlines()))
+        self.edges = list(csv.DictReader(self.EDGES.splitlines()))
+
+    def test_compound_gets_a_grade_per_target_and_a_selectivity_gap(self):
+        result = decision.feasibility_verdict(self.nodes, self.edges)
+        dart = next(c for c in result["compounds"] if c["name"] == "Dartacitinib")
+        by_target = {t["name"]: t for t in dart["targets"]}
+        self.assertEqual(by_target["EGFR"]["grade"], "B")
+        self.assertEqual(by_target["EGFR"]["median"], 8.68)
+        self.assertEqual(by_target["JAK1"]["median"], 8.0)
+        self.assertAlmostEqual(dart["selectivity_gap"], 0.68, places=2)
+        self.assertEqual(dart["target_count"], 2)
+
+    def test_mirror_rows_do_not_inflate_evidence(self):
+        # Two rows share CHEMBL_A1: one assay, counted once.
+        result = decision.feasibility_verdict(self.nodes, self.edges)
+        dart = next(c for c in result["compounds"] if c["name"] == "Dartacitinib")
+        egfr = next(t for t in dart["targets"] if t["name"] == "EGFR")
+        self.assertEqual(egfr["datapoints"], 2)
+        self.assertEqual(egfr["evidence_count"], 1)
+
+    def test_binding_and_functional_are_reported_separately(self):
+        result = decision.feasibility_verdict(self.nodes, self.edges)
+        dart = next(c for c in result["compounds"] if c["name"] == "Dartacitinib")
+        self.assertEqual(dart["families"]["functional"]["median"], 8.68)
+        self.assertEqual(dart["families"]["binding"]["median"], 8.0)
+        self.assertEqual(dart["families"]["binding"]["n"], 1)
+
+    def test_target_scope_keeps_only_that_targets_compounds(self):
+        result = decision.feasibility_verdict(
+            self.nodes, self.edges, target="TARGET:JAK1"
+        )
+        self.assertEqual(result["scored_compounds"], 1)
+        self.assertEqual(result["compounds"][0]["name"], "Dartacitinib")
+        self.assertEqual(result["targets"][0]["name"], "JAK1")
+        self.assertEqual(result["grade"], "B")
+
+    def test_min_pchembl_drops_weak_compounds_and_keeps_counts(self):
+        result = decision.feasibility_verdict(self.nodes, self.edges, min_pchembl=6.0)
+        self.assertEqual(result["scored_compounds"], 1)
+        self.assertEqual(result["compounds"][0]["name"], "Dartacitinib")
+        self.assertEqual(result["affinity_datapoints"], 3)  # mirror rows still in data
+
+    def test_target_options_rank_by_affinity_evidence(self):
+        options = decision.target_options(self.nodes, self.edges)
+        self.assertEqual([o["uid"] for o in options], ["TARGET:EGFR", "TARGET:JAK1"])
+        self.assertEqual(options[0]["compound_count"], 2)
+        self.assertEqual(options[1]["compound_count"], 1)
+
+    def test_compound_payload_carries_structure_link(self):
+        result = decision.feasibility_verdict(self.nodes, self.edges)
+        dart = next(c for c in result["compounds"] if c["name"] == "Dartacitinib")
+        self.assertEqual(dart["pubchem_cid"], "12345")
+        self.assertIn("12345/PNG", dart["pubchem_image"])
+        self.assertIn("CHEMBL111", dart["chembl_url"])
+        self.assertEqual(dart["formula"], "C17H21N5O")
+
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

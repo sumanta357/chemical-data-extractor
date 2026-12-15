@@ -322,22 +322,44 @@ def _init_db():
     # In-memory cache for active searches (fast access during polling)
 searches: dict[str, dict] = {}
 
+def _load_json_column(raw, default, text_as_list: bool = False):
+    """Read a JSON text column, tolerating rows written before the format was
+    stable. `_truncate_completed_logs` used to write plain text into `log`,
+    which raised on json.loads and silently emptied the whole startup loader."""
+    if raw is None or raw == "":
+        return default
+    try:
+        return _json.loads(raw)
+    except (TypeError, ValueError):
+        return [str(raw)] if text_as_list else default
+
+
 # Load any completed searches from DB on startup
-try:
-    with sqlite3.connect(str(SEARCH_DB)) as conn:
-        conn.row_factory = sqlite3.Row
-        for row in conn.execute("SELECT * FROM searches WHERE status IN ('completed','failed') ORDER BY created_at DESC LIMIT 50"):
-            sid = row["search_id"]
-            searches[sid] = {
-                "search_id": sid, "query": row["query"], "query_type": row["query_type"],
-                "hops": row["hops"], "status": row["status"], "progress": row["progress"],
-                "log": _json.loads(row["log"]), "export_files": _json.loads(row["export_files"]),
-                "export_dir": row["export_dir"], "created_at": row["created_at"],
-                "elapsed_seconds": row["elapsed_seconds"], "error": row["error"],
-                "storage": _json.loads(row["storage"] or "{}"),
-            }
-except Exception:
-    pass
+def _restore_searches_from_db() -> None:
+    """Fill the in-memory cache with finished searches from the database.
+
+    Returns nothing; never raises. One malformed column used to abort the whole
+    loop, so a database with one old row showed an empty History after restart.
+    """
+    try:
+        with sqlite3.connect(str(SEARCH_DB)) as conn:
+            conn.row_factory = sqlite3.Row
+            for row in conn.execute("SELECT * FROM searches WHERE status IN ('completed','failed') ORDER BY created_at DESC LIMIT 50"):
+                sid = row["search_id"]
+                searches[sid] = {
+                    "search_id": sid, "query": row["query"], "query_type": row["query_type"],
+                    "hops": row["hops"], "status": row["status"], "progress": row["progress"],
+                    "log": _load_json_column(row["log"], [], text_as_list=True),
+                    "export_files": _load_json_column(row["export_files"], []),
+                    "export_dir": row["export_dir"], "created_at": row["created_at"],
+                    "elapsed_seconds": row["elapsed_seconds"], "error": row["error"],
+                    "storage": _load_json_column(row["storage"], {}),
+                }
+    except Exception as exc:
+        LOG.warning("Could not restore searches from the database: %s", exc)
+
+
+_restore_searches_from_db()
 
 def _save_search(state: dict):
     """Persist search state to SQLite."""
@@ -1392,7 +1414,12 @@ async def search_patents(search_id: str, http_request: Request = None):
 
 
 @app.get("/api/search/{search_id}/decision-intel")
-async def search_decision_intel(search_id: str, http_request: Request = None):
+async def search_decision_intel(
+    search_id: str,
+    http_request: Request = None,
+    target: str = None,
+    min_pchembl: float = None,
+):
     """Instant decision intelligence for a finished search.
 
     A feasibility verdict (efficacy grade from aggregated affinities), IP
@@ -1400,6 +1427,9 @@ async def search_decision_intel(search_id: str, http_request: Request = None):
     overlap, an MoA evidence storyboard, and vendor-sourcing links — all
     computed offline from the export CSVs, so it is instant and adds no
     egress. Owner-scoped like every other search endpoint.
+
+    `target` restricts every block to one target node and its compounds;
+    `min_pchembl` keeps only affinity measurements at or above that value.
     """
     state = searches.get(search_id)
     if not state:
@@ -1412,7 +1442,12 @@ async def search_decision_intel(search_id: str, http_request: Request = None):
             status_code=404, detail="Decision intelligence is not available for this search"
         )
     try:
-        intel = _decision.decision_intel(export_dir, state.get("query", ""))
+        intel = _decision.decision_intel(
+            export_dir,
+            state.get("query", ""),
+            target=target or None,
+            min_pchembl=min_pchembl,
+        )
     except Exception as exc:  # pragma: no cover - defensive
         LOG.warning("Decision intel failed for %s: %s", search_id, exc)
         raise HTTPException(status_code=500, detail="Decision intelligence computation failed")
@@ -3099,7 +3134,7 @@ def _truncate_completed_logs():
                 SET log = ?
                 WHERE status IN ('completed', 'failed')
                   AND length(log) > ?
-            """, ("[Log truncated for storage optimization]", 10000))
+                            """, (_json.dumps(["[Log truncated for storage optimization]"]), 10000))
             conn.execute("""
                 DELETE FROM searches
                 WHERE created_at < datetime('now', '-30 days')

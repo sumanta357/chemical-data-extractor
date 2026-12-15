@@ -1032,15 +1032,28 @@ export async function getSearchPatents(
  * none of the IP, prior-art or toxicity information could be seen.
  */
 export async function getDecisionIntel(
-  searchId: string
+  searchId: string,
+  filter?: { target?: string | null; minPchembl?: number | null }
 ): Promise<DecisionIntel | null> {
   const state = findSearch(searchId);
   if (!state) return null;
 
+  const target = filter?.target || '';
+  const minPchembl =
+    filter?.minPchembl != null && Number.isFinite(filter.minPchembl)
+      ? filter.minPchembl
+      : null;
+  const query = new URLSearchParams();
+  if (target) query.set('target', target);
+  if (minPchembl != null) query.set('min_pchembl', String(minPchembl));
+  const queryString = query.toString();
+
   if (state.remote_engine_url && state.remote_search_id) {
     try {
       return (await fetchJson(
-        `${state.remote_engine_url}/api/search/${state.remote_search_id}/decision-intel`,
+        `${state.remote_engine_url}/api/search/${state.remote_search_id}/decision-intel${
+          queryString ? `?${queryString}` : ''
+        }`,
         { signal: AbortSignal.timeout(30_000) }
       )) as DecisionIntel;
     } catch {
@@ -1055,7 +1068,7 @@ export async function getDecisionIntel(
     'import json, sys, pathlib',
     'sys.path.insert(0, sys.argv[1])',
     'import decision',
-    'bundle = decision.decision_intel(sys.argv[2], sys.argv[3], exports_root=sys.argv[4])',
+    'bundle = decision.decision_intel(sys.argv[2], sys.argv[3], exports_root=sys.argv[4], target=sys.argv[5] or None, min_pchembl=(float(sys.argv[6]) if sys.argv[6] else None))',
     'print(json.dumps(bundle) if bundle else "null")',
   ].join('\n');
 
@@ -1066,7 +1079,16 @@ export async function getDecisionIntel(
       // directory in the two-process layout, so every verdict 404'd.
       const child = spawn(
         'python3',
-        ['-c', script, PY_API_DIR, dir, state.query, EXPORTS_DIR],
+        [
+          '-c',
+          script,
+          PY_API_DIR,
+          dir,
+          state.query,
+          EXPORTS_DIR,
+          target,
+          minPchembl != null ? String(minPchembl) : '',
+        ],
         { cwd: path.dirname(PY_API_DIR) }
       );
       let stdout = '';

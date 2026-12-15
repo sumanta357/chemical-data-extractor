@@ -9,12 +9,23 @@ export const dynamic = 'force-dynamic';
  * Mirrors `GET /api/search/{id}/decision-intel` in python-api/app.py. This
  * route was simply missing, so on the deployed app the panel's fetch hit the
  * 404 page and the IP, prior-art, MoA and toxicity blocks could never appear.
+ *
+ * `target` limits every block to one target node; `min_pchembl` keeps only
+ * affinity measurements at or above that value.
  */
 export async function GET(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: { id: string } }
 ) {
-  const intel = await getDecisionIntel(params.id);
+  const target = request.nextUrl.searchParams.get('target');
+  const rawMin = request.nextUrl.searchParams.get('min_pchembl');
+  const parsedMin = rawMin != null && rawMin !== '' ? Number(rawMin) : null;
+  const minPchembl =
+    parsedMin != null && Number.isFinite(parsedMin) && parsedMin >= 0 && parsedMin <= 14
+      ? parsedMin
+      : null;
+
+  const intel = await getDecisionIntel(params.id, { target, minPchembl });
   if (!intel) {
     return NextResponse.json(
       { detail: 'Verdict not available for this search' },
