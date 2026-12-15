@@ -167,10 +167,17 @@ export default function AccountPanel({
       setEntitlement(me.entitlement);
       setConfig(cfg);
       onChange?.(me.entitlement);
-      if (me.entitlement.signed_in) void loadProfile();
-      void getAcademicStatus()
-        .then((r) => setAcademic(r.verification))
-        .catch(() => {});
+      // The academic status needs a signed-in caller: the endpoint answers
+      // 401 without a token, so asking as a guest logged an error on every
+      // load and could never return anything useful.
+      if (me.entitlement.signed_in) {
+        void loadProfile();
+        void getAcademicStatus()
+          .then((r) => setAcademic(r.verification))
+          .catch(() => {});
+      } else {
+        setAcademic(null);
+      }
     } catch {
       /* stay anonymous if the account service is unavailable */
     }

@@ -43,7 +43,9 @@ export function SiteHeader({ current, nav, accountSlot }: HeaderProps) {
             aria-label="Chemical Data Extractor — home"
           >
             <Mark />
-            <span className="min-w-0 truncate text-[15px] font-semibold tracking-tight text-fg">
+            {/* Phones truncate the name to "Chemical Data Ext…". Let it wrap
+                to a second line there instead, and keep one line on sm+. */}
+            <span className="min-w-0 text-[13px] font-semibold leading-tight tracking-tight text-fg sm:truncate sm:text-[15px] sm:leading-normal">
               Chemical Data Extractor
             </span>
           </Link>
@@ -76,13 +78,13 @@ export function SiteHeader({ current, nav, accountSlot }: HeaderProps) {
 
         {/* On narrow screens the section tabs get their own row rather than
             competing with the theme switcher for the same line. */}
-        <div className="-mx-1 flex items-center gap-1 overflow-x-auto pb-2 md:hidden">
+        <div className="-mx-1 flex items-center gap-0.5 overflow-x-auto pb-2 sm:gap-1 md:hidden">
           {nav}
-          <span aria-hidden className="mx-1 h-4 w-px shrink-0 bg-line" />
+          <span aria-hidden className="mx-0.5 h-4 w-px shrink-0 bg-line sm:mx-1" />
           <Link
             href="/resources/"
             aria-current={resourcesActive ? 'page' : undefined}
-            className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm font-medium transition-colors ${
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-sm font-medium transition-colors sm:px-2.5 ${
               resourcesActive
                 ? 'bg-surface-3 text-fg'
                 : 'text-fg-muted hover:bg-surface-2 hover:text-fg'

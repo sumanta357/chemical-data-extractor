@@ -12,6 +12,7 @@ import ConfirmEmailPanel from '@/components/ConfirmEmailPanel';
 import { SiteFooter, SiteHeader } from '@/components/SiteChrome';
 import { HistoryIcon, SearchIcon } from '@/components/icons';
 import { getMe, authHeaders, type Entitlement } from '@/lib/billing';
+import { rememberGuestSearch } from '@/lib/guest-history';
 import type { SearchState } from '@/lib/types';
 
 export default function HomePage() {
@@ -66,9 +67,10 @@ export default function HomePage() {
       try {
         // The engine meters this search to an account, so it must carry the
         // caller's Supabase access token.
+        const auth = await authHeaders();
         const res = await fetch('/api/search', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+          headers: { 'Content-Type': 'application/json', ...auth },
           body: JSON.stringify({ query, query_type: queryType, hops }),
         });
         if (!res.ok) {
@@ -86,6 +88,17 @@ export default function HomePage() {
           throw new Error(typeof detail === 'string' ? detail : 'Search failed to start');
         }
         const data = await res.json();
+        // A guest search has no owner, so /api/searches cannot list it. The
+        // History tab rebuilds these rows from this browser instead. Only for
+        // a caller with no token: an account already has server-side history,
+        // and its query text has no reason to sit in local storage.
+        if (!auth.Authorization) {
+          rememberGuestSearch({
+            search_id: data.search_id,
+            query,
+            created_at: data.created_at || new Date().toISOString(),
+          });
+        }
         setSearch(data);
         setLogLines(data.log || []);
         startPolling(data.search_id);
@@ -264,7 +277,7 @@ export default function HomePage() {
             type="button"
             onClick={() => setActiveTab(id)}
             aria-current={active ? 'page' : undefined}
-            className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm font-medium transition-colors ${
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-sm font-medium transition-colors sm:px-2.5 ${
               active
                 ? 'bg-surface-3 text-fg'
                 : 'text-fg-muted hover:bg-surface-2 hover:text-fg'

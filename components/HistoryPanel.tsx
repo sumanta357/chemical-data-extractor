@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { AlertIcon, ArrowRightIcon, SpinnerIcon } from '@/components/icons';
 import { STATUS_LABEL, btnSecondary, cx, note, statusKey, statusPill } from '@/components/ui';
 import { authHeaders } from '@/lib/billing';
+import { readGuestSearches } from '@/lib/guest-history';
 import type { SearchSummary } from '@/lib/types';
 
 interface Props {
@@ -24,8 +25,63 @@ function formatWhen(iso: string) {
   return sameDay ? `Today ${time}` : `${date.toLocaleDateString()} ${time}`;
 }
 
+/*
+ * Rebuild a signed-out caller's history from what this browser saved.
+ *
+ * The engine's list is account-scoped on purpose, so a guest search (which has
+ * no owner) can never come from it. The saved copy holds the id and the query;
+ * the status and file count are read live, because the stored copy goes stale
+ * the moment the search finishes or its exports expire.
+ */
+async function loadGuestSearches(): Promise<SearchSummary[]> {
+  return Promise.all(
+    readGuestSearches().map(async (entry): Promise<SearchSummary> => {
+      // If the live read fails the server no longer holds this search, so the
+      // row says "Unavailable". Calling it "Failed" would claim the search died
+      // when it may well have finished and its state was only later dropped.
+      const row: SearchSummary = {
+        search_id: entry.search_id,
+        query: entry.query,
+        status: 'unavailable',
+        progress: 'Not available',
+        created_at: entry.created_at,
+        elapsed_seconds: null,
+        file_count: 0,
+      };
+      try {
+        // The token is sent even though a guest has none: the endpoint is
+        // owner-scoped, so a caller who signed in after the guest run must be
+        // able to open their own row.
+        const res = await fetch(`/api/search/${encodeURIComponent(entry.search_id)}`, {
+          headers: await authHeaders(),
+        });
+        if (!res.ok) return row;
+        const data = await res.json();
+        return {
+          ...row,
+          status: typeof data.status === 'string' ? data.status : row.status,
+          progress: data.progress ?? null,
+          elapsed_seconds: data.elapsed_seconds ?? null,
+          file_count: Array.isArray(data.export_files) ? data.export_files.length : 0,
+        };
+      } catch {
+        return row;
+      }
+    })
+  );
+}
+
+/** Server rows first, then any browser-only row the server did not return. */
+function mergeSearches(server: SearchSummary[], local: SearchSummary[]): SearchSummary[] {
+  const known = new Set(server.map((row) => row.search_id));
+  return [...server, ...local.filter((row) => !known.has(row.search_id))]
+    .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''))
+    .slice(0, 20);
+}
+
 export default function HistoryPanel({ onViewSearch }: Props) {
   const [searches, setSearches] = useState<SearchSummary[]>([]);
+  const [hasLocal, setHasLocal] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -36,11 +92,15 @@ export default function HistoryPanel({ onViewSearch }: Props) {
       // The list is scoped to the caller's account, so it must carry their
       // token. Without it the engine answers [] and every signed-in user's
       // history is silently replaced by "No searches yet".
-      const res = await fetch('/api/searches?limit=20', {
-        headers: await authHeaders(),
-      });
+      const res = await fetch('/api/searches?limit=20', { headers: await authHeaders() });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      setSearches(await res.json());
+      const rows: SearchSummary[] = await res.json();
+      // A signed-out caller gets [] from the engine, because that list is
+      // account-scoped. Add the rows this browser saved when those searches
+      // started, so a guest can open a search again after a reload.
+      const local = await loadGuestSearches();
+      setHasLocal(local.length > 0);
+      setSearches(mergeSearches(rows, local));
     } catch {
       setError('The server did not answer.');
     } finally {
@@ -144,6 +204,8 @@ export default function HistoryPanel({ onViewSearch }: Props) {
           Opening a past search re-loads its status and log. The export files
           themselves are deleted from the server 24 hours after that search
           finished.
+          {hasLocal &&
+            ' Searches you ran while signed out are listed from this browser only.'}
         </p>
       )}
     </section>

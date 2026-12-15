@@ -54,13 +54,15 @@ export function segmentItemClass(active: boolean): string {
 /* ── Status ────────────────────────────────────────────────────────────────
    One pill per status, used in the progress header and in search history. */
 
-export type StatusKey = 'queued' | 'running' | 'completed' | 'failed';
+export type StatusKey = 'queued' | 'running' | 'completed' | 'failed' | 'unavailable';
 
 const STATUS_TONE: Record<StatusKey, string> = {
   queued: 'text-warning bg-warning-soft border-warning-line',
   running: 'text-accent bg-accent-soft border-accent-line',
   completed: 'text-success bg-success-soft border-success-line',
   failed: 'text-danger bg-danger-soft border-danger-line',
+  // The server no longer holds this search (a guest row the browser saved).
+  unavailable: 'text-fg-subtle bg-surface-2 border-line',
 };
 
 export const STATUS_LABEL: Record<StatusKey, string> = {
@@ -68,15 +70,16 @@ export const STATUS_LABEL: Record<StatusKey, string> = {
   running: 'Running',
   completed: 'Completed',
   failed: 'Failed',
+  unavailable: 'Unavailable',
 };
 
 /* ── Inline messages ───────────────────────────────────────────────────────
    Notices, warnings and errors inside a panel. */
 
 export function statusKey(value: string): StatusKey {
-  return (['queued', 'running', 'completed', 'failed'] as const).includes(
-    value as StatusKey
-  )
+  return (
+    ['queued', 'running', 'completed', 'failed', 'unavailable'] as const
+  ).includes(value as StatusKey)
     ? (value as StatusKey)
     : 'queued';
 }

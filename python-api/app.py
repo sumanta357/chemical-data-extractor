@@ -274,6 +274,11 @@ DATA_SOURCES_FILE = Path(
     )
 )
 
+# Why a search in the database stopped. Written at startup and at shutdown so
+# the History list and the poller read the same explanation.
+_INTERRUPTED_REASON = "server restarted while the search was running"
+
+
 def _init_db():
     with sqlite3.connect(str(SEARCH_DB)) as conn:
         # Enable WAL mode for concurrent read/write without blocking
@@ -301,6 +306,19 @@ def _init_db():
         existing = {r[1] for r in conn.execute("PRAGMA table_info(searches)")}
         if "storage" not in existing:
             conn.execute("ALTER TABLE searches ADD COLUMN storage TEXT DEFAULT '{}'")
+        # A process that was killed (OOM, redeploy, free-tier recycle) leaves
+        # rows at queued or running that no worker will ever finish. Nothing
+        # else reconciled them: the History list showed "Running" forever and
+        # the page tried to resume a job that no longer existed. This runs at
+        # import, before the loader below, so those rows load back as failed
+        # with an explanation instead of being skipped.
+        reconciled = conn.execute(
+            "UPDATE searches SET status = 'failed', error = ?, progress = ? "
+            "WHERE status IN ('queued', 'running')",
+            (_INTERRUPTED_REASON, f"Interrupted: {_INTERRUPTED_REASON}"),
+        ).rowcount
+        if reconciled:
+            LOG.info("Marked %d interrupted search(es) as failed", reconciled)
     # In-memory cache for active searches (fast access during polling)
 searches: dict[str, dict] = {}
 
@@ -488,7 +506,7 @@ def _mark_interrupted(reason: str):
 
 @app.on_event("startup")
 async def _on_startup():
-    _mark_interrupted("server restarted while the search was running")
+    _mark_interrupted(_INTERRUPTED_REASON)
 
 
 @app.on_event("shutdown")
