@@ -25,12 +25,19 @@ export async function POST(request: NextRequest) {
     // The search belongs to the browser that started it: exports accept either
     // a signed token or that owner, never a bare search id.
     const ownerKey = ownerKeyForNewSearch(request);
-    const state = createSearch(query.trim(), validatedType, validatedHops, ownerKey);
+    const authorization = request.headers.get('authorization');
+    const state = createSearch(
+      query.trim(),
+      validatedType,
+      validatedHops,
+      ownerKey,
+      authorization
+    );
 
     // Wait briefly for initial state
     await new Promise((resolve) => setTimeout(resolve, 500));
 
-    const current = await getSearch(state.search_id);
+    const current = await getSearch(state.search_id, authorization);
     if (!current) {
       return NextResponse.json(
         { detail: 'Search state lost' },

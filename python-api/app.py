@@ -224,7 +224,8 @@ def _analyst_gate(http_request: Optional[Request]):
         user = _billing.require_analyst_entitlement(http_request)
         if user is None:
             return
-        _billing.record_analyst_usage(http_request)
+        # Check before recording: recording first refused the last allowed
+        # message (remaining hit 0) and counted every refused call as used.
         ent = _billing.entitlement_for(user)
         if _billing.REQUIRE_AUTH and ent["analyst_remaining"] <= 0:
             raise HTTPException(
@@ -236,6 +237,7 @@ def _analyst_gate(http_request: Optional[Request]):
                     "upgrade_url": "/#pricing",
                 },
             )
+        _billing.record_analyst_usage(http_request)
     except HTTPException:
         raise
     except Exception as exc:

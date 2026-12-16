@@ -1,14 +1,25 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSearch } from '@/lib/search-engine';
+import { getSearch, getSearchOwnership } from '@/lib/search-engine';
+import { requestOwnsSearch } from '@/lib/search-owner';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: { id: string } }
 ) {
   const searchId = params.id;
-  const state = await getSearch(searchId);
+  const ownership = getSearchOwnership(searchId);
+  // This response is built from local state, so the browser cookie is the
+  // proof. The engine is not asked here; a hosted refresh forwards the token.
+  if (!ownership || !requestOwnsSearch(request, ownership.ownerKey)) {
+    return NextResponse.json(
+      { detail: 'Search not found' },
+      { status: 404 }
+    );
+  }
+
+  const state = await getSearch(searchId, request.headers.get('authorization'));
 
   if (!state) {
     return NextResponse.json(

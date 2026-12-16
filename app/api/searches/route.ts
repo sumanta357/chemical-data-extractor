@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { listSearches } from '@/lib/search-engine';
+import { requestOwnsSearch } from '@/lib/search-owner';
 
 export const dynamic = 'force-dynamic';
 
@@ -10,7 +11,9 @@ export async function GET(request: NextRequest) {
   // value used to reach slice() and return almost the whole list.
   const limit = Number.isFinite(parsed) && parsed >= 1 ? Math.min(parsed, 100) : 20;
 
-  const searches = listSearches(limit);
+  const searches = listSearches(limit, (s) =>
+    requestOwnsSearch(request, s.owner_key)
+  );
 
   return NextResponse.json(
     searches.map((s) => ({

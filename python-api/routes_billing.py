@@ -40,8 +40,7 @@ def _iso_utc(timestamp: float) -> str:
 def _require_admin(request: Request) -> None:
     if not ADMIN_TOKEN:
         raise HTTPException(status_code=404, detail="Not found")
-    supplied = (request.headers.get("x-admin-token")
-                or request.query_params.get("token") or "")
+    supplied = request.headers.get("x-admin-token", "")
     if not supplied or not secrets.compare_digest(supplied, ADMIN_TOKEN):
         raise HTTPException(status_code=401, detail="Admin token required")
 

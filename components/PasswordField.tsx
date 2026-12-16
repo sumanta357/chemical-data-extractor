@@ -11,7 +11,6 @@ export interface PasswordFieldProps {
   autoComplete?: string;
   required?: boolean;
   minLength?: number;
-  error?: string | null;
   hint?: string | null;
   showStrength?: boolean;
 }
@@ -25,7 +24,6 @@ export default function PasswordField({
   autoComplete = 'new-password',
   required,
   minLength,
-  error,
   hint,
   showStrength,
 }: PasswordFieldProps) {

@@ -33,7 +33,7 @@ export default function HomePage() {
   const [isRunning, setIsRunning] = useState(false);
   const [activeTab, setActiveTab] = useState<'search' | 'history'>('search');
   const [accountOpen, setAccountOpen] = useState(false);
-  const [entitlement, setEntitlement] = useState<Entitlement | null>(null);
+  const [, setEntitlement] = useState<Entitlement | null>(null);
   const pollingRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Each poller gets a token. A response that arrives after a newer poller
   // started (or after this component stopped polling) is stale and ignored.

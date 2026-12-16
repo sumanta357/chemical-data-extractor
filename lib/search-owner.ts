@@ -49,6 +49,20 @@ export function requestOwnsSearch(
   return caller !== null && caller === ownerKey;
 }
 
+/**
+ * True when this request may read a search: the owner cookie matches, or a
+ * hosted search carries a caller token for the engine to check. A hosted
+ * request with no token stays local, so an anonymous id holder cannot reach
+ * the engine through this app.
+ */
+export function requestMayAccessSearch(
+  request: NextRequest,
+  ownership: { ownerKey: string | null; hosted: boolean }
+): boolean {
+  if (requestOwnsSearch(request, ownership.ownerKey)) return true;
+  return ownership.hosted && Boolean(request.headers.get('authorization'));
+}
+
 /** Set the owner cookie when the request arrived without one. */
 export function rememberOwner(
   response: NextResponse,

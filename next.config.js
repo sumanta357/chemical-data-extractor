@@ -8,9 +8,6 @@ const nextConfig = {
   // before, with the app/api routes available.
   ...(isStaticExport ? { output: 'export', trailingSlash: true } : {}),
   images: { unoptimized: true },
-  experimental: {
-    serverComponentsExternalPackages: [],
-  },
 };
 
 module.exports = nextConfig;

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getDecisionIntel } from '@/lib/search-engine';
+import { getDecisionIntel, getSearchOwnership } from '@/lib/search-engine';
+import { requestMayAccessSearch } from '@/lib/search-owner';
 
 export const dynamic = 'force-dynamic';
 
@@ -17,6 +18,14 @@ export async function GET(
   request: NextRequest,
   { params }: { params: { id: string } }
 ) {
+  const ownership = getSearchOwnership(params.id);
+  if (!ownership || !requestMayAccessSearch(request, ownership)) {
+    return NextResponse.json(
+      { detail: 'Verdict not available for this search' },
+      { status: 404 }
+    );
+  }
+
   const target = request.nextUrl.searchParams.get('target');
   const rawMin = request.nextUrl.searchParams.get('min_pchembl');
   const parsedMin = rawMin != null && rawMin !== '' ? Number(rawMin) : null;
@@ -25,7 +34,11 @@ export async function GET(
       ? parsedMin
       : null;
 
-  const intel = await getDecisionIntel(params.id, { target, minPchembl });
+  const intel = await getDecisionIntel(
+    params.id,
+    { target, minPchembl },
+    request.headers.get('authorization')
+  );
   if (!intel) {
     return NextResponse.json(
       { detail: 'Verdict not available for this search' },

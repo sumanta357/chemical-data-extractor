@@ -8,7 +8,7 @@ import {
   guessMime,
 } from '@/lib/search-engine';
 import { verifyExportToken } from '@/lib/export-token';
-import { requestOwnsSearch } from '@/lib/search-owner';
+import { requestMayAccessSearch } from '@/lib/search-owner';
 
 export const dynamic = 'force-dynamic';
 
@@ -45,8 +45,11 @@ export async function GET(
       verifyExportToken(searchId!, filename, expiresAt, signature!);
   } else if (searchId) {
     const ownership = getSearchOwnership(searchId);
+    // A hosted search belongs to an account on the engine, which checks the
+    // forwarded token itself. Requiring this browser's cookie here blocked
+    // the same account on another device.
     authorized =
-      ownership !== undefined && requestOwnsSearch(request, ownership.ownerKey);
+      ownership !== undefined && requestMayAccessSearch(request, ownership);
   }
 
   if (!authorized) {
@@ -100,7 +103,6 @@ export async function GET(
     );
   }
 
-  const body = new Uint8Array(fileBuffer);
   return fileResponse(fileBuffer, filename, guessMime(filename));
 }
 

@@ -194,7 +194,6 @@ export async function POST(request: NextRequest) {
 
     for (const provider of providers) {
       const systemMessage = baseSystemMessage + (provider.systemSuffix || '');
-      let providerSucceeded = false;
 
       for (const style of provider.authStyles) {
         // Up to 3 attempts with backoff for transient upstream errors.
@@ -258,7 +257,6 @@ export async function POST(request: NextRequest) {
             const content =
               data?.choices?.[0]?.message?.content || 'No analysis generated';
 
-            providerSucceeded = true;
             return NextResponse.json({
               analysis: content,
               provider: provider.name,
@@ -275,10 +273,7 @@ export async function POST(request: NextRequest) {
             break;
           }
         }
-        if (providerSucceeded) break;
       }
-
-      if (providerSucceeded) break; // kept for clarity
     }
 
     // All providers failed

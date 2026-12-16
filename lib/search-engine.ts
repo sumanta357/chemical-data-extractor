@@ -224,13 +224,19 @@ export async function fetchJson(url: string, init?: RequestInit): Promise<any> {
  * Refresh a search's state from the hosted Python engine. Mutates the
  * SearchState in place so the Next.js routes can serve the UI unchanged.
  */
-async function refreshRemoteState(state: SearchState): Promise<void> {
+async function refreshRemoteState(
+  state: SearchState,
+  authorization?: string | null
+): Promise<void> {
   if (!state.remote_engine_url || !state.remote_search_id) return;
 
   try {
     const data = await fetchJson(
       `${state.remote_engine_url}/api/search/${state.remote_search_id}`,
-      {      signal: AbortSignal.timeout(60_000) }
+      {
+        headers: authorization ? { authorization } : undefined,
+        signal: AbortSignal.timeout(60_000),
+      }
     );
 
     state.remote_failures = 0;
@@ -318,6 +324,9 @@ async function refreshRemoteState(state: SearchState): Promise<void> {
     // Distinguish "engine says this job is gone" from "engine unreachable".
     // fetchJson throws Error('Engine HTTP 404: ...') for a lost job.
     const msg = String(err?.message || '');
+    // A failed caller token says nothing about the job. Never let a poll
+    // with missing or expired credentials fail the owner's search.
+    if (msg.includes('HTTP 401') || msg.includes('HTTP 403')) return;
     const lost = msg.includes('HTTP 404');
 
     if (lost) {
@@ -351,14 +360,18 @@ async function startHostedSearch(
   queryType: string,
   hops: number,
   engineUrl: string,
-  startTime: number
+  startTime: number,
+  authorization?: string | null
 ): Promise<void> {
   const state = searches.get(searchId)!;
   try {
     state.log.push(`[${new Date().toISOString()}] Contacting hosted engine...`);
     const data = await fetchJson(`${engineUrl}/api/search`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: {
+        'content-type': 'application/json',
+        ...(authorization ? { authorization } : {}),
+      },
       body: JSON.stringify({ query, query_type: queryType, hops }),
       signal: AbortSignal.timeout(120_000),
     });
@@ -396,7 +409,8 @@ function runSearch(
   query: string,
   queryType: string,
   hops: number,
-  exportDir: string
+  exportDir: string,
+  authorization?: string | null
 ): void {
   const state = searches.get(searchId)!;
   const startTime = Date.now();
@@ -408,7 +422,7 @@ function runSearch(
     state.status = 'running';
     state.log.push(`[${new Date().toISOString()}] Starting search via hosted engine...`);
     state.log.push(`  Query: ${query} (${queryType}, ${hops}-hop)`);
-    void startHostedSearch(searchId, query, queryType, hops, engineUrl, startTime);
+    void startHostedSearch(searchId, query, queryType, hops, engineUrl, startTime, authorization);
     return;
   }
 
@@ -647,7 +661,8 @@ export function createSearch(
   query: string,
   queryType: string,
   hops: number,
-  ownerKey?: string | null
+  ownerKey?: string | null,
+  authorization?: string | null
 ): SearchState {
   const searchId = generateId(8);
   const cleanQ = query
@@ -674,18 +689,21 @@ export function createSearch(
   searches.set(searchId, state);
 
   // Kick off the search asynchronously (not awaited)
-  runSearch(searchId, query, queryType, hops, exportDir);
+  runSearch(searchId, query, queryType, hops, exportDir, authorization);
 
   return state;
 }
 
-export async function getSearch(searchId: string): Promise<SearchState | undefined> {
+export async function getSearch(
+  searchId: string,
+  authorization?: string | null
+): Promise<SearchState | undefined> {
   const state = findSearch(searchId);
   if (!state) return undefined;
 
   // Hosted engine: refresh from the Python host on every poll.
   if (state.remote_engine_url && state.remote_search_id) {
-    await refreshRemoteState(state);
+    await refreshRemoteState(state, authorization);
   }
 
   if (state && state.status === 'completed' && state.export_files.length === 0) {
@@ -695,9 +713,10 @@ export async function getSearch(searchId: string): Promise<SearchState | undefin
 }
 
 export async function getSearchLog(
-  searchId: string
+  searchId: string,
+  authorization?: string | null
 ): Promise<{ state: SearchState | undefined }> {
-  const state = await getSearch(searchId);
+  const state = await getSearch(searchId, authorization);
   return { state };
 }
 
@@ -792,7 +811,8 @@ const TYPE_COLOR: Record<string, string> = {
  * to read, and that is not an error.
  */
 export async function getSearchGraph(
-  searchId: string
+  searchId: string,
+  authorization?: string | null
 ): Promise<SearchGraph | null> {
   const state = findSearch(searchId);
   if (!state) return null;
@@ -801,7 +821,10 @@ export async function getSearchGraph(
     try {
       return await fetchJson(
         `${state.remote_engine_url}/api/search/${state.remote_search_id}/graph`,
-        { signal: AbortSignal.timeout(30_000) }
+        {
+          headers: authorization ? { authorization } : undefined,
+          signal: AbortSignal.timeout(30_000),
+        }
       );
     } catch {
       return null;
@@ -951,24 +974,27 @@ export function patentsFromGraph(graph: SearchGraph): SearchPatents {
  */
 export async function getSearchPatents(
   searchId: string,
-  limit?: number
+  limit?: number,
+  authorization?: string | null
 ): Promise<SearchPatents | null> {
   const state = findSearch(searchId);
   if (!state) return null;
 
   if (state.remote_engine_url && state.remote_search_id) {
     const base = `${state.remote_engine_url}/api/search/${state.remote_search_id}`;
+    const remoteInit = {
+      headers: authorization ? { authorization } : undefined,
+      signal: AbortSignal.timeout(30_000),
+    };
     try {
-      return await fetchJson(`${base}/patents`, { signal: AbortSignal.timeout(30_000) });
+      return await fetchJson(`${base}/patents`, remoteInit);
     } catch {
       // A hosted engine built before this endpoint existed answers with its
       // index page or a 404. The graph endpoint carries the same patent nodes,
       // so fall back to it rather than showing the customer nothing until the
       // engine is rebuilt.
       try {
-        const graph = (await fetchJson(`${base}/graph`, {
-          signal: AbortSignal.timeout(30_000),
-        })) as SearchGraph;
+        const graph = (await fetchJson(`${base}/graph`, remoteInit)) as SearchGraph;
         return patentsFromGraph(graph);
       } catch {
         return null;
@@ -1041,7 +1067,8 @@ export async function getSearchPatents(
  */
 export async function getDecisionIntel(
   searchId: string,
-  filter?: { target?: string | null; minPchembl?: number | null }
+  filter?: { target?: string | null; minPchembl?: number | null },
+  authorization?: string | null
 ): Promise<DecisionIntel | null> {
   const state = findSearch(searchId);
   if (!state) return null;
@@ -1062,7 +1089,10 @@ export async function getDecisionIntel(
         `${state.remote_engine_url}/api/search/${state.remote_search_id}/decision-intel${
           queryString ? `?${queryString}` : ''
         }`,
-        { signal: AbortSignal.timeout(30_000) }
+        {
+          headers: authorization ? { authorization } : undefined,
+          signal: AbortSignal.timeout(30_000),
+        }
       )) as DecisionIntel;
     } catch {
       return null;
@@ -1120,8 +1150,12 @@ export async function getDecisionIntel(
   }
 }
 
-export function listSearches(limit: number = 20): SearchState[] {
+export function listSearches(
+  limit: number = 20,
+  keep?: (state: SearchState) => boolean
+): SearchState[] {
   return Array.from(searches.values())
+    .filter((s) => !keep || keep(s))
     .sort(
       (a, b) =>
         new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
@@ -1151,34 +1185,16 @@ export function getExportFilePath(
   filename: string,
   searchId?: string
 ): string | null {
-  if (searchId) {
-    // Scoped to one search: never fall through to another search's directory,
-    // or an identically named file (nodes.csv, graph.graphml) would be served
-    // from whichever run happened to be scanned first.
-    const state = findSearch(searchId);
-    if (!state?.export_dir) return null;
-    const base = path.resolve(state.export_dir);
-    const p = path.resolve(base, filename);
-    if (!p.startsWith(base + path.sep)) return null;
-    return fs.existsSync(p) ? p : null;
-  }
-
-  // Fallback: search all export dirs
-  try {
-    for (const entry of fs.readdirSync(EXPORTS_DIR, { withFileTypes: true })) {
-      if (entry.isDirectory()) {
-        const candidate = path.join(EXPORTS_DIR, entry.name, filename);
-        if (fs.existsSync(candidate)) return candidate;
-      }
-    }
-  } catch {
-    // exports dir unavailable (read-only FS)
-  }
-
-  const direct = path.resolve(EXPORTS_DIR, filename);
-  if (fs.existsSync(direct)) return direct;
-
-  return null;
+  // Scoped to one search: never fall through to another search's directory,
+  // or an identically named file (nodes.csv, graph.graphml) would be served
+  // from whichever run happened to be scanned first.
+  if (!searchId) return null;
+  const state = findSearch(searchId);
+  if (!state?.export_dir) return null;
+  const base = path.resolve(state.export_dir);
+  const p = path.resolve(base, filename);
+  if (!p.startsWith(base + path.sep)) return null;
+  return fs.existsSync(p) ? p : null;
 }
 
 export function getBase64File(

@@ -764,6 +764,46 @@ class RegressionTests(unittest.TestCase):
         finally:
             billing.REQUIRE_AUTH = False
 
+    def test_analyst_quota_allows_the_last_message_and_does_not_count_refusals(self):
+        """The gate used to record first, so the last allowed message got 402
+        and every refused call still counted as used."""
+        from unittest import mock
+
+        SupabaseStub(email="analyst-quota@example.com").install(self)
+        signed_in = TestClient(engine_app.app, headers=AUTH_HEADERS)
+        me = signed_in.get("/api/account/me").json()
+        user_id = me["user"]["id"]
+        limit = me["entitlement"]["analyst_limit"]
+        billing_store.increment_counters(user_id, analyst=limit - 1)
+
+        provider = {
+            "name": "test-analyst-provider", "url": "http://example.invalid",
+            "model": "m", "api_key": "k", "auth_styles": ["bearer"],
+        }
+        reply = mock.Mock(ok=True, status_code=200, text="")
+        reply.json.return_value = {
+            "choices": [{"message": {"content": "ok"}}], "model": "m",
+        }
+
+        original_auth = billing.REQUIRE_AUTH
+        billing.REQUIRE_AUTH = True
+        try:
+            with mock.patch.object(engine_app, "_get_providers", return_value=[provider]), \
+                    mock.patch.object(engine_app._requests, "post", return_value=reply):
+                res = signed_in.post("/api/analyze", json={"prompt": "summarise"})
+                self.assertEqual(res.status_code, 200, res.text)
+                self.assertEqual(
+                    billing_store.get_user_by_id(user_id)["analyst_used"], limit)
+
+                res = signed_in.post("/api/analyze", json={"prompt": "again"})
+                self.assertEqual(res.status_code, 402)
+                self.assertEqual(res.json()["detail"]["code"], "analyst_quota_reached")
+                self.assertEqual(
+                    billing_store.get_user_by_id(user_id)["analyst_used"], limit,
+                    "a refused analyst call must not count as used")
+        finally:
+            billing.REQUIRE_AUTH = original_auth
+
     def test_quota_exhaustion_returns_402_for_signed_in_user(self):
         async def noop(*args, **kwargs):
             return None
