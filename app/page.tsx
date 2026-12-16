@@ -15,6 +15,18 @@ import { getMe, authHeaders, type Entitlement } from '@/lib/billing';
 import { rememberGuestSearch } from '@/lib/guest-history';
 import type { SearchState } from '@/lib/types';
 
+/** Drop result filter params (target, minimum pChEMBL) from the URL.
+ *  ResultsView copies them into the URL for sharing; a new search or a
+ *  different search opened from History must not inherit them. */
+function clearResultFilters() {
+  if (typeof window === 'undefined') return;
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has('target') && !url.searchParams.has('min_pchembl')) return;
+  url.searchParams.delete('target');
+  url.searchParams.delete('min_pchembl');
+  window.history.replaceState({}, '', url.toString());
+}
+
 export default function HomePage() {
   const [search, setSearch] = useState<SearchState | null>(null);
   const [logLines, setLogLines] = useState<string[]>([]);
@@ -22,7 +34,15 @@ export default function HomePage() {
   const [activeTab, setActiveTab] = useState<'search' | 'history'>('search');
   const [accountOpen, setAccountOpen] = useState(false);
   const [entitlement, setEntitlement] = useState<Entitlement | null>(null);
-  const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const pollingRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Each poller gets a token. A response that arrives after a newer poller
+  // started (or after this component stopped polling) is stale and ignored.
+  const pollTokenRef = useRef(0);
+  // Orders user actions (a new search, opening from History, leaving the
+  // page). Only the newest action may update the screen. This is separate
+  // from pollTokenRef because a poller that finishes on its own bumps that
+  // token, and that must not cancel a History click already in flight.
+  const requestSeqRef = useRef(0);
 
   // Did we arrive from a Supabase auth callback (the confirmation link)?
   //
@@ -58,8 +78,133 @@ export default function HomePage() {
   // there, which is exactly what they were going to do next.
   const [callbackUnusable, setCallbackUnusable] = useState(false);
 
+  // Stop the active poller and invalidate any request it still has in flight.
+  const stopPolling = useCallback(() => {
+    pollTokenRef.current += 1;
+    if (pollingRef.current) clearTimeout(pollingRef.current);
+    pollingRef.current = null;
+  }, []);
+
+  const startPolling = useCallback((searchId: string) => {
+    // One poller per run: a second search must not leave the previous poller
+    // alive, or the older id keeps overwriting the newer search's state.
+    stopPolling();
+    const token = pollTokenRef.current;
+    const alive = () => token === pollTokenRef.current;
+    let offset = 0;
+    let consecutiveErrors = 0;
+
+    const fail = (error: string, progress: string) => {
+      setIsRunning(false);
+      setSearch((prev) =>
+        prev && prev.search_id === searchId
+          ? { ...prev, status: 'failed', error, progress }
+          : prev
+      );
+    };
+
+    // One request at a time, and the next one is scheduled only after the
+    // previous answer arrived. `setInterval` let two polls overlap, and a late
+    // "running" answer could then overwrite the finished state after polling
+    // had stopped — the page said "Running" for good.
+    const poll = async () => {
+      if (!alive()) return;
+      try {
+        // A search belongs to the account that started it, so a poll that does
+        // not say who it is gets a 404 — which the branch below would report as
+        // "the engine restarted". Every poll therefore carries the caller's
+        // Supabase token, exactly as the submit that created the search did.
+        const [statusRes, logRes] = await Promise.all([
+          fetch(`/api/search/${searchId}`, { headers: await authHeaders() }),
+          fetch(`/api/search/${searchId}/log?offset=${offset}`, {
+            headers: await authHeaders(),
+          }),
+        ]);
+
+        // A newer search (or the unmount) cancelled this poll while it waited:
+        // its answer is stale and must not touch the screen.
+        if (!alive()) return;
+
+        if (statusRes.status === 404) {
+          // The engine no longer has this job: the container was replaced while
+          // it ran (deploy, free-tier recycle) or it was dropped for memory.
+          // Fail honestly instead of freezing at "Queued..." forever.
+          stopPolling();
+          fail(
+            'This search was lost because the server it was running on was restarted or recycled. Free-tier instances are replaced after a deploy or after idling, and a running search does not survive. Please run the search again.',
+            'Search lost — engine restarted'
+          );
+          return;
+        }
+
+        if (!statusRes.ok) {
+          throw new Error(`HTTP ${statusRes.status}`);
+        }
+
+        consecutiveErrors = 0;
+        const status = await statusRes.json();
+        if (!alive()) return;
+
+        // A finished search never goes back to "Running". Keep the finished
+        // state and its export files if a late answer disagrees.
+        setSearch((prev) => {
+          const finished =
+            prev &&
+            prev.search_id === searchId &&
+            (prev.status === 'completed' || prev.status === 'failed');
+          const nextFinished =
+            status.status === 'completed' || status.status === 'failed';
+          if (finished && !nextFinished) return prev;
+          return status;
+        });
+        setLogLines(status.log || []);
+
+        if (logRes.ok) {
+          const logData = await logRes.json();
+          if (logData.new_lines?.length > 0) {
+            offset = logData.total_lines;
+          }
+        }
+
+        if (status.status === 'completed' || status.status === 'failed') {
+          stopPolling();
+          setIsRunning(false);
+          // Usage was counted server-side when the job completed — refresh the
+          // header so the remaining-searches figure stays accurate.
+          if (status.status === 'completed') {
+            void getMe().then((r) => setEntitlement(r.entitlement)).catch(() => {});
+          }
+          return;
+        }
+      } catch {
+        if (!alive()) return;
+        // One failed poll (network blip, brief proxy hiccup) should not kill
+        // the run — only give up after several consecutive failures.
+        consecutiveErrors += 1;
+        if (consecutiveErrors >= 6) {
+          stopPolling();
+          fail(
+            'Lost contact with the search engine while running. Check your connection and run the search again.',
+            'Connection lost'
+          );
+          return;
+        }
+      }
+      if (alive()) {
+        pollingRef.current = setTimeout(() => void poll(), 1000);
+      }
+    };
+
+    void poll();
+  }, [stopPolling]);
+
   const handleSearch = useCallback(
     async (query: string, queryType: string, hops: number) => {
+      stopPolling();
+      // This number makes the call stale if the user views another search or
+      // starts another run before the engine answers.
+      const requestSeq = ++requestSeqRef.current;
+      clearResultFilters();
       setIsRunning(true);
       setLogLines([]);
       setSearch(null);
@@ -73,6 +218,7 @@ export default function HomePage() {
           headers: { 'Content-Type': 'application/json', ...auth },
           body: JSON.stringify({ query, query_type: queryType, hops }),
         });
+        if (requestSeq !== requestSeqRef.current) return;
         if (!res.ok) {
           const payload = await res.json().catch(() => ({ detail: res.statusText }));
           const detail = payload?.detail;
@@ -99,10 +245,12 @@ export default function HomePage() {
             created_at: data.created_at || new Date().toISOString(),
           });
         }
+        if (requestSeq !== requestSeqRef.current) return;
         setSearch(data);
         setLogLines(data.log || []);
         startPolling(data.search_id);
       } catch (err: any) {
+        if (requestSeq !== requestSeqRef.current) return;
         setSearch({
           search_id: 'error',
           query,
@@ -120,107 +268,22 @@ export default function HomePage() {
         setIsRunning(false);
       }
     },
-    []
+    [startPolling, stopPolling]
   );
-
-  const startPolling = useCallback((searchId: string) => {
-    // One interval per run: a second search must not leave the previous poller
-    // alive, or the older id keeps overwriting the newer search's state.
-    if (pollingRef.current) clearInterval(pollingRef.current);
-    let offset = 0;
-    let consecutiveErrors = 0;
-
-    pollingRef.current = setInterval(async () => {
-      try {
-        // A search belongs to the account that started it, so a poll that does
-        // not say who it is gets a 404 — which the branch below would report as
-        // "the engine restarted". Every poll therefore carries the caller's
-        // Supabase token, exactly as the submit that created the search did.
-        const [statusRes, logRes] = await Promise.all([
-          fetch(`/api/search/${searchId}`, { headers: await authHeaders() }),
-          fetch(`/api/search/${searchId}/log?offset=${offset}`, {
-            headers: await authHeaders(),
-          }),
-        ]);
-
-        if (statusRes.status === 404) {
-          // The engine no longer has this job: the container was replaced while
-          // it ran (deploy, free-tier recycle) or it was dropped for memory.
-          // Fail honestly instead of freezing at "Queued..." forever.
-          if (pollingRef.current) clearInterval(pollingRef.current);
-          pollingRef.current = null;
-          setSearch((prev) =>
-            prev && prev.search_id === searchId
-              ? {
-                  ...prev,
-                  status: 'failed',
-                  error:
-                    'This search was lost because the server it was running on was restarted or recycled. Free-tier instances are replaced after a deploy or after idling, and a running search does not survive. Please run the search again.',
-                  progress: 'Search lost — engine restarted',
-                }
-              : prev
-          );
-          setIsRunning(false);
-          return;
-        }
-
-        if (!statusRes.ok) {
-          throw new Error(`HTTP ${statusRes.status}`);
-        }
-
-        consecutiveErrors = 0;
-        const status = await statusRes.json();
-        setSearch(status);
-        setLogLines(status.log || []);
-
-        if (logRes.ok) {
-          const logData = await logRes.json();
-          if (logData.new_lines?.length > 0) {
-            offset = logData.total_lines;
-          }
-        }
-
-        if (status.status === 'completed' || status.status === 'failed') {
-          if (pollingRef.current) clearInterval(pollingRef.current);
-          pollingRef.current = null;
-          setIsRunning(false);
-          // Usage was counted server-side when the job completed — refresh the
-          // header so the remaining-searches figure stays accurate.
-          if (status.status === 'completed') {
-            void getMe().then((r) => setEntitlement(r.entitlement)).catch(() => {});
-          }
-        }
-      } catch {
-        // One failed poll (network blip, brief proxy hiccup) should not kill
-        // the run — only give up after several consecutive failures.
-        consecutiveErrors += 1;
-        if (consecutiveErrors >= 6) {
-          if (pollingRef.current) clearInterval(pollingRef.current);
-          pollingRef.current = null;
-          setSearch((prev) =>
-            prev && prev.search_id === searchId
-              ? {
-                  ...prev,
-                  status: 'failed',
-                  error:
-                    'Lost contact with the search engine while running. Check your connection and run the search again.',
-                  progress: 'Connection lost',
-                }
-              : prev
-          );
-          setIsRunning(false);
-        }
-      }
-    }, 1000);
-  }, []);
 
   useEffect(() => {
     return () => {
-      if (pollingRef.current) clearInterval(pollingRef.current);
+      requestSeqRef.current += 1;
+      stopPolling();
     };
-  }, []);
+  }, [stopPolling]);
 
   const handleViewSearch = useCallback(async (searchId: string) => {
+    // Keep the current poller alive until this load answers: if the network
+    // fails, a running search must keep updating instead of freezing. The
+    // request number makes this call stale if a new search starts, another
+    // History row is opened, or the page unmounts while it waits.
+    const requestSeq = ++requestSeqRef.current;
     // Owner-scoped like the poll: without the token this 404s. A 404 is also
     // what the engine answers once a search is gone (restart, or the 24-hour
     // export cleanup), and its error body has no `export_files` or `log` —
@@ -230,6 +293,9 @@ export default function HomePage() {
       const res = await fetch(`/api/search/${searchId}`, {
         headers: await authHeaders(),
       });
+      if (requestSeq !== requestSeqRef.current) return;
+      stopPolling();
+      clearResultFilters();
       if (!res.ok) {
         setSearch({
           search_id: searchId,
@@ -250,17 +316,24 @@ export default function HomePage() {
         });
         setLogLines([]);
         setActiveTab('search');
+        setIsRunning(false);
         return;
       }
       const data = await res.json();
+      if (requestSeq !== requestSeqRef.current) return;
       setSearch(data);
       setLogLines(data.log || []);
       setActiveTab('search');
+      // A search opened while it still works must keep updating. Without a
+      // poller it showed "Running" for good, even after the job finished.
+      const active = data.status === 'queued' || data.status === 'running';
+      setIsRunning(active);
+      if (active) startPolling(searchId);
     } catch {
       // A network blip should leave what is already on screen alone rather
       // than replacing it with a half-built state.
     }
-  }, []);
+  }, [startPolling, stopPolling]);
 
   const tabs = (
     <>
@@ -291,7 +364,8 @@ export default function HomePage() {
     </>
   );
 
-  const hasResults = search?.status === 'completed' && search.export_files.length > 0;
+  const hasResults =
+    search?.status === 'completed' && (search.export_files?.length ?? 0) > 0;
 
   // Placed after every hook so none can be skipped by the early return. The
   // panel bootstraps the Supabase client itself, which is what lets it read
@@ -369,7 +443,7 @@ export default function HomePage() {
 
             {/* Output column */}
             <div className="space-y-4 lg:col-span-8 2xl:col-span-9">
-              {hasResults && <ResultsView search={search!} />}
+              {hasResults && <ResultsView key={search!.search_id} search={search!} />}
               {search ? (
                 <ProgressView search={search} logLines={logLines} />
               ) : (

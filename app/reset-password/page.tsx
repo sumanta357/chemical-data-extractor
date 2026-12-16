@@ -27,13 +27,20 @@ export default function ResetPasswordPage() {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const supabase = getSupabase();
-      if (!supabase) {
-        // The client is configured from the API, so fall back to the config
-        // endpoint before deciding a recovery session cannot exist.
-        const res = await fetch('/api/billing/config');
-        const cfg = await res.json();
-        getSupabase(cfg?.supabase?.url, cfg?.supabase?.anon_key);
+      try {
+        const supabase = getSupabase();
+        if (!supabase) {
+          // The client is configured from the API, so fall back to the config
+          // endpoint before deciding a recovery session cannot exist. A failed
+          // or non-JSON answer must not leave the page on "Checking…" forever.
+          const res = await fetch('/api/billing/config');
+          if (res.ok) {
+            const cfg = await res.json();
+            getSupabase(cfg?.supabase?.url, cfg?.supabase?.anon_key);
+          }
+        }
+      } catch {
+        // The form still renders; submit explains that sign-in is unavailable.
       }
       if (!cancelled) setReady(true);
     })();
@@ -49,7 +56,10 @@ export default function ResetPasswordPage() {
       return;
     }
     const supabase = getSupabase();
-    if (!supabase) return;
+    if (!supabase) {
+      setError('Sign-in is not configured on this server, so the password cannot be changed here.');
+      return;
+    }
     setBusy(true);
     setError(null);
     try {

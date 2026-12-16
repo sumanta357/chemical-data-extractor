@@ -234,6 +234,14 @@ async function refreshRemoteState(state: SearchState): Promise<void> {
     );
 
     state.remote_failures = 0;
+    // A finished search never goes back to "running". Two overlapping
+    // refreshes can answer out of order, and the older one still says
+    // "running"; applying it would leave a finished search stuck forever.
+    const localFinished =
+      state.status === 'completed' || state.status === 'failed';
+    const remoteFinished =
+      data.status === 'completed' || data.status === 'failed';
+    if (localFinished && !remoteFinished) return;
     state.status = data.status || state.status;
     state.progress = data.progress ?? state.progress;
     // The engine reports the pipeline step it is inside; carried through so the
@@ -1247,6 +1255,33 @@ export async function getSearchExportLink(
   const resolved = path.resolve(base, filename);
   if (path.dirname(resolved) !== base || !fs.existsSync(resolved)) return null;
   return buildExportLink(origin, searchId, filename);
+}
+
+/**
+ * A fresh, time-limited download link for a search's cloud archive.
+ *
+ * Only the hosted engine owns the archive, so this proxies the engine's
+ * `/api/search/{id}/cloud-link` endpoint with the caller's token. A locally run
+ * search never has an archive and gets null.
+ */
+export async function getSearchCloudLink(
+  searchId: string,
+  authorization?: string | null
+): Promise<{ url: string; expires_in?: number; object?: string; size_display?: string | null } | null> {
+  const state = findSearch(searchId);
+  if (!state) return null;
+  if (!state.remote_engine_url || !state.remote_search_id) return null;
+  try {
+    return await fetchJson(
+      `${state.remote_engine_url}/api/search/${state.remote_search_id}/cloud-link`,
+      {
+        headers: authorization ? { authorization } : undefined,
+        signal: AbortSignal.timeout(30_000),
+      }
+    );
+  } catch {
+    return null;
+  }
 }
 
 export { guessMime, EXPORTS_DIR };

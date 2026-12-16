@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertIcon,
   CheckIcon,
@@ -520,11 +520,14 @@ function CompoundCards({
                 </div>
 
                 {hasPhyschem(c.physchem) && (
-                  <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] sm:grid-cols-3">
+                  <dl className="mt-2 grid grid-cols-1 gap-x-4 gap-y-1 text-[11px] sm:grid-cols-2 lg:grid-cols-3">
                     {PHYSCHEM_FIELDS.map((f) => (
-                      <div key={f.key} className="min-w-0">
+                      <div
+                        key={f.key}
+                        className="flex min-w-0 items-baseline justify-between gap-2"
+                      >
                         <dt className="text-fg-subtle">{f.label}</dt>
-                        <dd className="tabular-nums text-fg-muted">
+                        <dd className="shrink-0 tabular-nums text-fg-muted">
                           {c.physchem?.[f.key] || '—'}
                         </dd>
                       </div>
@@ -756,66 +759,88 @@ function CompoundTable({ compounds }: { compounds: VerdictCompound[] }) {
   }
 
   return (
-    <div className="mt-2 overflow-x-auto rounded-lg border border-line bg-surface">
-      <table className="w-full min-w-[900px] border-collapse text-left text-[11px]">
-        <thead>
-          <tr className="border-b border-line bg-surface-2 text-[10px] text-fg-subtle">
-            {COMPOUND_COLUMNS.map((col) => {
-              const active = col.key === sortKey;
-              const ariaSort: 'ascending' | 'descending' | 'none' = active
-                ? sortDir === 'asc'
-                  ? 'ascending'
-                  : 'descending'
-                : 'none';
-              const rightAligned = col.key !== 'name' && col.key !== 'grade';
-              return (
-                <th
-                  key={col.key}
-                  scope="col"
-                  aria-sort={ariaSort}
-                  className={cx('px-3 py-2 font-semibold', rightAligned && 'text-right')}
-                >
-                  <button
-                    type="button"
-                    onClick={() => toggle(col.key)}
-                    title={`Sort by ${col.label}`}
-                    className={cx(
-                      'inline-flex items-center gap-1 text-left uppercase tracking-[0.06em] transition-colors hover:text-fg',
-                      active ? 'text-fg' : 'text-fg-subtle'
-                    )}
-                  >
-                    {col.label}
-                    <span aria-hidden className="text-[9px]">
-                      {active ? (sortDir === 'asc' ? '▲' : '▼') : '↕'}
-                    </span>
-                  </button>
-                </th>
-              );
-            })}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((c) => (
-            <tr key={c.uid} className="border-b border-line last:border-b-0">
+    <>
+      <div
+        className="mt-2 overflow-x-auto rounded-lg border border-line bg-surface"
+        tabIndex={0}
+        role="region"
+        aria-label="Compound table"
+      >
+        <table className="w-full min-w-[900px] border-collapse text-left text-[11px]">
+          <thead>
+            <tr className="border-b border-line bg-surface-2 text-[10px] text-fg-subtle">
               {COMPOUND_COLUMNS.map((col) => {
+                const active = col.key === sortKey;
+                const ariaSort: 'ascending' | 'descending' | 'none' = active
+                  ? sortDir === 'asc'
+                    ? 'ascending'
+                    : 'descending'
+                  : 'none';
                 const rightAligned = col.key !== 'name' && col.key !== 'grade';
+                const pinned = col.key === 'name';
                 return (
-                  <td
+                  <th
                     key={col.key}
+                    scope="col"
+                    aria-sort={ariaSort}
                     className={cx(
-                      'px-3 py-2 align-top tabular-nums text-fg-muted',
-                      rightAligned && 'text-right'
+                      'px-3 py-2 font-semibold',
+                      rightAligned && 'text-right',
+                      // Keep the compound name in view while the other
+                      // columns scroll sideways on a narrow screen.
+                      pinned &&
+                        'sticky left-0 z-20 bg-surface-2 shadow-[1px_0_0_rgb(var(--line))]'
                     )}
                   >
-                    {col.render(c)}
-                  </td>
+                    <button
+                      type="button"
+                      onClick={() => toggle(col.key)}
+                      title={`Sort by ${col.label}`}
+                      className={cx(
+                        'inline-flex items-center gap-1 whitespace-nowrap text-left uppercase tracking-[0.06em] transition-colors hover:text-fg',
+                        active ? 'text-fg' : 'text-fg-subtle'
+                      )}
+                    >
+                      {col.label}
+                      <span aria-hidden className="text-[9px]">
+                        {active ? (sortDir === 'asc' ? '▲' : '▼') : '↕'}
+                      </span>
+                    </button>
+                  </th>
                 );
               })}
             </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+          </thead>
+          <tbody>
+            {rows.map((c) => (
+              <tr key={c.uid} className="border-b border-line last:border-b-0">
+                {COMPOUND_COLUMNS.map((col) => {
+                  const rightAligned = col.key !== 'name' && col.key !== 'grade';
+                  const pinned = col.key === 'name';
+                  return (
+                    <td
+                      key={col.key}
+                      className={cx(
+                        'px-3 py-2 align-top tabular-nums text-fg-muted',
+                        rightAligned && 'whitespace-nowrap text-right',
+                        pinned &&
+                          'sticky left-0 z-10 bg-surface shadow-[1px_0_0_rgb(var(--line))]'
+                      )}
+                    >
+                      {col.render(c)}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="mt-1.5 text-[11px] text-fg-subtle">
+        Scroll the table sideways to see every column. The compound name stays in
+        view.
+      </p>
+    </>
   );
 }
 
@@ -1480,6 +1505,10 @@ export default function ResultsView({ search }: Props) {
   const [target, setTarget] = useState('');
   const [minPchembl, setMinPchembl] = useState<number | null>(null);
   const [filtersReady, setFiltersReady] = useState(false);
+  // Only the newest verdict request may update the view. Without this, a slow
+  // "all targets" answer could land after a newer filtered answer and show
+  // the old verdict under the new filter controls.
+  const intelReqRef = useRef(0);
 
   const files = search.export_files;
 
@@ -1506,6 +1535,7 @@ export default function ResultsView({ search }: Props) {
 
   const loadIntel = useCallback(async () => {
     if (!filtersReady) return;
+    const req = ++intelReqRef.current;
     setIntelBusy(true);
     setIntelError(null);
     try {
@@ -1519,6 +1549,7 @@ export default function ResultsView({ search }: Props) {
         { headers: await authHeaders() }
       );
       const body = await res.json().catch(() => null);
+      if (req !== intelReqRef.current) return;
       if (!res.ok) {
         throw new Error(
           (typeof body?.detail === 'string' && body.detail) ||
@@ -1534,14 +1565,20 @@ export default function ResultsView({ search }: Props) {
         setTarget(next.filter.target || '');
       }
     } catch (err: any) {
+      if (req !== intelReqRef.current) return;
+      // Do not leave the previous filter's verdict on screen under the new
+      // controls: show the failure and offer a retry instead.
+      setIntel(null);
       setIntelError(err?.message || 'Could not compute the verdict for this search.');
     } finally {
-      setIntelBusy(false);
+      if (req === intelReqRef.current) setIntelBusy(false);
     }
   }, [search.search_id, target, minPchembl, filtersReady]);
 
   useEffect(() => {
     void loadIntel();
+    // A filter change starts a new request; an earlier answer still in flight
+    // is ignored by the request number above.
   }, [loadIntel]);
 
   useEffect(() => {
@@ -1805,8 +1842,8 @@ export default function ResultsView({ search }: Props) {
               patents={patents}
               search={search}
               scopeUids={
-                target || minPchembl != null
-                  ? new Set(intel?.scope.patent_uids ?? [])
+                (target || minPchembl != null) && intel
+                  ? new Set(intel.scope.patent_uids ?? [])
                   : null
               }
             />

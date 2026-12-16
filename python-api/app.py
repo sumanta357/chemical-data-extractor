@@ -1234,9 +1234,9 @@ async def get_search_status(search_id: str, http_request: Request = None):
             state.get("export_dir", ""), search_id)
         _save_search(state)
 
-    # Purge cached state that is no longer useful.
-    if state.get("status") in ("completed", "failed") and not state.get("export_files"):
-        searches.pop(search_id, None)
+    # Keep finished searches in memory even when they produced no export files.
+    # Dropping them here made a failed run (or a completed run with no files)
+    # vanish from History and answer 404 the moment the user reopened it.
 
     return SearchStatus(**_clean_status({
         k: v for k, v in state.items() if k != "export_dir"
@@ -2823,7 +2823,7 @@ LANDING_PAGE_HTML = """
 })();
 
 // ── JS Logic ──
-let pollTimer = null, elapsedTimer = null, startTime = 0, healthRetries = 0, queryType = 'auto', hops = 1;
+let pollTimer = null, elapsedTimer = null, startTime = 0, healthRetries = 0, queryType = 'auto', hops = 1, activeSearchId = null;
 
 document.querySelectorAll('.type-btns button').forEach(btn => {
   btn.addEventListener('click', () => {
@@ -2909,6 +2909,7 @@ async function startSearch(retries) {
     elapsedTimer = setInterval(() => {
       document.getElementById('elapsed').textContent = ((Date.now() - startTime) / 1000).toFixed(1) + 's';
     }, 200);
+    activeSearchId = data.search_id;
     pollTimer = setInterval(() => pollSearch(data.search_id), 1500);
   } catch (err) {
     console.error('Search error:', err);
@@ -2925,7 +2926,12 @@ async function startSearch(retries) {
   }
 }
 
+let pollInFlight = false;
 async function pollSearch(id) {
+  // One poll at a time. Overlapping polls let a late "running" answer overwrite
+  // the finished state after the timer had stopped, so the page stuck on Running.
+  if (pollInFlight) return;
+  pollInFlight = true;
   try {
     const ctrl = new AbortController();
     const tid = setTimeout(() => ctrl.abort(), 15000);
@@ -2933,10 +2939,14 @@ async function pollSearch(id) {
     clearTimeout(tid);
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
+    // A newer search started or polling stopped while this answer waited:
+    // the answer belongs to an older search and must not touch the screen.
+    if (id !== activeSearchId) return;
     updateUI(data);
     if (data.status === 'completed' || data.status === 'failed') {
       clearInterval(pollTimer); clearInterval(elapsedTimer);
       pollTimer = null; elapsedTimer = null;
+      activeSearchId = null;
       document.getElementById('search-btn').disabled = false;
       document.getElementById('search-btn').textContent = 'Run Search';
       if (data.status === 'completed') {
@@ -2946,6 +2956,8 @@ async function pollSearch(id) {
     }
   } catch (e) {
     if (e.name !== 'AbortError') console.warn('Poll error:', e);
+  } finally {
+    pollInFlight = false;
   }
 }
 
@@ -3003,6 +3015,7 @@ async function restoreSession() {
       elapsedTimer = setInterval(() => {
         document.getElementById('elapsed').textContent = ((Date.now() - startTime) / 1000).toFixed(1) + 's';
       }, 200);
+      activeSearchId = active.search_id;
       pollTimer = setInterval(() => pollSearch(active.search_id), 1500);
     } else if (data.export_files && data.export_files.length > 0) {
       showResults(data);

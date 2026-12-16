@@ -125,5 +125,94 @@ class PageSendsCredentials(unittest.TestCase):
                 f"{name}: an owner-scoped fetch has no authHeaders(): {call[:120]!r}")
 
 
+class StalePollGuards(unittest.TestCase):
+    """A finished search must never go back to "Running".
+
+    The browser polled with overlapping timers, so a slow answer that still
+    said "running" could land after the finished answer and overwrite it —
+    the page then showed "Running" for good. These guards pin the client fix
+    on both pages: one request at a time, answers tied to the current search,
+    and one poller per run.
+    """
+
+    PAGE = _REPO_ROOT / "app" / "page.tsx"
+
+    def setUp(self):
+        self.page = self.PAGE.read_text()
+        self.legacy = engine_app.LANDING_PAGE_HTML
+
+    @staticmethod
+    def _between(text: str, start: str, end: str) -> str:
+        a = text.index(start)
+        b = text.index(end, a)
+        return text[a:b]
+
+    def _poller(self) -> str:
+        return self._between(
+            self.page,
+            "const startPolling = useCallback",
+            "const handleSearch = useCallback",
+        )
+
+    def test_next_poller_allows_only_one_request_at_a_time(self):
+        poller = self._poller()
+        self.assertNotIn(
+            "setInterval(", poller,
+            "startPolling uses an interval that can overlap two polls")
+        self.assertIn("setTimeout", poller)
+        self.assertIn("const alive = () => token === pollTokenRef.current", poller)
+        self.assertIn("if (!alive()) return;", poller)
+
+    def test_next_poller_never_reverts_a_finished_search(self):
+        poller = self._poller()
+        self.assertIn("prev.status === 'completed' || prev.status === 'failed'", poller)
+        self.assertIn("if (finished && !nextFinished) return prev;", poller)
+
+    def test_next_handle_view_restarts_polling_and_stops_the_old_one(self):
+        view = self._between(
+            self.page,
+            "const handleViewSearch = useCallback",
+            "const tabs = (",
+        )
+        self.assertIn("stopPolling();", view)
+        self.assertIn("if (active) startPolling(searchId);", view)
+
+    def test_history_click_is_not_cancelled_by_a_finishing_old_poller(self):
+        # A poller that finishes bumps pollTokenRef; a History click in flight
+        # must not be tied to that token or it would be silently dropped.
+        view = self._between(
+            self.page,
+            "const handleViewSearch = useCallback",
+            "const tabs = (",
+        )
+        self.assertNotIn("pollTokenRef", view)
+        self.assertIn("requestSeqRef", view)
+
+    def test_legacy_poller_allows_only_one_request_at_a_time(self):
+        fn = self._between(
+            self.legacy,
+            "async function pollSearch(id)",
+            "function updateUI(data)",
+        )
+        self.assertIn("if (pollInFlight) return;", fn)
+        self.assertIn("pollInFlight = true;", fn)
+        self.assertIn("pollInFlight = false;", fn)
+
+    def test_legacy_poller_drops_an_answer_for_an_old_search(self):
+        fn = self._between(
+            self.legacy,
+            "async function pollSearch(id)",
+            "function updateUI(data)",
+        )
+        self.assertIn("if (id !== activeSearchId) return;", fn)
+        self.assertLess(
+            fn.index("if (id !== activeSearchId) return;"),
+            fn.index("updateUI(data);"),
+            "a stale answer reaches updateUI before the search id is checked",
+        )
+        self.assertIn("activeSearchId = data.search_id", self.legacy)
+        self.assertIn("activeSearchId = active.search_id", self.legacy)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

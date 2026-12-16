@@ -32,6 +32,9 @@ export async function GET(
     step_label: state.step_label ?? null,
     log: state.log,
     export_files: state.export_files,
+    // The durable cloud archive: without it a reopened search lost the
+    // "Download archive" button and the note that the archive is kept.
+    storage: state.storage ?? null,
     created_at: state.created_at,
     elapsed_seconds: state.elapsed_seconds,
     error: state.error,

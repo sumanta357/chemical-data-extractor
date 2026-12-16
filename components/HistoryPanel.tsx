@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertIcon, ArrowRightIcon, SpinnerIcon } from '@/components/icons';
 import { STATUS_LABEL, btnSecondary, cx, note, statusKey, statusPill } from '@/components/ui';
 import { authHeaders } from '@/lib/billing';
@@ -85,9 +85,20 @@ export default function HistoryPanel({ onViewSearch }: Props) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+  // Only one list load may be in flight, and only the newest answer may
+  // replace the rows. The auto-refresh used to stack requests on a slow link,
+  // and an older answer could then overwrite a newer one.
+  const loadSeqRef = useRef(0);
+  const loadInFlightRef = useRef(false);
+
+  const load = useCallback(async (silent = false) => {
+    if (silent && loadInFlightRef.current) return;
+    const seq = ++loadSeqRef.current;
+    loadInFlightRef.current = true;
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+    }
     try {
       // The list is scoped to the caller's account, so it must carry their
       // token. Without it the engine answers [] and every signed-in user's
@@ -99,18 +110,35 @@ export default function HistoryPanel({ onViewSearch }: Props) {
       // account-scoped. Add the rows this browser saved when those searches
       // started, so a guest can open a search again after a reload.
       const local = await loadGuestSearches();
+      if (seq !== loadSeqRef.current) return;
       setHasLocal(local.length > 0);
       setSearches(mergeSearches(rows, local));
     } catch {
-      setError('The server did not answer.');
+      if (seq !== loadSeqRef.current) return;
+      if (!silent) setError('The server did not answer.');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        loadInFlightRef.current = false;
+        if (!silent) setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  // A row that is still queued or running must update on its own. The panel
+  // loaded the list once, so a search seen here stayed "Running" even after
+  // it finished. Poll while any row is active, and stop when none is.
+  const hasActive = searches.some(
+    (s) => s.status === 'queued' || s.status === 'running'
+  );
+  useEffect(() => {
+    if (!hasActive) return;
+    const timer = setInterval(() => void load(true), 3000);
+    return () => clearInterval(timer);
+  }, [hasActive, load]);
 
   return (
     <section aria-labelledby="history-heading">

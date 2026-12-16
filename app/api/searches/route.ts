@@ -5,9 +5,12 @@ export const dynamic = 'force-dynamic';
 
 export async function GET(request: NextRequest) {
   const url = new URL(request.url);
-  const limit = parseInt(url.searchParams.get('limit') || '20', 10);
+  const parsed = parseInt(url.searchParams.get('limit') || '20', 10);
+  // A missing, non-numeric or non-positive limit falls back to 20; a negative
+  // value used to reach slice() and return almost the whole list.
+  const limit = Number.isFinite(parsed) && parsed >= 1 ? Math.min(parsed, 100) : 20;
 
-  const searches = listSearches(Math.min(limit, 100));
+  const searches = listSearches(limit);
 
   return NextResponse.json(
     searches.map((s) => ({
