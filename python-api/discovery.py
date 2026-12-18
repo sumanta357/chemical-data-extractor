@@ -63,9 +63,10 @@ def analyze(folder):
         key=Chem.MolToSmiles(m)
         if key not in compounds:
             idx=len(compounds)
-            compounds[key]=dict(id=idx,name=labels[uid],smiles=key,sources=[],**properties(m))
+            compounds[key]=dict(id=idx,name=labels[uid],smiles=key,sources=[],aliases=[],**properties(m))
             fps.append(FP.GetFingerprint(m))
         compounds[key]['sources'].append(uid)
+        compounds[key]['aliases'].append(labels[uid])
         ids[uid]=compounds[key]['id']
     rows=list(compounds.values())
     for i,entry in enumerate(rows):
@@ -103,7 +104,25 @@ def study(state,root):
         raise HTTPException(409,'Complete a search first')
     paths=[d/'nodes.csv',d/'edges.csv']
     if any(p.is_symlink() or not p.is_file() for p in paths): raise HTTPException(410,'Run files unavailable')
-    return cached(d,*(p.stat().st_mtime_ns for p in paths))
+    return identify(cached(d,*(p.stat().st_mtime_ns for p in paths)),state.get('query',''))
+
+
+def identify(data, query):
+    """Keep alternate labels after deduplication. Never substitute a namesake for a reference."""
+    term=query.strip().casefold()
+    rows=data['compounds']
+    matches=[c for c in rows if term in {s.casefold() for s in c['aliases']}]
+    if term in ('aspirin','acetylsalicylic acid','chembl25'):
+        # PubChem CID 2244. Check the actual structure rather than trusting names.
+        valid=[c for c in rows if Chem.MolToInchiKey(Chem.MolFromSmiles(c['smiles']))=='BSYNRYMUTXBXSQ-UHFFFAOYSA-N']
+        if not valid:
+            return dict(data,compounds=[],groups=[],targets=[],skipped=data['skipped']+len(rows))
+        best=valid[0]
+        return dict(data,compounds=[dict(c,name='Aspirin' if c is best else
+            ('Different structure · '+c['formula'] if c in matches else c['name'])) for c in rows])
+    if len(matches)==1:
+        return dict(data,compounds=[dict(c,name=query) if c is matches[0] else c for c in rows])
+    return data
 
 
 @lru_cache(maxsize=64)

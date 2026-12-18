@@ -7,6 +7,15 @@ from rdkit import Chem
 
 
 class StructureTest(unittest.TestCase):
+    def test_aspirin_namesake(self):
+        data=dict(compounds=[
+            dict(name='aspirin',aliases=['aspirin'],formula='C10H10O3',smiles='CC(=O)Oc1ccccc1C(=O)C'),
+            dict(name='2-acetyloxybenzoic acid',aliases=['2-acetyloxybenzoic acid','ASPIRIN'],smiles='CC(=O)Oc1ccccc1C(=O)O')],skipped=0)
+        result=discovery.identify(data,'aspirin')
+        self.assertEqual(result['compounds'][1]['name'],'Aspirin')
+        self.assertNotEqual(result['compounds'][0]['name'],'aspirin')
+        self.assertEqual(data['compounds'][0]['name'],'aspirin')
+
     def test_aspirin(self):
         smiles='CC(=O)Oc1ccccc1C(=O)O'
         props=discovery.properties(Chem.MolFromSmiles(smiles))
