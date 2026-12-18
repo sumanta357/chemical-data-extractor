@@ -1,5 +1,7 @@
 # Chemical Data Extractor
 
+See [Discovery workspace](docs/DISCOVERY.md) for the local Docker preview, structure screening, comparison, lab discussions, report export and scientific limitations.
+
 ## OCI review release
 
 Use [the production runbook](docs/RELEASE.md) for the Docker installation on Ubuntu. Read [the product strategy and pilot economics](docs/STRATEGY.md) before changing any paid entitlements. Other deployment examples below describe alternative runtimes and do not configure this Docker service.

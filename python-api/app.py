@@ -1300,6 +1300,94 @@ def _notebook_owner(sid, request):
     return user["id"]
 
 
+@app.get("/api/search/{search_id}/discovery")
+def discovery_data(search_id: str, request: Request):
+    import discovery
+    state = _owned_run(search_id, request)
+    return JSONResponse(discovery.study(state, EXPORTS_DIR), headers={"Cache-Control":"private, no-store"})
+
+
+@app.get("/api/search/{search_id}/molecule/{index}/{mode}")
+def structure_data(search_id: str, index: int, mode: str, request: Request):
+    from fastapi.responses import Response
+    import discovery
+    state = _owned_run(search_id, request)
+    compounds = discovery.study(state, EXPORTS_DIR)["compounds"]
+    if not 0 <= index < len(compounds):
+        raise HTTPException(404, "Unknown compound")
+    smiles = compounds[index]["smiles"]
+    headers = {"Cache-Control":"private, no-store"}
+    if mode == "svg":
+        return Response(discovery.svg(smiles), media_type="image/svg+xml", headers=headers)
+    if mode == "3d":
+        return JSONResponse(discovery.conformer(smiles), headers=headers)
+    raise HTTPException(404, "Unknown format")
+
+
+@app.post("/api/search/{search_id}/papers")
+def literature(search_id: str, request: Request):
+    import discovery
+    state = _owned_run(search_id, request)
+    return JSONResponse(discovery.papers(state["query"], int(time.time()//86400)),
+                        headers={"Cache-Control":"private, no-store"})
+
+
+class ReviewComment(BaseModel):
+    author: str = Field(min_length=1,max_length=60)
+    text: str = Field(min_length=1,max_length=1500)
+
+
+def _review_digest(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _review_owner(sid, request):
+    if os.getenv("LOCAL_LAB_PREVIEW") == "1" and not _billing.REQUIRE_AUTH:
+        _owned_run(sid,request)
+        return
+    _notebook_owner(sid,request)
+
+
+@app.post("/api/search/{search_id}/review")
+def invite_reviewer(search_id: str, request: Request):
+    _review_owner(search_id,request)
+    state = _owned_run(search_id,request)
+    receipt = research.receipt(state,EXPORTS_DIR)
+    token = secrets.token_urlsafe(32)
+    with research.transaction(SEARCH_DB) as conn:
+        conn.execute("DELETE FROM review_rooms WHERE expires<=?",(time.time(),))
+        conn.execute("INSERT INTO review_rooms(run,digest,expires,snapshot,comments) VALUES(?,?,?,?,?) "
+                     "ON CONFLICT(run) DO UPDATE SET digest=excluded.digest,expires=excluded.expires,snapshot=excluded.snapshot",
+                     (search_id,_review_digest(token),time.time()+86400,_json.dumps(receipt),"[]"))
+    return JSONResponse({"code":token},headers={"Cache-Control":"no-store"})
+
+
+@app.delete("/api/search/{search_id}/review")
+def revoke_reviewer(search_id: str, request: Request):
+    _review_owner(search_id,request)
+    with research.transaction(SEARCH_DB) as conn:
+        conn.execute("DELETE FROM review_rooms WHERE run=?",(search_id,))
+    return {"revoked": True}
+
+
+@app.post("/api/review")
+def review_thread(request: Request, comment: Optional[ReviewComment] = None):
+    digest=_review_digest(request.headers.get("x-review-code",""))
+    with research.transaction(SEARCH_DB) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row=conn.execute("SELECT snapshot, comments, expires FROM review_rooms WHERE digest=? AND expires>?",
+                         (digest,time.time())).fetchone()
+        if not row:
+            raise HTTPException(404,"Code invalid, revoked or expired")
+        thread=_json.loads(row[1])
+        if comment:
+            if len(thread)>=100:
+                raise HTTPException(409,"Review limit reached")
+            thread.append({"author":comment.author,"text":comment.text,"time":datetime.now(timezone.utc).isoformat()})
+            conn.execute("UPDATE review_rooms SET comments=? WHERE digest=?",(_json.dumps(thread),digest))
+    return JSONResponse({"record":_json.loads(row[0]),"comments":thread,"expires":row[2]},headers={"Cache-Control":"no-store"})
+
+
 @app.get("/api/search/{search_id}/receipt")
 def run_receipt(search_id: str, request: Request):
     return JSONResponse(research.receipt(_owned_run(search_id, request), EXPORTS_DIR),

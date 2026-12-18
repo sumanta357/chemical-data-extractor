@@ -56,7 +56,9 @@ WORKDIR /app
 
 # Python dependencies for the engine + FastAPI layer
 COPY python-api/requirements.txt /app/python-api/requirements.txt
-RUN pip install --no-cache-dir -r /app/python-api/requirements.txt
+RUN apt-get update && apt-get install -y --no-install-recommends libxrender1 libxext6 libsm6 libgl1 libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir --timeout 90 -r /app/python-api/requirements.txt
 
 # Copy engine code (api/) — imported at runtime via sys.path
 COPY api/ /app/api/

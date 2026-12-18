@@ -107,6 +107,25 @@ class GraphEndpoint(unittest.TestCase):
         engine_app.searches["gr4ph001"]["status"]="running"
         self.assertEqual(self.client.get(url+"receipt").status_code,409)
 
+    def test_discovery_privacy_and_collaboration(self):
+        from unittest.mock import patch
+        prefix = "/api/search/gr4ph001/"
+        guest = TestClient(engine_app.app)
+        self.assertEqual(guest.get(prefix+"discovery").status_code,404)
+        self.assertEqual(guest.get(prefix+"molecule/0/3d").status_code,404)
+        self.assertEqual(guest.post(prefix+"papers").status_code,404)
+        self.assertEqual(self.client.get(prefix+"discovery").status_code,200)
+        with patch.object(engine_app.billing_store, "get_search_owner",return_value=self.account["id"]):
+            self.assertEqual(guest.post(prefix+"review").status_code,404)
+            code=self.client.post(prefix+"review").json()["code"]
+            headers={"x-review-code":code}
+            res=guest.post("/api/review",headers=headers,json={"author":"A","text":"Inspect assay"})
+            self.assertEqual(res.json()["comments"][0]["text"],"Inspect assay")
+            self.assertNotIn("note",res.json()["record"])
+            self.assertEqual(guest.post("/api/review").status_code,404)
+            self.client.delete(prefix+"review")
+            self.assertEqual(guest.post("/api/review",headers=headers).status_code,404)
+
     def test_unconfigured_analyst_does_not_charge(self):
         from unittest.mock import patch
         with patch.object(engine_app, "_get_providers", return_value=[]), patch.object(

@@ -2,6 +2,9 @@
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 import SearchForm from '@/components/SearchForm';
+import DiscoveryLab from '@/components/DiscoveryLab';
+import ReviewRoom from '@/components/ReviewRoom';
+import './lab.css';
 import ProgressView from '@/components/ProgressView';
 import ResultsView from '@/components/ResultsView';
 import HistoryPanel from '@/components/HistoryPanel';
@@ -411,11 +414,10 @@ export default function HomePage() {
           <div className="min-w-0">
             <p className="eyebrow">Research workspace</p>
             <h1 className="mt-1 text-[24px] font-semibold leading-tight tracking-tight text-fg sm:text-[27px]">
-              Knowledge graph explorer
+              Molecular discovery
             </h1>
             <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-fg-muted">
-              One query expands across chemistry, proteomics and pathway sources;
-              the assembled graph, its verdict and every export land here.
+              Explore a structure, compare evidence and review findings with your lab.
             </p>
           </div>
           <ul className="flex flex-wrap items-center gap-1.5 text-[11px] text-fg-subtle">
@@ -430,6 +432,10 @@ export default function HomePage() {
           </ul>
         </div>
 
+        {activeTab === 'search' && process.env.NEXT_PUBLIC_RUN_RECORDS === '1' && <>
+          <ReviewRoom key={search?.search_id} id={hasResults ? search?.search_id : undefined}/>
+          {hasResults && search && <DiscoveryLab key={search.search_id} id={search.search_id} query={search.query}/>}
+        </>}
         {activeTab === 'search' && (
           <div className="mt-6 grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
             {/* Query + assistant column */}
