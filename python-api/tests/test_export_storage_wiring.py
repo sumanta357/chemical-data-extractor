@@ -51,11 +51,11 @@ class SchemaMigration(unittest.TestCase):
         self.tmp.cleanup()
 
     def _columns(self) -> set:
-        with sqlite3.connect(str(self.db)) as conn:
+        with engine_app.research.transaction(self.db) as conn:
             return {r[1] for r in conn.execute("PRAGMA table_info(searches)")}
 
     def test_legacy_database_gains_the_storage_column(self):
-        with sqlite3.connect(str(self.db)) as conn:
+        with engine_app.research.transaction(self.db) as conn:
             conn.execute(LEGACY_SCHEMA)
 
         with mock.patch.object(engine_app, "SEARCH_DB", self.db):
@@ -64,7 +64,7 @@ class SchemaMigration(unittest.TestCase):
         self.assertIn("storage", self._columns())
 
     def test_migration_keeps_existing_rows(self):
-        with sqlite3.connect(str(self.db)) as conn:
+        with engine_app.research.transaction(self.db) as conn:
             conn.execute(LEGACY_SCHEMA)
             conn.execute(
                 "INSERT INTO searches (search_id, query, status) VALUES (?, ?, ?)",
@@ -74,7 +74,7 @@ class SchemaMigration(unittest.TestCase):
         with mock.patch.object(engine_app, "SEARCH_DB", self.db):
             engine_app._init_db()
 
-        with sqlite3.connect(str(self.db)) as conn:
+        with engine_app.research.transaction(self.db) as conn:
             rows = conn.execute("SELECT search_id, query FROM searches").fetchall()
         self.assertEqual(rows, [("old1", "aspirin")])
 
@@ -133,7 +133,7 @@ class ArchivePersistence(unittest.TestCase):
     def test_storage_survives_a_save(self):
         with mock.patch.object(engine_app, "SEARCH_DB", self.db):
             engine_app._save_search(self.state)
-        with sqlite3.connect(str(self.db)) as conn:
+        with engine_app.research.transaction(self.db) as conn:
             raw = conn.execute(
                 "SELECT storage FROM searches WHERE search_id = ?", ("abc123",)
             ).fetchone()[0]
@@ -145,7 +145,7 @@ class ArchivePersistence(unittest.TestCase):
         state.pop("storage")
         with mock.patch.object(engine_app, "SEARCH_DB", self.db):
             engine_app._save_search(state)
-        with sqlite3.connect(str(self.db)) as conn:
+        with engine_app.research.transaction(self.db) as conn:
             raw = conn.execute(
                 "SELECT storage FROM searches WHERE search_id = ?", ("abc123",)
             ).fetchone()[0]
@@ -156,7 +156,7 @@ class ArchivePersistence(unittest.TestCase):
             engine_app._save_search(self.state)
             # The completion path saves again after setting progress.
             engine_app._save_search({**self.state, "progress": "✅ done"})
-        with sqlite3.connect(str(self.db)) as conn:
+        with engine_app.research.transaction(self.db) as conn:
             raw = conn.execute(
                 "SELECT storage FROM searches WHERE search_id = ?", ("abc123",)
             ).fetchone()[0]
@@ -203,14 +203,14 @@ class HealthReporting(unittest.TestCase):
                 mock.patch.object(gcs_storage, "bucket_name", return_value=""):
             report = asyncio.run(engine_app.health())
         self.assertFalse(report["export_storage"]["configured"])
-        self.assertIsNone(report["export_storage"]["bucket"])
+        self.assertNotIn("bucket", report["export_storage"])
 
-    def test_health_reports_the_bucket_when_configured(self):
+    def test_health_hides_the_bucket_when_configured(self):
         with mock.patch.object(gcs_storage, "is_configured", return_value=True), \
                 mock.patch.object(gcs_storage, "bucket_name", return_value="my-bucket"):
             report = asyncio.run(engine_app.health())
         self.assertTrue(report["export_storage"]["configured"])
-        self.assertEqual(report["export_storage"]["bucket"], "my-bucket")
+        self.assertNotIn("bucket", report["export_storage"])
 
     def test_health_is_not_broken_when_the_storage_layer_is_missing(self):
         # The import is guarded, so _gcs can be None on a bad deploy.

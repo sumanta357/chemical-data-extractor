@@ -81,6 +81,8 @@ function mergeSearches(server: SearchSummary[], local: SearchSummary[]): SearchS
 
 export default function HistoryPanel({ onViewSearch }: Props) {
   const [searches, setSearches] = useState<SearchSummary[]>([]);
+  const [filter,setFilter] = useState('');
+  const visible = searches.filter(s => [s.query,s.project,s.status,s.search_id].join(' ').toLowerCase().includes(filter.trim().toLowerCase()));
   const [hasLocal, setHasLocal] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -192,8 +194,18 @@ export default function HistoryPanel({ onViewSearch }: Props) {
       )}
 
       {!loading && !error && searches.length > 0 && (
+        <div className="mt-4">
+          <div className="grid gap-3 rounded-lg border border-line bg-surface p-4 sm:grid-cols-3">
+            <label className="sm:col-span-2 text-sm font-medium">Filter recent research
+              <input type="search" className="mt-1 block w-full rounded-md border border-line bg-surface-2 px-3 py-2" value={filter} onChange={e=>setFilter(e.target.value)} placeholder="Query, project, status or run ID" />
+            </label>
+            <p className="self-center text-sm text-fg-muted" role="status">{visible.length} matches · {visible.filter(s=>s.status==='completed').length} completed</p>
+          </div>
+        </div>
+      )}
+      {!loading && !error && visible.length > 0 && (
         <ul className="mt-4 space-y-2">
-          {searches.map((s) => {
+          {visible.map((s) => {
             const key = statusKey(s.status);
             return (
               <li key={s.search_id}>
@@ -205,7 +217,7 @@ export default function HistoryPanel({ onViewSearch }: Props) {
                   <span className="min-w-0 flex-1">
                     <span className="flex flex-wrap items-center gap-2">
                       <span className="truncate text-sm font-medium text-fg">
-                        {s.query}
+                        {s.project && <span className="mr-2 text-accent">{s.project} /</span>}{s.query}
                       </span>
                       <span className={statusPill(s.status)}>{STATUS_LABEL[key]}</span>
                     </span>

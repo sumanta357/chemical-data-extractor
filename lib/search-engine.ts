@@ -139,6 +139,9 @@ function runCleanup(): void {
 
 // ── Constants ───────────────────────────────────────────────────────────
 const BASE_DIR = process.cwd();
+const pythonCmd = process.env.PYTHON_EXECUTABLE?.trim() ||
+  (process.platform === 'win32' ? 'python' : 'python3');
+const pythonFlags = ['-X', 'utf8', '-u'];
 const EXPORTS_DIR = path.join(BASE_DIR, 'exports');
 
 // Production (Vercel) has a read-only filesystem — never crash module load
@@ -437,8 +440,8 @@ function runSearch(
     return;
   }
 
-  const pythonCmd = 'python3';
   const pythonArgs = [
+    ...pythonFlags,
     path.join(BASE_DIR, 'api', 'scigraph.py'),
     query,
     '--query-type',
@@ -456,7 +459,6 @@ function runSearch(
 
   const proc = spawn(pythonCmd, pythonArgs, {
     cwd: BASE_DIR,
-    env: { ...process.env, PYTHONUNBUFFERED: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
@@ -523,9 +525,8 @@ function runSearch(
     if (err && err.code === 'ENOENT') {
       state.status = 'failed';
       state.error =
-        'python3 is not available in this runtime and SEARCH_ENGINE_URL is not configured. ' +
-        'Set SEARCH_ENGINE_URL (the hosted Python engine) to run searches in production.';
-      state.log.push(`❌ python3 not found — set SEARCH_ENGINE_URL to use the hosted engine`);
+        'Python not found. Set PYTHON_EXECUTABLE to a Python interpreter or configure SEARCH_ENGINE_URL.';
+      state.log.push(state.error);
       state.elapsed_seconds = (Date.now() - startTime) / 1000;
       persistSearches();
       return;
@@ -598,15 +599,15 @@ function runEnrichment(
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     const proc = spawn(
-      'python3',
+      pythonCmd,
       [
+        ...pythonFlags,
         path.join(BASE_DIR, 'api', 'enrich_exports.py'),
         '--export-dir',
         exportDir,
       ],
       {
         cwd: BASE_DIR,
-        env: { ...process.env, PYTHONUNBUFFERED: '1' },
         stdio: ['ignore', 'pipe', 'pipe'],
       }
     );
@@ -1116,8 +1117,9 @@ export async function getDecisionIntel(
       // against the FastAPI service's EXPORTS_DIR, which is a different
       // directory in the two-process layout, so every verdict 404'd.
       const child = spawn(
-        'python3',
+        pythonCmd,
         [
+          ...pythonFlags,
           '-c',
           script,
           PY_API_DIR,

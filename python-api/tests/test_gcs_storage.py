@@ -89,7 +89,7 @@ def _export_dir(root: Path, files=None) -> str:
         "edges.csv": "src,dst\n1,2\n",
         "enriched_data.xlsx": "PK\x03\x04fake",
     }).items():
-        (d / name).write_text(body, encoding="utf-8")
+        (d / name).write_bytes(body.encode("utf-8"))
     return str(d)
 
 

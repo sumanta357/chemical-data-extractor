@@ -436,7 +436,7 @@ export default function HomePage() {
             <div className="space-y-4 lg:col-span-4 lg:sticky lg:top-[4.5rem] 2xl:col-span-3">
               <SearchForm onSearch={handleSearch} isRunning={isRunning} />
               <AIAssistant
-                searchId={search && search.search_id !== 'error' ? search.search_id : null}
+                searchId={search?.status === 'completed' ? search.search_id : null}
                 query={search?.query ?? null}
               />
             </div>

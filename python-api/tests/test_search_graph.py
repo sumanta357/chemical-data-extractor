@@ -83,6 +83,33 @@ class GraphEndpoint(unittest.TestCase):
         engine_app.SEARCH_DB = self._orig_db
         self.tmp.cleanup()
 
+    def test_receipt_and_annotations(self):
+        from unittest.mock import patch
+        import hashlib
+        url = "/api/search/gr4ph001/"
+        res = self.client.get(url + "receipt")
+        self.assertEqual(res.status_code, 200, res.text)
+        data = res.json()
+        self.assertEqual(data["files"]["nodes.csv"]["sha256"],
+                         hashlib.sha256((Path(self.search_dir) / "nodes.csv").read_bytes()).hexdigest())
+        self.assertNotIn("export_dir", data)
+        self.assertEqual(TestClient(engine_app.app).get(url + "receipt").status_code, 404)
+        with patch.object(engine_app.billing_store, "get_search_owner", return_value=self.account["id"]):
+            note = {"project":"COX", "note":"Check assay conditions"}
+            self.assertEqual(self.client.put(url+"annotation",json=note).status_code, 200)
+            self.assertEqual(self.client.get(url+"annotation").json(),note)
+            self.assertEqual(TestClient(engine_app.app).put(url+"annotation", json=note).status_code,404)
+            self.assertEqual(self.client.put(url+"annotation",json=dict(note, note="x"*2001)).status_code,422)
+        engine_app.searches["gr4ph001"]["status"]="running"
+        self.assertEqual(self.client.get(url+"receipt").status_code,409)
+
+    def test_unconfigured_analyst_does_not_charge(self):
+        from unittest.mock import patch
+        with patch.object(engine_app, "_get_providers", return_value=[]), patch.object(
+              engine_app._billing, "record_analyst_usage") as charge:
+            self.assertEqual(self.client.post("/api/analyze",json={"prompt":"summary"}).status_code,503)
+            charge.assert_not_called()
+
     def test_draws_the_graph_the_search_actually_found(self):
         res = self.client.get("/api/search/gr4ph001/graph")
         self.assertEqual(res.status_code, 200)

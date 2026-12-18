@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import app as engine_app  # noqa: E402
 
 
+@unittest.skipUnless(sys.platform.startswith("linux"), "CPU sampler uses Linux procfs")
 class CpuSampling(unittest.TestCase):
     """The signal the whole decision rests on has to be real."""
 
