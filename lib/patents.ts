@@ -25,7 +25,7 @@
  * text value that merely starts with an office code and ends in a year
  * ("EGFR2024") is not mistaken for a publication number.
  */
-const PATENT_DOCUMENT_RE = /^[A-Z]{2}(?:RE|PP|D|T|H)?\d{4,}(?:[A-Z]\d*)?$/;
+const PATENT_DOCUMENT_RE = /^[A-Z]{2}(?:RE|PP|D|T|H|S|R)?\d{4,}(?:[A-Z]\d*)?$/;
 
 /** The connector's "no document found" link rows, which are not patents. */
 const PLACEHOLDER_PREFIXES = ['PATENTSEARCH', 'SEARCH'];

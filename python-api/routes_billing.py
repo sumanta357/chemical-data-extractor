@@ -335,6 +335,8 @@ async def list_academics(
         order=order, limit=limit, offset=offset,
     )
     result["academician_types"] = billing_store.ACADEMICIAN_TYPES
+    if os.getenv("ADMIN_METRICS") == "1":
+        result["metrics"] = billing_store.business_metrics()
     return result
 
 

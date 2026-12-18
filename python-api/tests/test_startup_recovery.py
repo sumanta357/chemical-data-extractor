@@ -30,7 +30,7 @@ class StartupReconciliation(unittest.TestCase):
         self.tmp.cleanup()
 
     def _insert(self, search_id: str, status: str):
-        with sqlite3.connect(str(self.db)) as conn:
+        with engine_app.research.transaction(self.db) as conn:
             conn.execute(
                 "INSERT INTO searches (search_id, query, status, created_at) "
                 "VALUES (?, ?, ?, ?)",
@@ -38,7 +38,7 @@ class StartupReconciliation(unittest.TestCase):
             )
 
     def _row(self, search_id: str):
-        with sqlite3.connect(str(self.db)) as conn:
+        with engine_app.research.transaction(self.db) as conn:
             conn.row_factory = sqlite3.Row
             return conn.execute(
                 "SELECT status, error, progress FROM searches WHERE search_id = ?",
@@ -96,7 +96,7 @@ class RestoreCompletedSearches(unittest.TestCase):
 
     def test_plain_text_truncated_log_does_not_hide_the_search(self):
         import json
-        with sqlite3.connect(str(self.db)) as conn:
+        with engine_app.research.transaction(self.db) as conn:
             conn.execute(
                 "INSERT INTO searches (search_id, query, status, log, export_files, "
                 "export_dir, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -144,7 +144,7 @@ class MarkInterruptedInMemory(unittest.TestCase):
             engine_app._mark_interrupted("server is shutting down")
 
         self.assertEqual(engine_app.searches["live1"]["status"], "failed")
-        with sqlite3.connect(str(self.db)) as conn:
+        with engine_app.research.transaction(self.db) as conn:
             status = conn.execute(
                 "SELECT status FROM searches WHERE search_id = 'live1'"
             ).fetchone()

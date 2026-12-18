@@ -1,0 +1,37 @@
+services:
+  chem:
+    image: ${CHEM_IMAGE:-chem-review:local}
+    build: .
+    restart: unless-stopped
+    init: true
+    env_file: .env
+    environment:
+      PORT: "10000"
+      SEARCH_DB: /data/searches.db
+      BILLING_DB: /data/billing.db
+      EXPORTS_DIR: /data/exports
+      WORKSPACE_DIR: /data/workspace
+      REQUIRE_AUTH: "1"
+      PRIVATE_RUNS: "1"
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MAX_ACTIVE_JOBS: "6"
+      MAX_CONCURRENT_SEARCHES: "1"
+      MAX_SEARCH_SECONDS: "3000"
+    ports:
+      - "127.0.0.1:${CHEM_PORT:-10001}:10000"
+    volumes:
+      - state:/data
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: ${CHEM_MEMORY:-2g}
+    cpus: ${CHEM_CPUS:-1.5}
+    pids_limit: 160
+    stop_grace_period: 60s
+    logging:
+      driver: json-file
+      options:
+        max-size: 8m
+        max-file: "3"
+volumes:
+  state:

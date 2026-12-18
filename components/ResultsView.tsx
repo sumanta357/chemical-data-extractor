@@ -13,6 +13,7 @@ import { sameOriginLink } from '@/components/export-link';
 import { cx, note } from '@/components/ui';
 import { patentLink } from '@/lib/patents';
 import { authHeaders } from '@/lib/billing';
+import RunRecord from './RunRecord';
 import type {
   DecisionIntel,
   ExportFile,
@@ -1686,6 +1687,8 @@ export default function ResultsView({ search }: Props) {
           </div>
         </div>
 
+        {process.env.NEXT_PUBLIC_RUN_RECORDS === '1' && search.status === 'completed' &&
+          <RunRecord key={search.search_id} id={search.search_id} />}
         {/* Result filters: apply to every tab; the export files stay whole. */}
         <div className="mt-3 rounded-lg border border-line bg-surface-2 px-3 py-2.5">
           <div className="flex flex-wrap items-end gap-x-3 gap-y-2">

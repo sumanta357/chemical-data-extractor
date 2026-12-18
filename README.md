@@ -1,4 +1,16 @@
-# Chemical Data Extractor & Enterprise Scientific Knowledge Graph Platform
+# Chemical Data Extractor
+
+See [Discovery workspace](docs/DISCOVERY.md) for the local Docker preview, structure screening, comparison, lab discussions, report export and scientific limitations.
+
+## OCI review release
+
+Use [the production runbook](docs/RELEASE.md) for the Docker installation on Ubuntu. Read [the product strategy and pilot economics](docs/STRATEGY.md) before changing any paid entitlements. Other deployment examples below describe alternative runtimes and do not configure this Docker service.
+
+The production image builds a static Next.js interface and runs FastAPI. The local Next.js API is a development option with different authentication and persistence. Never expose that development server as the paid service.
+
+After a search finishes, inspect **Evidence coverage** above the graph filters. Expand **Research notebook** to download a JSON record alongside the two original CSVs. Signed-in owners can label a run and save a private note. Use **History** to filter recent runs by project, query, status or ID. Saving a note does not extend export retention. Select the analyst sharing checkbox only for data approved for the configured external providers.
+
+On a separate staging host with Docker Compose v2, copy .env.example to .env, set staging credentials and run `sh scripts/stage.sh`. The staging service binds to 127.0.0.1:10001. Never point a test instance at production billing or replace a live container before backing up its actual data paths. See the runbook for Linux CI and verification.
 
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/)
 [![Next.js](https://img.shields.io/badge/Next.js-14-black.svg)](https://nextjs.org/)
@@ -7,7 +19,7 @@
 
 An enterprise-grade, multi-hop automated scientific discovery engine that extracts, resolves, aligns, and constructs comprehensive knowledge graphs for chemical compounds, bioactivities, enzyme kinetics, 3D PDB structures, and biological pathways.
 
-**New: Web UI with deployment support!** Run queries via a modern web interface or the CLI — deployed on **Freebuff Cloud** as a Next.js app with Python backend.
+For local development use the CLI or Next.js with PYTHON_EXECUTABLE set to an interpreter with the engine dependencies installed.
 
 ---
 

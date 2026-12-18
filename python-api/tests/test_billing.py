@@ -464,6 +464,14 @@ class PaymentLifecycleTests(unittest.TestCase):
 # ── Usage accounting & quotas ────────────────────────────────────────────────
 
 class UsageTests(unittest.TestCase):
+    def test_metrics_exclude_failed_and_duplicate_charges(self):
+        before = billing_store.business_metrics()
+        for pid, status in [('paid_metrics','captured'), ('paid_metrics','captured'), ('failed_metrics','failed')]:
+            billing_store.record_payment(pid, None, None, 'pro', 49900, status, captured=status=='captured')
+        after = billing_store.business_metrics()
+        self.assertEqual(after['captures'], before['captures']+1)
+        self.assertEqual(after['paise'], before['paise']+49900)
+
     def test_search_usage_counted_once_per_search(self):
         user = make_user("usage@example.com", plan="starter")
         billing_store.set_search_owner("search_abc", user["id"])

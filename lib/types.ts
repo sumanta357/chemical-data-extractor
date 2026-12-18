@@ -62,6 +62,7 @@ export interface SearchState {
 }
 
 export interface SearchSummary {
+  project?: string;
   search_id: string;
   query: string;
   hops?: number | null;

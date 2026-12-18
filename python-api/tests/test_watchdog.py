@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import app as engine_app  # noqa: E402
 
 
+@unittest.skipUnless(sys.platform.startswith("linux"), "CPU sampler uses Linux procfs")
 class CpuSampling(unittest.TestCase):
     """The signal the whole decision rests on has to be real."""
 
@@ -63,8 +64,13 @@ class CpuSampling(unittest.TestCase):
         """A child that is alive but idle must read as idle, not as working."""
         import subprocess
         child = subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(30)"])
+            [sys.executable, "-c", "import time; print('ready',flush=True); time.sleep(30)"],
+            stdout=subprocess.PIPE)
+        self.addCleanup(child.wait)
         self.addCleanup(child.kill)
+        self.addCleanup(child.stdout.close)
+        # Exclude interpreter startup from the idle sampling window.
+        self.assertEqual(child.stdout.readline().strip(), b"ready")
         first = engine_app._process_cpu_seconds(child.pid)
         self.assertIsNotNone(first)
         time.sleep(1.5)

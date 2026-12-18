@@ -14,7 +14,7 @@
 # Run:   docker run -p 10000:10000 chemical-data-extractor
 
 # ── Stage 1: build the Next.js UI as a static export ─────────────────────────
-FROM node:20-slim AS ui-build
+FROM node:22-bookworm-slim AS ui-build
 
 WORKDIR /ui
 
@@ -33,11 +33,11 @@ COPY lib ./lib
 COPY public ./public
 COPY next.config.js tailwind.config.js postcss.config.js tsconfig.json ./
 RUN rm -rf app/api
-ENV NEXT_STATIC_EXPORT=1
+ENV NEXT_STATIC_EXPORT=1 NEXT_PUBLIC_RUN_RECORDS=1 NEXT_TELEMETRY_DISABLED=1
 RUN npm run build
 
 # ── Stage 2: Python runtime — engine + static UI, nothing else ────────────────
-FROM python:3.10-slim
+FROM python:3.12-slim-bookworm
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
@@ -45,19 +45,20 @@ ENV PYTHONUNBUFFERED=1 \
 # Export retention and the exports disk cap, set in the image so the container
 # and the code agree: 24 hours and 1 GB.
 #
-# MAX_SEARCH_SECONDS=0 removes the per-search wall clock, so a query on this
-# dedicated box runs until it finishes instead of being killed at 50 minutes.
+# MAX_SEARCH_SECONDS=3000 limits a search to 50 minutes.
 # The watchdog still kills an engine that goes silent AND idle for
 # STALL_TIMEOUT_SECONDS, so a genuinely wedged process cannot hold a slot.
 ENV MAX_STORAGE_MB=1024 \
     EXPORT_MAX_AGE_MINUTES=1440 \
-    MAX_SEARCH_SECONDS=0
+    MAX_SEARCH_SECONDS=3000
 
 WORKDIR /app
 
 # Python dependencies for the engine + FastAPI layer
 COPY python-api/requirements.txt /app/python-api/requirements.txt
-RUN pip install --no-cache-dir -r /app/python-api/requirements.txt
+RUN apt-get update && apt-get install -y --no-install-recommends libxrender1 libxext6 libsm6 libgl1 libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir --timeout 90 -r /app/python-api/requirements.txt
 
 # Copy engine code (api/) — imported at runtime via sys.path
 COPY api/ /app/api/
@@ -71,6 +72,9 @@ COPY --from=ui-build /ui/out /app/ui-out
 WORKDIR /app/python-api
 
 # Render injects PORT; uvicorn binds it directly (the ONLY server process)
+RUN mkdir -p /data && chown 10001:10001 /data
+USER 10001:10001
 EXPOSE 10000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 CMD ["python", "-c", "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:'+os.getenv('PORT','10000')+'/api/health',timeout=4)"]
 
-CMD ["sh", "-c", "uvicorn app:app --host 0.0.0.0 --port ${PORT:-10000}"]
+CMD ["sh", "-c", "exec uvicorn app:app --host 0.0.0.0 --port ${PORT:-10000}"]

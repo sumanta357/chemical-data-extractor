@@ -29,6 +29,7 @@ export default function AIAssistant({ searchId, query }: Props) {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
+  const [sharedRun, setSharedRun] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const ask = async (prompt: string) => {
@@ -43,15 +44,14 @@ export default function AIAssistant({ searchId, query }: Props) {
     try {
       // Pass search context so the model can reason about the current result set
       const contextParts = [
-        query ? `Active search query: "${query}"` : null,
-        searchId && searchId !== 'error' ? `Search id: ${searchId}` : null,
+        query && sharedRun && sharedRun === searchId ? `Active search query: "${query}"` : null,
       ].filter(Boolean);
       const context = contextParts.join(' · ') || undefined;
 
       const res = await fetch('/api/analyze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
-        body: JSON.stringify({ prompt: trimmed, context }),
+        body: JSON.stringify({ prompt: trimmed, context, searchId: sharedRun === searchId ? searchId : null }),
       });
       const data = await res.json().catch(() => ({}));
 
@@ -103,14 +103,19 @@ export default function AIAssistant({ searchId, query }: Props) {
           </p>
         </div>
         <span className="mt-0.5 flex shrink-0 items-center gap-1.5 text-[11px] text-fg-subtle">
-          <span
-            aria-hidden
-            className="h-1.5 w-1.5 rounded-full bg-success"
-          />
-          Online
+          {busy ? 'Connecting…' : !turns.length ? 'Not checked' :
+            turns[turns.length - 1].error ? 'Unavailable' : 'Connected'}
         </span>
       </div>
 
+      <div className="border-b border-line px-4 py-3 text-xs text-fg-muted">
+        Prompts go to external AI providers. Keep confidential data out.
+        {searchId && <label className="mt-2 flex items-start gap-2">
+          <input type="checkbox" checked={sharedRun === searchId}
+            onChange={e=>setSharedRun(e.target.checked ? searchId : null)} />
+          Include this query, run metadata and up to 25 relationships for analysis
+        </label>}
+      </div>
       {/* Conversation */}
       <div
         ref={scrollRef}

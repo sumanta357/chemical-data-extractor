@@ -1,0 +1,39 @@
+.labPanel,.reviewBox{--jade:#087568;--ink:#112f39;--soft:#edf5f4;--muted:#49646b;color:var(--ink);background:#fff;border:1px solid #c7d9db;border-radius:18px;margin-top:20px;font-size:14px;line-height:1.55;overflow:hidden;box-shadow:0 12px 36px #0426230c}
+.labPanel header,.labSummary,.labTools,.labPanel nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.labPanel header{justify-content:space-between;padding:24px 28px;background:radial-gradient(ellipse at right bottom,#18645e,transparent 70%),#102e39;color:white}
+.labPanel h2{font:normal clamp(26px,3vw,42px)/1.2 Georgia,serif;overflow-wrap:anywhere}
+.labKicker{font:600 11px/2 monospace;color:#8fe3ce;letter-spacing:.14em;text-transform:uppercase}
+.labSummary span{padding:0 16px;border-left:1px solid #ffffff44;font-size:12px;color:#c9e3e0}
+.labSummary b{display:block;font-size:24px;color:white}
+.labPanel nav{gap:4px;padding:12px 20px;border-bottom:1px solid #dae6e5}
+.labPanel button,.reviewBox button{border-radius:8px;padding:8px 13px;font-weight:600;font-size:13px;color:var(--jade);background:var(--soft)}
+.labPanel nav button{background:white;color:#415d66}
+.labPanel button:hover,.labPanel button[aria-pressed=true],.reviewBox button:hover,.labPanel .printBtn{background:var(--jade);color:white}
+.labPanel button:disabled,.reviewBox button:disabled{opacity:.5}
+.labBody,.reviewBox{padding:20px 26px}
+.reviewBox{padding-block:12px;background:#f5faf9}
+.labBody summary,.reviewBox summary{cursor:pointer;color:var(--jade);font-weight:600}
+.labPanel h3,.reviewBox h3{font-size:20px;font-weight:650;letter-spacing:-.02em;overflow-wrap:anywhere}
+.labPanel small,.labPanel p,.reviewBox p,.reviewBox small{color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+.labPanel p,.reviewBox p:not(:empty){margin:10px 0}
+.labTools{margin:10px 0 18px}
+.labTools label{font-size:12px;font-weight:600;max-width:100%}
+.labPanel select,.labPanel input,.reviewBox .field{border:1px solid #a7c4c1;border-radius:8px;color:#173944;background:white;padding:8px 12px;max-width:100%;font-size:14px;color-scheme:light}
+.labPanel select{display:block;width:min(390px,72vw);margin-top:4px}
+.reviewBox input.field{max-width:360px}
+.labGrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px;align-items:start}
+.plate{background:radial-gradient(#c3d9da .8px,transparent 1px) 0 0/16px 16px,#f2f8f8;border:1px solid #daebeb;border-radius:16px;padding:12px;min-width:0}
+.molPlate,.molCanvas{display:block;width:100%;height:clamp(200px,25vw,310px);object-fit:contain}
+.molCanvas{touch-action:none;background:#112d3d;border-radius:12px;cursor:grab}
+.molCaption{font:12px/1.6 monospace;overflow-wrap:anywhere;color:#375a60;background:#ffffffdc;padding:10px;border-radius:8px}
+.labMetrics{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0}
+.labMetrics div,.labEmpty{background:var(--soft);border-radius:10px;padding:14px}
+.labMetrics strong{display:block;font-size:21px;font-variant-numeric:tabular-nums}
+.labPanel details{margin:16px 0}.labPanel code,.roomBody{overflow-wrap:anywhere}
+.labPanel article,.signals>div,.roomBody blockquote{border-top:1px solid #d3e5e6;padding:13px 0;break-inside:avoid}
+.signals b{display:inline-block;min-width:120px;color:var(--jade)}.signals small,.labPanel article small{display:block}
+.labPanel a{color:var(--jade);font-weight:600;text-decoration:underline}
+.labScroll{overflow:auto}.labPanel table{width:100%;text-align:left;white-space:nowrap;font-size:13px}.labPanel td,.labPanel th{padding:10px;border-bottom:1px solid #d3e5e6}.labPanel th{background:var(--soft)}.labPanel td button{max-width:290px;white-space:normal;overflow-wrap:anywhere}
+.runPaper{overflow-wrap:anywhere}.runPaper .molPlate{height:200px}.printBtn{float:right}
+@media(max-width:760px){.labGrid{grid-template-columns:minmax(0,1fr)}.labBody,.reviewBox,.labPanel header{padding:14px}.labPanel nav{padding:8px}.labSummary span{padding:0 6px}.labPanel button{padding:7px 9px}}
+@media print{body *:not(:has(.runPaper)):not(.runPaper):not(.runPaper *){display:none!important}body:has(.runPaper) *:has(.runPaper){display:block!important;overflow:visible!important;margin:0!important;padding:0!important;border:none!important;background:white!important;box-shadow:none!important;max-width:none!important}.runPaper .printBtn{display:none!important}.runPaper *{color:#111!important}.runPaper table{white-space:normal;font-size:9pt;table-layout:fixed}.runPaper td,.runPaper th,.runPaper td button{padding:2px;font-size:8pt}.runPaper tr{break-inside:avoid}.labScroll{overflow:visible}.runPaper h3{break-after:avoid}}
