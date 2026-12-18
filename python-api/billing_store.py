@@ -655,6 +655,21 @@ def set_search_owner(search_id: str, user_id: int) -> None:
     )
 
 
+def business_metrics() -> dict:
+    """Rolling activity, not accrued revenue. Excludes non-INR payments."""
+    since = _iso(_now() - timedelta(days=30))
+    usage = db.query_one("""
+        SELECT COUNT(DISTINCT user_id) AS active,
+        COALESCE(SUM(CASE WHEN kind='search' THEN units ELSE 0 END),0) AS searches
+        FROM usage_events WHERE created_at >= ?""", (since,))
+    payments = db.query_one("""
+        SELECT COUNT(*) AS captures, COALESCE(SUM(amount_paise),0) AS paise
+        FROM payments WHERE status='captured' AND currency='INR'
+        AND COALESCE(captured_at,created_at) >= ?""", (since,))
+    return {key:int(source[key]) for source, keys in
+            [(usage, ("active","searches")), (payments, ("captures","paise"))] for key in keys}
+
+
 def get_search_owner(search_id: str) -> Optional[int]:
     """The account that started a search, or None for an anonymous one."""
     row = db.query_one("SELECT user_id FROM search_owners WHERE search_id = ?", (search_id,))

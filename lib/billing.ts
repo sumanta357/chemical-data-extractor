@@ -172,6 +172,7 @@ export const listAcademics = (params: Record<string, string>, adminToken: string
     sort: string;
     order: string;
     academician_types: string[];
+    metrics?: { active: number; searches: number; captures: number; paise: number };
   }>;
 };
 

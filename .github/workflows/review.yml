@@ -18,3 +18,13 @@ jobs:
       - run: cp .env.example .env && docker compose config --quiet
       - run: docker build -t chem-review:ci .
       - run: sh scripts/smoke.sh chem-review:ci
+      - name: Check Compose startup and volume persistence
+        env:
+          CHEM_IMAGE: chem-review:ci
+        run: |
+          docker compose up --no-build --wait --wait-timeout 100
+          docker compose exec -T chem python -c 'from pathlib import Path; Path("/data/marker").write_text("persistent")'
+          docker compose up --force-recreate --no-build --wait --wait-timeout 100
+          docker compose exec -T chem python -c 'from pathlib import Path; assert Path("/data/marker").read_text()=="persistent"'
+          curl --fail http://127.0.0.1:10001/api/health
+          docker compose down

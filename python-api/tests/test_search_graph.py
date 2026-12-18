@@ -93,6 +93,10 @@ class GraphEndpoint(unittest.TestCase):
         self.assertEqual(data["files"]["nodes.csv"]["sha256"],
                          hashlib.sha256((Path(self.search_dir) / "nodes.csv").read_bytes()).hexdigest())
         self.assertNotIn("export_dir", data)
+        self.assertEqual(data["coverage"]["measurements"], [{"endpoint":"IC50","unit":"nM","rows":1}])
+        self.assertEqual(data["coverage"]["pchembl_rows"], 1)
+        self.assertFalse(engine_app.research.finite("NaN"))
+        self.assertTrue(engine_app.research.finite("0"))
         self.assertEqual(TestClient(engine_app.app).get(url + "receipt").status_code, 404)
         with patch.object(engine_app.billing_store, "get_search_owner", return_value=self.account["id"]):
             note = {"project":"COX", "note":"Check assay conditions"}

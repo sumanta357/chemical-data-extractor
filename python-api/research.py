@@ -1,6 +1,8 @@
 """Small, account-scoped notebook and verifiable run receipts."""
 import csv
 import hashlib
+from collections import Counter
+from math import isfinite
 from contextlib import closing, contextmanager
 from pathlib import Path
 import sqlite3
@@ -39,6 +41,13 @@ def annotation(db, owner, sid):
     return dict(zip(("project","note"), row or ("","")))
 
 
+def finite(value):
+    try:
+        return isfinite(float(value))
+    except (TypeError, ValueError):
+        return False
+
+
 def receipt(state, root, *, sample=False):
     directory = Path(state.get("export_dir") or ".").resolve()
     if state.get("status") != "completed" or root.resolve() not in directory.parents:
@@ -46,6 +55,10 @@ def receipt(state, root, *, sample=False):
     files = {}
     labels = {}
     examples = []
+    relations = Counter()
+    groups = Counter()
+    scored = 0
+    incomplete = 0
     for name in ("nodes.csv", "edges.csv"):
         file = directory / name
         if not file.is_file() or file.is_symlink():
@@ -58,6 +71,16 @@ def receipt(state, root, *, sample=False):
         with file.open(encoding="utf-8-sig", newline="") as stream:
             for row in csv.DictReader(stream):
                 count += 1
+                if name == "edges.csv":
+                    relations[(row.get(":TYPE") or "Unknown").strip()] += 1
+                    scored += int(finite(row.get("pchembl_value")))
+                    endpoint = (row.get("activity_type") or "").strip()
+                    unit = (row.get("units") or "").strip()
+                    value = (row.get("activity_value") or "").strip()
+                    if value and finite(value) and endpoint and unit:
+                        groups[(endpoint, unit)] += 1
+                    elif value:
+                        incomplete += 1
                 if sample and name == "nodes.csv" and count <= 3000:
                     labels[row["uid:ID"]] = (row.get("name") or row["uid:ID"])[:80]
                 if sample and name == "edges.csv" and count <= 25:
@@ -71,6 +94,13 @@ def receipt(state, root, *, sample=False):
     result.update(schema="chem.run/1", files=files,
                   method="Full exported graph, before display filters. Row counts exclude headers.",
                   limitations="Live sources can change. Missing edges are not evidence of absence. Patent links do not establish coverage. Assays may differ in endpoint and conditions.")
+    result["coverage"] = {
+        "relations": dict(relations.most_common()),
+        "pchembl_rows": scored,
+        "incomplete_values": incomplete,
+        "measurements": [{"endpoint": key[0], "unit": key[1], "rows": n}
+                         for key,n in groups.most_common()],
+    }
     if sample:
         result["first_25_edges"] = examples
     return result

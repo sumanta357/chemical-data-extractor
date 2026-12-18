@@ -6,8 +6,8 @@
  * Filter and sort the Academic plan customers by academic email, institute
  * name, institute ID, phone and type of academician. Sorting/filtering happens
  * in Postgres via GET /api/admin/academics — this page never receives the
- * whole table, only the current page. The admin token is kept in
- * localStorage so it is not retyped on every visit, and is sent as a header
+ * whole table, only the current page. The admin token stays in memory
+ * for this page and is sent as a header
  * rather than in the query string.
  */
 
@@ -43,6 +43,7 @@ const COLUMNS: { key: SortKey; label: string }[] = [
 export default function AcademicsDirectoryPage() {
   const [token, setToken] = useState('');
   const [authed, setAuthed] = useState(false);
+  const [metrics,setMetrics] = useState<Awaited<ReturnType<typeof listAcademics>>['metrics']>();
   const [rows, setRows] = useState<AcademicRecord[]>([]);
   const [total, setTotal] = useState(0);
   const [types, setTypes] = useState<string[]>([]);
@@ -63,11 +64,7 @@ export default function AcademicsDirectoryPage() {
   const pageSize = 25;
 
   useEffect(() => {
-    const saved = window.localStorage.getItem(TOKEN_KEY);
-    if (saved) {
-      setToken(saved);
-      setAuthed(true);
-    }
+    window.localStorage.removeItem(TOKEN_KEY);
   }, []);
 
   const load = useCallback(async () => {
@@ -85,6 +82,7 @@ export default function AcademicsDirectoryPage() {
       });
       const res = await listAcademics(params, token);
       setRows(res.academics);
+      setMetrics(res.metrics);
       setTotal(res.total);
       setTypes(res.academician_types);
     } catch (err: any) {
@@ -113,8 +111,7 @@ export default function AcademicsDirectoryPage() {
           <div className="panel w-full max-w-sm p-5">
             <h1 className="text-lg font-semibold text-fg">Academic directory</h1>
             <p className="mt-1 text-sm leading-relaxed text-fg-muted">
-              Enter the admin token to view academic customers. It is stored in
-              this browser only.
+              Enter the admin token to view academic customers. Reloading clears it.
             </p>
             <div className="mt-4">
               <label htmlFor="admin-token" className="label">
@@ -128,7 +125,6 @@ export default function AcademicsDirectoryPage() {
                 onChange={(e) => setToken(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
-                    window.localStorage.setItem(TOKEN_KEY, token);
                     setAuthed(true);
                   }
                 }}
@@ -138,7 +134,6 @@ export default function AcademicsDirectoryPage() {
             {error && <p className={cx(note('danger'), 'mt-3')}>{error}</p>}
             <button
               onClick={() => {
-                window.localStorage.setItem(TOKEN_KEY, token);
                 setAuthed(true);
               }}
               className={`${btnPrimary} mt-4 w-full`}
@@ -157,6 +152,16 @@ export default function AcademicsDirectoryPage() {
       <SiteHeader current="app" />
 
       <main className="mx-auto w-full max-w-content flex-1 px-4 py-7 sm:px-6">
+        {metrics && !error && !loading && <section className="panel mb-6 p-4">
+          <h2 className="text-sm font-semibold">All plans · Last 30 days</h2>
+          <dl className="mt-3 grid grid-cols-2 gap-4 sm:grid-cols-4">
+            {Object.entries({'Active accounts':metrics.active,'Search units':metrics.searches,
+              'INR captures':metrics.captures,'Gross captured':(metrics.paise/100).toLocaleString('en-IN',{style:'currency',currency:'INR'})})
+              .map(([label,value])=><div key={label}><dt className="text-xs text-fg-muted">{label}</dt>
+              <dd className="text-lg font-semibold tabular-nums">{value}</dd></div>)}
+          </dl>
+          <p className="mt-2 text-xs text-fg-muted">Activity comes from metered events. Captures exclude other currencies and do not represent net or recurring revenue.</p>
+        </section>}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-lg font-semibold text-fg">Academic customers</h1>
@@ -175,6 +180,8 @@ export default function AcademicsDirectoryPage() {
             <button
               onClick={() => {
                 window.localStorage.removeItem(TOKEN_KEY);
+                setMetrics(undefined);
+                setToken('');
                 setAuthed(false);
                 setRows([]);
               }}

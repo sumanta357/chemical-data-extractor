@@ -362,7 +362,6 @@ def _restore_searches_from_db() -> None:
         LOG.warning("Could not restore searches from the database: %s", exc)
 
 
-_restore_searches_from_db()
 
 def _save_search(state: dict):
     """Persist search state to SQLite."""
@@ -388,6 +387,7 @@ def _save_search(state: dict):
         LOG.warning("Failed to save search %s: %s", state.get("search_id","?"), e)
 
 _init_db()
+_restore_searches_from_db()
 
 # Flag to guard first-request cleanup (defined at module level so root() never gets NameError)
 _cleanup_done: bool = False
