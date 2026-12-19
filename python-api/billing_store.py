@@ -636,6 +636,13 @@ def reset_period_if_due(user: dict) -> dict:
         end = end.replace(tzinfo=timezone.utc)
     if _now() >= end:
         now = _now()
+        if user["plan"].startswith("lab_pilot_"):
+            db.execute("""UPDATE users SET plan='free', plan_status='active',
+                       period_start=?, period_end=?, searches_used=0, analyst_used=0
+                       WHERE id=? AND plan=? AND period_end=?""",
+                       (_iso(now), _iso(now+timedelta(days=30)), user["id"],
+                        user["plan"], user["period_end"]))
+            return get_user_by_id(user["id"])
         db.execute(
             """UPDATE users SET period_start = ?, period_end = ?, searches_used = 0,
                    analyst_used = 0 WHERE id = ?""",

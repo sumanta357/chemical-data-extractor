@@ -35,7 +35,7 @@ from urllib.parse import quote, urlparse
 from fastapi import FastAPI, HTTPException, Query, BackgroundTasks, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import requests as _requests
 
@@ -203,16 +203,18 @@ except Exception:  # pragma: no cover - db module missing
 
 def _entitlement_for_request(http_request: Optional[Request]):
     """Return (user, entitlement). Raises 401/402 for auth/quota problems.
-    Any internal billing failure fails open so the search product stays up."""
-    if _billing is None or http_request is None:
+    Do not start unowned work when account verification is unavailable."""
+    if http_request is None:
         return None, {}
+    if _billing is None:
+        raise HTTPException(503, "Accounts unavailable")
     try:
         return _billing.require_search_entitlement(http_request)
     except HTTPException:
         raise
     except Exception as exc:
-        LOG.warning("Entitlement check failed (%s) — allowing the search", exc)
-        return None, {}
+        LOG.warning("Entitlement check failed (%s)", type(exc).__name__)
+        raise HTTPException(503, "Accounts unavailable") from exc
 
 
 def _analyst_gate(http_request: Optional[Request]):
@@ -565,8 +567,12 @@ def _contained_export_dir(search_id: str, clean_q: str, requested: Optional[str]
             candidate = Path(requested).resolve()
         except (OSError, ValueError):
             candidate = None
-        if candidate is not None and (candidate == root or root in candidate.parents):
-            return str(candidate)
+        if candidate is not None and candidate.parent == root:
+            try:
+                candidate.mkdir(mode=0o700)
+                return str(candidate)
+            except FileExistsError:
+                pass  # Never reuse a previous run's private directory.
         LOG.warning("Ignored out-of-tree export_dir %r for search %s", requested, search_id)
     return str(root / f"{search_id}_{clean_q}")
 
@@ -1221,6 +1227,119 @@ async def start_search(request: SearchRequest, background_tasks: BackgroundTasks
     return SearchStatus(**_clean_status({
         k: v for k, v in state.items() if k != "export_dir"
     }))
+
+
+def _private_user(request):
+    user = _billing.auth.current_user_optional(request) if _billing else None
+    if not user:
+        raise HTTPException(401, "Sign in to access private evidence")
+    return int(user["id"])
+
+
+def _owned_run(search_id, request):
+    user_id = _private_user(request)
+    state = searches.get(search_id)
+    if not state:
+        raise HTTPException(404, "Search unavailable")
+    owner = state.get("owner_user_id")
+    if owner is None and billing_store:
+        owner = billing_store.get_search_owner(search_id)
+    if owner is None or int(owner) != user_id:
+        raise HTTPException(404, "Search unavailable")
+    return state
+
+
+class Selection(BaseModel):
+    rows: list[int] = Field(max_length=500)
+    project: str = Field(max_length=120)
+    notes: str = Field(max_length=4000)
+    fingerprint: str = Field(max_length=64)
+
+
+def _evidence(search_id, request):
+    import evidence
+    state = _owned_run(search_id, request)
+    folder = Path(state.get("export_dir") or ".").resolve()
+    if state["status"] != "completed" or EXPORTS_DIR.resolve() not in folder.parents:
+        raise HTTPException(409, "Run unavailable")
+    return evidence.read(folder, search_id, state)
+
+
+@app.get("/api/search/{search_id}/evidence")
+def run_evidence(search_id: str, request: Request):
+    import evidence
+    data = _evidence(search_id, request)
+    data["saved"] = evidence.snapshot(SEARCH_DB, _private_user(request), search_id)
+    return JSONResponse(data, headers={"Cache-Control": "private, no-store"})
+
+
+@app.put("/api/search/{search_id}/shortlist")
+def save_evidence(search_id: str, request: Request, selection: Selection):
+    import evidence
+    data = _evidence(search_id, request)
+    return evidence.save(SEARCH_DB, _private_user(request), search_id, data, selection)
+
+
+@app.get("/api/shortlists")
+def private_list(request: Request):
+    import evidence
+    return JSONResponse(evidence.projects(SEARCH_DB, _private_user(request)),
+                        headers={"Cache-Control":"private, no-store"})
+
+
+@app.get("/api/shortlists/{search_id}/excel")
+def private_excel(search_id: str, request: Request):
+    import evidence
+    saved = evidence.snapshot(SEARCH_DB, _private_user(request), search_id)
+    if not saved:
+        raise HTTPException(404, "No saved selection")
+    return evidence.download(saved)
+
+
+@app.get("/api/example/tubulin")
+def public_example():
+    import evidence
+    return evidence.demo()
+
+
+@app.get("/api/example/tubulin/excel")
+def public_example_excel():
+    import evidence
+    return evidence.download(evidence.demo())
+
+
+
+
+@app.get("/api/search/{search_id}/discovery")
+def discovery_data(search_id: str, request: Request):
+    import discovery
+    state = _owned_run(search_id, request)
+    return JSONResponse(discovery.study(state, EXPORTS_DIR), headers={"Cache-Control":"private, no-store"})
+
+
+@app.get("/api/search/{search_id}/molecule/{index}/{mode}")
+def structure_data(search_id: str, index: int, mode: str, request: Request):
+    from fastapi.responses import Response
+    import discovery
+    state = _owned_run(search_id, request)
+    compounds = discovery.study(state, EXPORTS_DIR)["compounds"]
+    if not 0 <= index < len(compounds):
+        raise HTTPException(404, "Unknown compound")
+    smiles = compounds[index]["smiles"]
+    headers = {"Cache-Control":"private, no-store"}
+    if mode == "svg":
+        return Response(discovery.svg(smiles), media_type="image/svg+xml", headers=headers)
+    if mode == "3d":
+        return JSONResponse(discovery.conformer(smiles), headers=headers)
+    raise HTTPException(404, "Unknown format")
+
+
+@app.post("/api/search/{search_id}/papers")
+def literature(search_id: str, request: Request):
+    import discovery
+    state = _owned_run(search_id, request)
+    return JSONResponse(discovery.papers(state["query"], int(time.time()//86400)),
+                        headers={"Cache-Control":"private, no-store"})
 
 
 @app.get("/api/search/{search_id}", response_model=SearchStatus)

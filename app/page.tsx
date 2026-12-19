@@ -1,6 +1,9 @@
 'use client';
 
 import { useState, useEffect, useRef, useCallback } from 'react';
+import DiscoveryLab from '@/components/DiscoveryLab';
+import Evidence,{Projects} from '@/components/Evidence';
+import './lab.css';
 import SearchForm from '@/components/SearchForm';
 import ProgressView from '@/components/ProgressView';
 import ResultsView from '@/components/ResultsView';
@@ -33,7 +36,7 @@ export default function HomePage() {
   const [isRunning, setIsRunning] = useState(false);
   const [activeTab, setActiveTab] = useState<'search' | 'history'>('search');
   const [accountOpen, setAccountOpen] = useState(false);
-  const [, setEntitlement] = useState<Entitlement | null>(null);
+  const [viewer, setEntitlement] = useState<Entitlement | null>(null);
   const pollingRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Each poller gets a token. A response that arrives after a newer poller
   // started (or after this component stopped polling) is stale and ignored.
@@ -405,6 +408,8 @@ export default function HomePage() {
       />
 
       <main className="mx-auto w-full max-w-content flex-1 px-4 py-7 sm:px-6 sm:py-9">
+        <details className="mb-4 panel p-3"><summary className="cursor-pointer font-semibold">Public example · Tubulin colchicine site · View evidence and download Excel</summary><Evidence /></details>
+        {viewer?.signed_in&&<Projects key={viewer.user_id} />}
         {/* Workspace header. Left-aligned and short: this is a tool, so the
             query box and the results stay within one screen of the top. */}
         <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
@@ -443,6 +448,7 @@ export default function HomePage() {
 
             {/* Output column */}
             <div className="space-y-4 lg:col-span-8 2xl:col-span-9">
+              {hasResults && viewer?.signed_in && <DiscoveryLab key={"lab"+viewer.user_id+search!.search_id} id={search!.search_id} query={search!.query} />}
               {hasResults && <ResultsView key={search!.search_id} search={search!} />}
               {search ? (
                 <ProgressView search={search} logLines={logLines} />

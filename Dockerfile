@@ -14,7 +14,7 @@
 # Run:   docker run -p 10000:10000 chemical-data-extractor
 
 # ── Stage 1: build the Next.js UI as a static export ─────────────────────────
-FROM node:20-slim AS ui-build
+FROM node:22-bookworm-slim AS ui-build
 
 WORKDIR /ui
 
@@ -57,6 +57,8 @@ WORKDIR /app
 
 # Python dependencies for the engine + FastAPI layer
 COPY python-api/requirements.txt /app/python-api/requirements.txt
+RUN apt-get update && apt-get install -y --no-install-recommends libxrender1 libxext6 libsm6 libgl1 libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir -r /app/python-api/requirements.txt
 
 # Copy engine code (api/) — imported at runtime via sys.path
@@ -71,6 +73,8 @@ COPY --from=ui-build /ui/out /app/ui-out
 WORKDIR /app/python-api
 
 # Render injects PORT; uvicorn binds it directly (the ONLY server process)
+ARG SOURCE_REVISION
+LABEL org.opencontainers.image.revision=$SOURCE_REVISION
 EXPOSE 10000
 
 CMD ["sh", "-c", "uvicorn app:app --host 0.0.0.0 --port ${PORT:-10000}"]

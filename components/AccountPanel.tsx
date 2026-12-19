@@ -530,6 +530,7 @@ export default function AccountPanel({
           name: 'Chemical Data Extractor',
           description: plan.period_days === 0
             ? `${plan.name} — ${plan.searches} search, no expiry`
+            : plan.id.startsWith('lab_pilot_') ? `Lab Pilot · ${plan.searches} searches in 30 days · One time`
             : `${plan.name} plan — ${plan.searches} searches per month`,
           handler: async (response: any) => {
             try {
@@ -753,6 +754,8 @@ export default function AccountPanel({
                 </div>
               )}
 
+               {plans.some(p=>p.id==='single')&&!plans.some(p=>p.id==='academic')&&
+                <p className="text-sm text-fg">Free · 3 searches per 30 days and the public tubulin example. Single Search includes one search without expiry.</p>}
               {plans.filter((p) => p.price_inr > 0).length === 0 && (
                 <p className={note('warning')}>
                   Plans could not be loaded. Please close this and try again.
@@ -797,7 +800,7 @@ export default function AccountPanel({
                         <span className="whitespace-nowrap text-sm tabular-nums text-fg">
                           ₹{plan.price_inr.toLocaleString('en-IN')}
                           <span className="text-xs font-normal text-fg-subtle">
-                            {plan.period_days === 0 ? ' once' : '/mo'}
+                            {plan.period_days === 0 || plan.id.startsWith('lab_pilot_') ? ' once' : '/mo'}
                           </span>
                         </span>
                       </span>
@@ -1200,6 +1203,7 @@ export default function AccountPanel({
                     <dd className="mt-1 text-xs text-fg-muted">
                       {entitlement.plan === 'single'
                         ? 'No monthly renewal — your search never expires'
+                        : entitlement.plan.startsWith('lab_pilot_') ? `Expires ${new Date(entitlement.period_end).toLocaleDateString()} · No automatic renewal`
                         : `Renews ${new Date(entitlement.period_end).toLocaleDateString()}`}
                     </dd>
                   )}

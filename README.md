@@ -1,5 +1,7 @@
 # Chemical Data Extractor & Enterprise Scientific Knowledge Graph Platform
 
+See the [scientist workflow and manual Oracle release guide](docs/EVIDENCE_RELEASE.md) for provenance, assay interpretation, the public tubulin example, separate private shortlists, tests, pilot controls, image transfer and rollback. The optional pilot is disabled by default.
+
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/)
 [![Next.js](https://img.shields.io/badge/Next.js-14-black.svg)](https://nextjs.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)

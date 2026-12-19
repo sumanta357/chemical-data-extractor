@@ -117,6 +117,24 @@ class ChEMBLActivities(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(uids), len(set(uids)),
                          "the same inhibitor was emitted once per page")
 
+    async def test_two_assays_survive_export(self):
+        import csv
+        page = [dict(_activity("CHEMBL999", assay=f"A{i}"), activity_id=i, value="0.25",
+                     units="uM", type="Ki", relation="<", document_chembl_id="CHEMBL4")
+                for i in (1,2)]
+        entities, relations = await self._search([page])
+        resolver = scigraph.EntityResolver(None)
+        for r in relations:
+            resolver.add_relation(r)
+        with tempfile.TemporaryDirectory() as folder:
+            edges = Path(folder)/"edges.csv"
+            scigraph.export_to_csv(entities, resolver.get_relations(), str(Path(folder)/"nodes.csv"), str(edges))
+            with edges.open() as stream:
+                data=list(csv.DictReader(stream))
+            self.assertEqual([r["assay_id"] for r in data], ["A1","A2"])
+            self.assertEqual(data[1]["raw_relation"], "<")
+            self.assertEqual(data[1]["document"], "CHEMBL4")
+
     async def test_relations_carry_the_activity_measurement(self):
         """A relation without its IC50/pChEMBL is not evidence of anything."""
         _, rels = await self._search([[_activity("CHEMBL999", "42", "7.5")]])

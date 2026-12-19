@@ -1256,7 +1256,7 @@ def _pubchem_smiles(props: Dict[str, Any]) -> str:
     """
     if not isinstance(props, dict):
         return ""
-    for key in ("ConnectivitySMILES", "CanonicalSMILES", "SMILES", "IsomericSMILES"):
+    for key in ("SMILES", "IsomericSMILES", "ConnectivitySMILES", "CanonicalSMILES"):
         value = props.get(key)
         if value:
             return value
@@ -1818,7 +1818,7 @@ class EntityResolver:
     def __init__(self, translator: UniversalIDTranslator):
         self.entities: Dict[str, Entity] = {}
         self.id_map: Dict[str, str] = {}
-        self.relations: Dict[Tuple[str, str, str], Relation] = {}
+        self.relations: Dict[Tuple[str, ...], Relation] = {}
         self.translator = translator
         self.PRIORITY_KEYS = ["INCHIKEY", "PUBCHEM_CID", "CHEMBL_ID", "UNIPROT", "PDB", "PMID", "CAS"]
 
@@ -1829,8 +1829,18 @@ class EntityResolver:
 
         master_uid = next((self.id_map[k] for k in keys if k in self.id_map), None)
 
+        if master_uid and master_uid != incoming.uid and master_uid in self.entities:
+            prior = self.entities[master_uid]
+            # A shared external key alone cannot disambiguate conflicting structures or species.
+            if prior.entity_type != incoming.entity_type or any(
+                    prior.attributes.get(k) and incoming.attributes.get(k) and
+                    prior.attributes[k] != incoming.attributes[k] for k in ("smiles", "organism")):
+                master_uid = None
+                keys = [incoming.uid]
         if master_uid and master_uid in self.entities:
             existing = self.entities[master_uid]
+            if incoming.preferred_name != existing.preferred_name:
+                existing.synonyms.add(incoming.preferred_name)
             existing.synonyms.update(incoming.synonyms)
             existing.evidence.extend(incoming.evidence)
             for xr in incoming.cross_references:
@@ -1850,6 +1860,9 @@ class EntityResolver:
 
     def add_relation(self, rel: Relation):
         key = rel.edge_key
+        # Repeated ChEMBL measurements share graph endpoints.
+        if rel.attributes.get("measurement_key"):
+            key = (*key, rel.attributes["measurement_key"])
         if key in self.relations:
             self.relations[key].evidence.extend(rel.evidence)
             self.relations[key].attributes.update(rel.attributes)
@@ -3819,7 +3832,7 @@ class ChEMBLConnector(BaseConnector):
                         activities = act_data["activities"]
                         if not activities:
                             break
-                        for act in activities:
+                        for position, act in enumerate(activities, offset):
                             mol_id = act.get("molecule_chembl_id")
                             if not mol_id: continue
                             # One entity per molecule, not per assay row: a
@@ -3827,7 +3840,7 @@ class ChEMBLConnector(BaseConnector):
                             # across hundreds of assays, and appending all of
                             # them filled the graph with duplicates of a handful
                             # of drugs while starving the other connectors.
-                            if mol_id in seen_molecules: continue
+                            first_seen = mol_id not in seen_molecules
                             seen_molecules.add(mol_id)
                             std_type = act.get("standard_type") or "Activity"
                             std_val = str(act.get("standard_value", ""))
@@ -3849,7 +3862,8 @@ class ChEMBLConnector(BaseConnector):
                                 }
                             )
                             inhibitor_ent.add_cross_ref(DatabaseSource.CHEMBL, mol_id)
-                            entities.append(inhibitor_ent)
+                            if first_seen:
+                                entities.append(inhibitor_ent)
 
                             rel_pred = RelationType.INHIBITS if std_type in ["IC50", "Ki", "Kd", "Inhibition"] else RelationType.BINDS
                             rel = Relation(
@@ -3863,6 +3877,16 @@ class ChEMBLConnector(BaseConnector):
                                     "units": std_units,
                                     "pchembl_value": pchembl,
                                     "assay_id": assay_id,
+                                    "activity_id": str(act.get("activity_id") or ""),
+                                    "measurement_key": str(act.get("activity_id") or f"{target_chembl_id}:{position}"),
+                                    "assay_type": act.get("assay_type") or "",
+                                    "assay_format": act.get("bao_label") or "",
+                                    "organism": act.get("target_organism") or t.get("organism") or "",
+                                    "assay_organism": act.get("assay_organism") or "",
+                                    "document": act.get("document_chembl_id") or "",
+                                    **{f"raw_{k}": str(act[k]) if act.get(k) is not None else ""
+                                       for k in ("value", "relation", "units", "type", "text_value")},
+                                    "standard_relation": act.get("standard_relation") or "",
                                     "mechanism_of_action": f"{std_type} {std_val} {std_units}"
                                 }
                             )
