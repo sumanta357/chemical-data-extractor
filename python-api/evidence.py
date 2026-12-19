@@ -146,6 +146,20 @@ def snapshot(path, owner, run):
         return json.loads(row[0]) if row else None
 
 
+def restore_selection(data, saved):
+    """Remap unchanged records after display filtering without rewriting the snapshot."""
+    if not saved or saved["fingerprint"] == data["fingerprint"]:
+        return saved
+    for key in ("SHA256 nodes.csv", "SHA256 edges.csv"):
+        if not data["receipt"].get(key) or data["receipt"][key] != saved.get("receipt", {}).get(key):
+            return saved
+    lookup = {row["Edge record"]: i for i, row in enumerate(data["rows"])}
+    ids = [lookup.get(row.get("Edge record")) for row in saved["rows"]]
+    if ids and all(i is not None and data["rows"][i] == row for i, row in zip(ids, saved["rows"])):
+        return dict(saved, indices=ids, fingerprint=data["fingerprint"])
+    return saved
+
+
 def projects(path, owner):
     with closing(database(path)) as db:
         return [dict(run=k,project=json.loads(v)["project"]) for k,v in

@@ -11,6 +11,19 @@ import evidence
 import enrich_exports
 
 
+def test_restore_only_exact_unchanged_measurements():
+    hashes = {"SHA256 nodes.csv": "a", "SHA256 edges.csv": "b"}
+    row = {"Edge record": "7", "Value": "2"}
+    saved = dict(fingerprint="old", receipt=hashes, rows=[row], indices=[6])
+    data = dict(fingerprint="new", receipt=hashes, rows=[row])
+    assert evidence.restore_selection(data, saved)["indices"] == [0]
+    assert saved["indices"] == [6]
+    assert evidence.restore_selection(data, None) is None
+    for changes in (dict(receipt={}), dict(receipt={**hashes, "SHA256 edges.csv": "c"}),
+                    dict(rows=[]), dict(rows=[dict(row, Value="3")])):
+        assert evidence.restore_selection(dict(data, **changes), saved) is saved
+
+
 def test_cap_and_identity(tmp_path):
     rows = ["uid:ID,name,smiles,synonyms"]
     rows += [f"COMPOUND:{i},same,{'C'*i}," for i in range(1,42)]

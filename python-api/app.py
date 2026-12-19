@@ -1270,7 +1270,8 @@ def _evidence(search_id, request):
 def run_evidence(search_id: str, request: Request):
     import evidence
     data = _evidence(search_id, request)
-    data["saved"] = evidence.snapshot(SEARCH_DB, _private_user(request), search_id)
+    saved = evidence.snapshot(SEARCH_DB, _private_user(request), search_id)
+    data["saved"] = evidence.restore_selection(data, saved)
     return JSONResponse(data, headers={"Cache-Control": "private, no-store"})
 
 
