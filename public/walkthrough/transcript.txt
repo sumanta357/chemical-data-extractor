@@ -1,0 +1,33 @@
+InSilicoFusion Chemistry | Local walkthrough • public data
+
+
+01    /    LIGAND SEARCH     •     ASPIRIN
+00:00:00   Ligand selects the kind of entity to look up.
+00:00:04   Enter Aspirin. Open Advanced for search depth.
+00:00:08   Two hops follow connections one step beyond direct neighbors.
+00:00:12   Run search queries public sources. Coverage can be incomplete.
+00:00:16   Search wait shortened. Check coverage before interpreting results.
+00:00:20   Structures opens available molecular identities.
+00:00:24   Check Aspirin against its structure and ChEMBL identifier.
+00:00:28   Evidence opens assay measurements and supporting context.
+00:00:32   No numeric target assays here. This does not imply inactivity.
+00:00:36   Network opens connected records, including indirect links.
+00:00:40   Inspect the network. A graph link alone does not establish activity.
+00:00:44   Files lists all available full-run downloads.
+00:00:48   Download the full workbook. Selection filters do not change it.
+
+02    /    PROTEIN SEARCH     •     TUBULIN
+00:00:52   Protein selects the kind of entity to look up.
+00:00:56   Enter Tubulin. Open Advanced for search depth.
+00:01:00   Two hops follow connections one step beyond direct neighbors.
+00:01:04   Run search queries public sources. Coverage can be incomplete.
+00:01:08   Search wait shortened. Check coverage before interpreting results.
+00:01:12   Evidence opens assay measurements and supporting context.
+00:01:16   Missing species and assay details prevent a fair comparison.
+00:01:20   Network opens connected records, including indirect links.
+00:01:24   Network shows links. Indirect links alone cannot establish activity.
+
+02    /    ASSAY COMPARISON     •     EGFR EXAMPLE
+00:01:28   Separate example · Human EGFR. Two saved rows share an assay.
+00:01:32   Scroll across to verify units, qualifiers and ChEMBL activity IDs.
+00:01:36   Download the saved selection with citations as a separate workbook.

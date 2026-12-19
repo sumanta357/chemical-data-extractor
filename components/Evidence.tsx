@@ -23,6 +23,9 @@ export function Projects(){
  }}><summary className="cursor-pointer">Private shortlists · Signed-in researchers</summary>
  <div className="assays">{msg}{items.map(x=><button key={x.run} onClick={()=>excel(x.run).catch(e=>say(String(e)))}>{x.project} · {x.run} ↓ Excel</button>)}</div></details>
 }
+function targetLabel(row: Row) {
+ return [row.Target || 'Target unavailable', row.Organism || 'Species unavailable'].join(' · ');
+}
 const fields=['Compound','Target','Organism','Class','Format','Assay organism','Assay','Endpoint','Value','Qualifier','Unit','nM','Basis','Caution','Source','Citation'];
 type Preview={reason:string;duplicate:boolean;key:string[];smiles:string};
 export default function Evidence({run,cohort=false}:{run?:string;cohort?:boolean}){
@@ -49,24 +52,24 @@ export default function Evidence({run,cohort=false}:{run?:string;cohort?:boolean
   return ()=>{active=false}
  },[run,cohort,data]);
  if(!data)return <p role="status">{msg||'Loading evidence…'}</p>;
- const matched=data.rows.map((r,i)=>({r,i})).filter(({r,i})=>(!compound||compound===r.Compound)&&(!target||target===r.Target+' · '+r.Organism)&&(!kind||kind===r.Class)&&(!assay||assay===r.Assay)&&(!endpoint||endpoint===r.Endpoint)&&(!format||r.Format===format)&&(!only||chosen.includes(i)));
+ const matched=data.rows.map((r,i)=>({r,i})).filter(({r,i})=>(!compound||compound===r.Compound)&&(!target||target===targetLabel(r))&&(!kind||kind===r.Class)&&(!assay||assay===r.Assay)&&(!endpoint||endpoint===r.Endpoint)&&(!format||r.Format===format)&&(!only||chosen.includes(i)));
  const key=chosen.length&&preview[chosen[0]]?JSON.stringify(preview[chosen[0]].key):'';
  const mixed=chosen.some(i=>!preview[i]||preview[i].reason||JSON.stringify(preview[i].key)!==key);
  const columns=run?fields:fields.filter(k=>!['Format','Basis','Assay organism'].includes(k));
  function filter(label:string,value:string,update:(s:string)=>void,get:(r:Row)=>string){
   const options=Array.from(new Set(data!.rows.map(get))).filter(Boolean);
-  return options.length>0&&new Set(data!.rows.map(get)).size>1&&<label>{label}<select value={value} onChange={e=>{update(e.target.value);more(60)}}><option value="">All · {options.length}</option>{options.map(v=><option key={v}>{v}</option>)}</select></label>
+  return options.length>0&&new Set(data!.rows.map(get)).size>1&&<label>{label}<select value={value} onChange={e=>{update(e.target.value);more(60)}}><option value="">All · {options.length}</option>{options.map(v=><option key={v} value={v}>{v}</option>)}</select></label>
  }
  return <section className="assays">
  <h3>{run?'Assay evidence':'Tubulin · Colchicine site'}</h3>
- {run&&new Set(data.rows.map(r=>r.Target+' · '+r.Organism)).size>1&&!target&&<p role="status">Multiple target identities. Choose the target and organism below before comparing measurements.</p>}
+ {run&&new Set(data.rows.map(targetLabel)).size>1&&!target&&<p role="status">Multiple target identities. Choose the target and organism below before comparing measurements.</p>}
  {data.notes&&<p>{data.notes}</p>}
- {!!data.excluded&&<p className="contextInfo">{data.excluded} annotations without a numeric compound–target measurement remain in the graph and full export.</p>}
+ {!!data.excluded&&<p className="contextInfo">{data.excluded} {data.excluded===1?'annotation':'annotations'} without a numeric compound–target measurement {data.excluded===1?'remains':'remain'} in the graph and full export.</p>}
  {run&&<p className="contextInfo">All retrieved measurements · Independent of Overview filters. {data.coverage?.find(x=>/partial|unavailable|timeout|failed/i.test(x))||''}</p>}
  {data.rows.length===0?<p className="contextInfo">No numeric target assays returned. This does not establish inactivity. Try a protein name or a ChEMBL target ID with Protein selected. Check the original graph for other evidence.</p>:<>
  <p>Compare within one assay, target, organism, format and endpoint. Check qualifiers and protocol. No pooled ranking. Missing fields appear as —.</p>
  <small>Concentrations in nM use M × 10⁹, mM × 10⁶, µM × 10³ or pM ÷ 10³. Original values remain alongside. Coverage is limited to retrieved records.</small>
- <div className="assayFilters">{filter('Compound',compound,focus,r=>r.Compound)}{filter('Target and organism',target,aim,r=>r.Target+' · '+r.Organism)}{filter('Assay class',kind,group,r=>r.Class)}
+ <div className="assayFilters">{filter('Compound',compound,focus,r=>r.Compound)}{filter('Target and organism',target,aim,targetLabel)}{filter('Assay class',kind,group,r=>r.Class)}
  {filter('Assay format',format,chooseFormat,r=>r.Format)}{filter('Assay ID',assay,choose,r=>r.Assay)}{filter('Endpoint',endpoint,measure,r=>r.Endpoint)}
  </div>
  {run&&<div className="evidenceActions"><button aria-pressed={only} onClick={()=>subset(!only)}>{only?'All records':'Selected only'}</button>

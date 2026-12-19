@@ -2950,7 +2950,7 @@ class BindingDBConnector(BaseConnector):
                     lig_name = f"Ligand {lig_id}"
                     smiles = item.get("bdb.smile", "")
                     affinity = str(item.get("bdb.affinity", "")).strip()
-                    aff_type = str(item.get("bdb.affinity_type", "IC50"))
+                    aff_type = str(item.get("bdb.affinity_type") or "")
 
                     lig_ent = Entity(
                         uid=f"COMPOUND:BINDINGDB:{lig_id}",
@@ -3016,7 +3016,7 @@ class BindingDBConnector(BaseConnector):
                                     target_id = f"BINDINGDB:{lig_id}"
                                     bdb_smiles = item.get("bdb.smiles", smiles)
                                     affinity = str(item.get("bdb.affinity", ""))
-                                    aff_type = str(item.get("bdb.affinity_type", "IC50"))
+                                    aff_type = str(item.get("bdb.affinity_type") or "")
 
                                     lig_ent = Entity(
                                         uid=f"COMPOUND:BINDINGDB:{lig_id}",
@@ -3083,7 +3083,7 @@ class BindingDBConnector(BaseConnector):
                                         lig_name = f"Ligand {lig_id}"
                                         smiles = item.get("smile", "")
                                         affinity = str(item.get("affinity", "")).strip()
-                                        aff_type = str(item.get("affinity_type", "IC50"))
+                                        aff_type = str(item.get("affinity_type") or "")
                                         target_query = item.get("query", "")
                                         
                                         # Try to get a better name from the UniProt lookup
@@ -4892,8 +4892,9 @@ class SMILESEnricher:
 
                 # Optional small-server path for structures already returned by ChEMBL.
                 # Preserve source SMILES and never substitute RDKit logP for PubChem XLogP.
-                if (os.getenv("LOCAL_ASSAY_PROPERTIES") == "1" and chembl_id
-                        and e.preferred_name.startswith("Inhibitor/Ligand ")
+                bindingdb = e.uid.startswith("COMPOUND:BINDINGDB:") and e.preferred_name.startswith("Ligand ")
+                if (os.getenv("LOCAL_ASSAY_PROPERTIES") == "1"
+                        and (bindingdb or (chembl_id and e.preferred_name.startswith("Inhibitor/Ligand ")))
                         and e.attributes.get("smiles") and len(e.attributes["smiles"]) <= 500):
                     try:
                         from rdkit import Chem
@@ -4903,7 +4904,8 @@ class SMILESEnricher:
                             e.attributes.update({
                                 "formula": rd.CalcMolFormula(mol),
                                 "molecular_weight": str(round(Descriptors.MolWt(mol), 3)),
-                                "descriptor_source": "RDKit from ChEMBL SMILES",
+                                "descriptor_source": ("RDKit from BindingDB SMILES" if bindingdb
+                                                      else "RDKit from ChEMBL SMILES"),
                                 "assay_tpsa": str(round(rd.CalcTPSA(mol), 2)),
                                 "assay_hbd": str(rd.CalcNumHBD(mol)),
                                 "assay_hba": str(rd.CalcNumHBA(mol)),
@@ -5064,6 +5066,10 @@ def _run_cli_enrichment(export_dir: str) -> None:
         print(f"  [!] Enrichment step error: {err}")
 
 
+class NoSourceRecords(Exception):
+    """No source returned a usable identity for this run."""
+
+
 def run_automated_search(query: str, workspace_dir: str = "./scigraph_data", export_dir: str = "./exports", max_hops: int = 4, answers: Dict[str, Any] = None, query_type: str = "auto", enrich: bool = True):
     print("================================================================================")
     print(f"  ENTERPRISE AUTOMATED DISCOVERY ENGINE v3.2: '{query}'")
@@ -5112,18 +5118,8 @@ def run_automated_search(query: str, workspace_dir: str = "./scigraph_data", exp
     relations = resolver.get_relations()
 
     if not entities:
-        print(f"[*] Building normalized fallback record for query: '{query}'...")
-        db_src = DatabaseSource.PUBCHEM
-        norm_id = normalize_identifier(query, db_src)
-        e_fallback = Entity(
-            uid=f"COMPOUND:{norm_id or query}",
-            entity_type=EntityType.COMPOUND,
-            preferred_name=query.title(),
-            canonical_id=norm_id or query,
-            evidence=[Evidence(database=db_src, confidence_score=1.0)]
-        )
-        resolver.resolve(e_fallback)
-        entities = resolver.get_entities()
+        # Never manufacture a fully confident PubChem compound from query text.
+        raise NoSourceRecords()
 
     # Automatically enrich missing SMILES, formulas, and molecular weights
     try:
@@ -5271,4 +5267,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except NoSourceRecords:
+        print("No source records retrieved. Check source status or try an exact identifier.")
+        raise SystemExit(4)

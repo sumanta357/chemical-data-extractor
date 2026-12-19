@@ -26,3 +26,18 @@ Use [the release and rollback guide](EVIDENCE_RELEASE.md). New additive SQLite m
 Use scripts/check-evidence.sh against the exact built image. Check both old and new exports, private notes, receipt accuracy and denial cases on a restored copy. Never copy a running SQLite main file by itself. Quiesce writes and use SQLite backup or a cold copy including sidecars. For PostgreSQL use a consistent provider snapshot or dump. Verify restoration and integrity before replacement. Do not assume /data or any particular Compose service. Keep both old image and latest write snapshot for rollback. If new writes exist, roll back the compatible application first. Never overwrite the only current state with a pre-upgrade snapshot. Reconcile newer writes on a copy before any destructive restore.
 
 No registry publication is implied by a merge. Review render.yaml autoDeploy and any external hooks before approval. The supplied GitHub checks have read-only permissions and no publishing or deployment step.
+
+## Homepage recording and review
+
+The Getting started section in app/page.tsx uses native video controls, MP4 with a WebM fallback, English WebVTT, a JPEG poster and a timed text transcript from public/walkthrough. The transcript doubles as the shot list. No autoplay, login or analytics. Recording used a local review build, disposable identities and public queries. Browser keyframes were edited with animated focus, zoom and captions. Search waits are compressed. Screen data reflects the recorded retrieval only. The player itself and later source-status and empty-state wording changes postdate capture.
+
+1. Ligand → Aspirin → Advanced → 2 hops → Run. Check the compound reference, Evidence and Network. Open Files for the full workbook.
+2. Protein → Tubulin → Advanced → 2 hops → Run. Inspect coverage and the returned evidence. Use only like-for-like records for comparison. Where needed the separate saved human EGFR example demonstrates a cited selection. Do not attribute EGFR values to tubulin.
+
+Smoke-test both codecs, captions, transcript and the search form with media blocked. Check source terms and public redistribution of recorded excerpts before launch. Existing storage maintenance may prune old search rows after 30 days and evict exports under pressure. Project labels and receipts do not pin files. Audit retention and backup requirements before indexing historical runs. The earlier PR #3 inventory in EVIDENCE_RELEASE.md describes the starting point. This branch changes AI admission, metering and the owner gate as described above.
+
+## Small-host validation
+
+For review we used one worker, LOCAL_ASSAY_PROPERTIES=1 and SEARCH_ENRICH_IMAGES=0. The opt-in RDKit path now covers named BindingDB ligand placeholders with existing usable SMILES as well as the prior ChEMBL path. Keep these settings explicit. Local descriptors are calculated, not PubChem observations. Check descriptor_source. Extra PubChem metadata, names, thumbnail images and XLogP may be absent. The input SMILES, compounds and relation rows stay in the export. Defaults remain unchanged. Two-hop expansion can yield thousands of unrelated or indirect rows. Prefer an exact target identifier. Do not treat molecular similarity, a matched name or an indirect edge as evidence of efficacy.
+
+BindingDB bounds embedded in a value appear separately in Evidence. The untouched string remains in the Standard value column. Missing endpoints are no longer assigned IC50 during import. Historical rows written by previous versions may carry defaults. Verify the original assay, units, relation, species and protocol before use. A run with no source entities now stops without emitting a synthetic PubChem compound or counting a successful search.

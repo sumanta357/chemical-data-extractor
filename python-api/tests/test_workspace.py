@@ -96,6 +96,16 @@ def test_run_notes_and_receipt(client,tmp_path,monkeypatch):
     assert client.put(url+"annotation",json=dict(project="x",note="x"*2001)).status_code==422
 
 
+def test_late_connector_outcomes_survive_log_compaction():
+    skipped = [f"[Source] DB{i} | not queried" for i in range(98)]
+    outcomes = ["PubChem | records returned", "ChEMBL | timeout"]
+    lines = skipped + ["[Source] " + item for item in outcomes]
+    summary = evidence.coverage({"log": lines + lines})
+    assert summary[:2] == outcomes
+    assert len(summary) == 100
+    assert evidence.coverage({"log": ["[Source] " + item for item in summary]}) == summary
+
+
 def test_cohort_and_coverage():
     row=dict(Compound="A · COMPOUND:A · CC",Assay="A",Format="single protein",Organism="Human",Target="T",Class="Binding",
              Qualifier="=",Endpoint="Ki",nM="5",Citation="D",Source="S")
@@ -198,3 +208,27 @@ def test_safe_unavailable_owner_db_and_legacy(client,monkeypatch):
     monkeypatch.setattr(billing.auth,"current_user_optional",lambda r:dict(id=6))
     with pytest.raises(app.HTTPException):
         app._require_search_owner("restored",{},None)
+
+
+def test_empty_search_cannot_invent_pubchem_identity(tmp_path, monkeypatch):
+    import scigraph
+
+    async def no_sources(*args):
+        return None
+
+    monkeypatch.setattr(scigraph.RecursiveGraphExpander, "expand", no_sources)
+    monkeypatch.setattr(scigraph, "DuckDBRepository", Mock())
+    monkeypatch.setattr(scigraph.SearchLibraryBuilder, "build_library", Mock())
+    monkeypatch.setattr(scigraph.ConnectorRegistry, "get_all", lambda: {})
+    with pytest.raises(scigraph.NoSourceRecords):
+        scigraph.run_automated_search("unresolved", str(tmp_path), str(tmp_path))
+    assert not (tmp_path / "nodes.csv").exists()
+
+
+def test_bindingdb_bound_keeps_original_value_and_missing_endpoint():
+    row = evidence.measurement({":START_ID":"COMPOUND:BINDINGDB:42", ":END_ID":"TARGET:123",
+        "source":"BindingDB Experimental Assay", "activity_value":"> 100", "units":"nM"}, {}, 5)
+    assert row["Standard value"] == "> 100"
+    assert (row["Value"], row["Qualifier"]) == ("100", ">")
+    assert row["Endpoint"] == row["nM"] == ""
+    assert "BindingDB" in row["Source"] and "Incomplete metadata" in row["Caution"]

@@ -139,6 +139,22 @@ class ChEMBLActivities(unittest.IsolatedAsyncioTestCase):
         self.assertLess(connector._symbol_score(dict(node,target_components=node["target_components"]*2),"egfr"),
                         connector._symbol_score(node,"egfr"))
 
+    async def test_bindingdb_existing_structure_uses_opt_in_local_descriptors(self):
+        import enrich_exports
+        from unittest.mock import patch
+        e = scigraph.Entity(uid="COMPOUND:BINDINGDB:42", canonical_id="42",
+            entity_type=scigraph.EntityType.COMPOUND, preferred_name="Ligand 42",
+            attributes={"smiles": "CCO"})
+        with patch.dict(os.environ, LOCAL_ASSAY_PROPERTIES="1"):
+            await scigraph.SMILESEnricher.enrich([e], None)
+        self.assertEqual(e.attributes["descriptor_source"], "RDKit from BindingDB SMILES")
+        item = dict(e.attributes, name=e.preferred_name)
+        item[":LABEL"] = "Compound"
+        with patch.object(enrich_exports, "_pubchem_smiles_properties", side_effect=AssertionError):
+            enriched = enrich_exports.enrich_compounds({e.uid: item}, [])
+        self.assertEqual(enriched[e.uid]["_enriched_hbd"], "1")
+        self.assertEqual(enriched[e.uid]["smiles"], "CCO")
+
     async def test_optional_local_descriptors(self):
         from unittest.mock import patch
         import enrich_exports

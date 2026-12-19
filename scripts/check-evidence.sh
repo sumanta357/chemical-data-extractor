@@ -23,6 +23,8 @@ start(){
 }
 start
 curl -fsS "$base/" | grep -qi 'Tubulin'
+curl -fsS "$base/walkthrough/research.vtt" | grep -q '^WEBVTT'
+curl -fsS "$base/walkthrough/research.mp4" | python3 -c 'import sys; assert sys.stdin.buffer.read()[4:8] == b"ftyp"'
 curl -fsS "$base/api/example/tubulin/excel" | python3 -c 'import sys,zipfile,io; assert zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())).testzip() is None'
 code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"query":"aspirin","query_type":"auto","hops":1}' "$base/api/search")
 test "$code" = 401

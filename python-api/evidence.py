@@ -31,6 +31,13 @@ def measurement(edge, nodes, index):
     raw = any(clean("raw_"+key) for key in ("value","text_value","type","units","relation"))
     endpoint, value, qualifier, unit = map(clean, ("raw_type","raw_value","raw_relation","raw_units")
         if raw else ("activity_type","activity_value","standard_relation","units"))
+    # A bound can be embedded in a BindingDB value. Keep the untouched
+    # activity_value in Standard value and expose the bound in its own field.
+    if not raw and not qualifier and clean("source").startswith("BindingDB"):
+        import re
+        bound = re.fullmatch(r"\s*(<=|>=|<|>|=|≤|≥|~)\s*(.+)", value)
+        if bound:
+            qualifier, value = bound.groups()
     fmt, kind = clean("assay_format"), clean("assay_type")
     category = ("Cell-based" if "cell-based" in fmt.lower() or "cell based" in fmt.lower()
                 else {"B":"Binding","F":"Functional"}.get(kind,"Unclassified"))
@@ -56,7 +63,7 @@ def measurement(edge, nodes, index):
     return {"Compound":identity(a),"Target":identity(b),"Organism":organism,
             "Class":category,"Assay":assay,"Endpoint":endpoint,"Value":value or clean("raw_text_value"),
             "Qualifier":qualifier,"Unit":unit,"nM":nm,"Caution":" · ".join(caution),
-            "Source":source or "edges.csv record "+str(index),"Citation":clean("document"),
+            "Source":source or (clean("source")+" · " if clean("source") else "")+"edges.csv record "+str(index),"Citation":clean("document"),
             "Assay organism":clean("assay_organism"),"Assay type":kind,"Format":fmt,
             "Basis":"Reported" if raw else "Standardized or legacy fields only",
             "Edge record":str(index),"Text value":clean("raw_text_value"),
@@ -78,7 +85,9 @@ def coverage(state):
             message = line.split("[ChEMBL]",1)[1].strip()
             if any(x in message for x in ("Partial coverage","Target lookup unavailable","zero targets")):
                 result.append("ChEMBL · "+message[:150])
-    return list(dict.fromkeys(result))[:60]
+    # Routing may skip more than 60 connectors before any queried one finishes.
+    # Keep every distinct outcome, including late errors, through log compaction.
+    return sorted(dict.fromkeys(result), key=lambda item: item.endswith("| not queried"))
 
 
 def read(folder, run, state):

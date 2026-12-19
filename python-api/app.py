@@ -996,6 +996,11 @@ async def _run_search_locked(search_id: str, query: str, query_type: str, hops: 
                 f"side rather than a problem with your query (exit code {rc}). "
                 "Run the search again — the log above shows how far it got."
             )
+            if rc == 4:
+                state["error"] = (
+                    "No source records retrieved. Check the source messages or try an exact identifier. "
+                    "An unavailable source can also cause this result."
+                )
             _discard_failed_export(export_dir)
             state["elapsed_seconds"] = time.time() - start_time
             _save_search(state)

@@ -1116,7 +1116,7 @@ def toxicity_profile(nodes: List[Dict[str, str]], edges: List[Dict[str, str]]) -
             "compounds": [],
             "reading": (
                 "No toxicity statements were collected for this graph. That "
-                "means PubChem lists none for these compounds, not that they "
+                "means coverage is uncertain for these compounds, not that they "
                 "are safe."
             ),
             "caveat": (

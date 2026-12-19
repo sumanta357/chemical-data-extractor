@@ -471,6 +471,22 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
                 <h2 className="mt-2 text-xl font-semibold">{task}</h2>
                 <p className="my-3 text-sm leading-6 text-fg-muted">{task==='Find molecules'?'Enter a protein name or ChEMBL target ID. Check species and assay context before selecting evidence.':task==='Build QSAR dataset'?'Start from a compound or protein. Choose one assay and review exclusions in Evidence.':task==='Explore pathways'?'Enter an accession or Reactome ID. Inspect mapped records and direct neighbors. This is pathway lookup, not enrichment.':task==='Find patents'?'Enter a compound name or publication number. Check relevance at source.':'Search a compound, protein or identifier. One hop shows direct links. A second hop follows links from those neighbors.'}</p>
                 <p className="text-xs text-fg-muted">Coverage varies by source. Try a cited export with the public tubulin example above.</p>
+              <div className="mt-5 border-t border-line pt-4">
+                <h3 className="font-semibold">Watch a two-hop search</h3>
+                <p className="my-2 text-xs text-fg-muted">
+                  1 · Aspirin ligand search &nbsp; 2 · Tubulin protein search
+                  <br />Recorded locally with public examples. Search waits shortened.
+                </p>
+                <video className="w-full rounded-lg bg-black" controls playsInline preload="none"
+                  aria-label="Play the Aspirin and Tubulin research walkthrough" poster="/walkthrough/poster.jpg">
+                  <source src="/walkthrough/research.mp4" type="video/mp4" />
+                  <source src="/walkthrough/research.webm" type="video/webm" />
+                  <track kind="captions" src="/walkthrough/research.vtt" srcLang="en" label="English" />
+                </video>
+                <a className="mt-2 inline-block text-sm text-accent underline" href="/walkthrough/transcript.txt">
+                  Read the timed transcript
+                </a>
+              </div>
               </section>}
             </div>
           </div>

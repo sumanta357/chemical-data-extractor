@@ -1503,15 +1503,25 @@ function SourceCoverage({id}:{id:string}){
   const [sources,set]=useState<string[]>();
   useEffect(()=>{
     let active=true;
+    set(undefined);
     authHeaders().then(headers=>fetch('/api/search/'+id+'/coverage',{headers,cache:'no-store'}))
       .then(r=>r.ok?r.json():[]).then(d=>{if(active)set(d)}).catch(()=>{if(active)set([])});
     return ()=>{active=false};
   },[id]);
+  const skipped = sources?.filter(x => x.endsWith('| not queried')) ?? [];
+  const outcomes = sources?.filter(x => !x.endsWith('| not queried'));
   const partial=sources?.some(x=>/partial|unavailable|timeout|failed|interrupted/i.test(x));
   return <details className="text-xs text-fg-muted"><summary className="cursor-pointer font-semibold">
     Source coverage · {sources===undefined?'Checking…':!sources.length?'Unknown':partial?'Partial · inspect warnings':'Inspect retrieved records'}</summary>
     <p>First-hop connector outcomes and available warnings. Missing statuses are unknown. No records returned does not establish absence.</p>
-    <ul>{sources?.map(x=><li key={x}>{x}</li>)}</ul></details>
+    <ul className="my-2 space-y-1">{outcomes?.map(x => <li key={x}>{x}</li>)}</ul>
+    {skipped.length > 0 && (
+      <details>
+        <summary className="cursor-pointer">Not queried ({skipped.length})</summary>
+        <ul>{skipped.map(x => <li key={x}>{x}</li>)}</ul>
+      </details>
+    )}
+  </details>
 }
 
 export default function ResultsView({ search, task, signed }: Props & {task:string;signed:boolean}) {

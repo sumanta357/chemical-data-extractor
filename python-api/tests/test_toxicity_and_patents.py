@@ -324,6 +324,7 @@ class ToxicityVerdict(unittest.TestCase):
     def test_absence_is_not_reported_as_safety(self):
         profile = decision.toxicity_profile([self.NODES[0]], [])
         self.assertEqual(profile["statement_count"], 0)
+        self.assertIn("coverage is uncertain", profile["reading"])
         self.assertIn("not that they are safe", profile["reading"])
         self.assertIn("not evidence of safety", profile["caveat"])
 

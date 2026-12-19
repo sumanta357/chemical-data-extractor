@@ -484,7 +484,7 @@ def enrich_compounds(nodes, edges):
 
         if existing_smiles:
             node["_enriched_smiles"] = existing_smiles
-            if node.get("descriptor_source") == "RDKit from ChEMBL SMILES":
+            if node.get("descriptor_source") in ("RDKit from ChEMBL SMILES", "RDKit from BindingDB SMILES"):
                 for src, dst in [("assay_tpsa","tpsa"), ("assay_rot","rotbonds"), ("assay_hbd","hbd"),
                                  ("assay_hba","hba"), ("assay_inchikey","inchikey")]:
                     node["_enriched_"+dst] = node.get(src,"")
