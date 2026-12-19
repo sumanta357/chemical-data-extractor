@@ -112,7 +112,7 @@ In the sandbox/preview, if `SEARCH_ENGINE_URL` is unset, the Next.js app runs `p
 │   └── requirements.txt    # Python dependencies for the hosted service
 ├── docs/tutorial/          # Markdown source of the downloadable documentation
 ├── scripts/                # Documentation build + UI verification tools
-├── public/downloads/       # Committed PDFs and templates served by /resources
+├── public/downloads/       # Committed guides served by /resources
 ├── render.yaml             # Render blueprint (deploys python-api/)
 ├── requirements.txt        # Python dependencies (CLI)
 ├── package.json            # Next.js + React dependencies
@@ -155,8 +155,8 @@ python3 scripts/check_contrast.py          # both themes pass WCAG AA
 ```
 
 Edit `docs/tutorial/*.md` and re-run the build to keep the PDFs in step with the
-interface. The illustrations are vector recreations of the live UI rather than
-screenshots, so they stay sharp and never go stale in layout.
+interface. Review the generated PDFs before committing. Resources also uses the
+homepage walkthrough in `public/walkthrough/` and the public Tubulin Excel endpoint.
 
 > `public/` is copied into the UI build stage of the `Dockerfile`; if you add a
 > new directory of static assets, add it there too or it will not ship.

@@ -1,173 +1,106 @@
-# Export Formats Reference
+# 1. Choose a workbook
 
-**Chemical Data Extractor v3.2 · what each downloaded file contains**
+## Full research workbook
 
-Every completed search writes up to 15 files. This reference lists what each one
-holds and the tool to open it with. Files are removed from the server 24 hours
-after the search completes.
+Open **Files** or use the full workbook shortcut. The filename is **enriched_data.xlsx**. This is the full retrieved run under your plan. Filters, a shortlist and a QSAR export do not modify it. Check the actual sheet names and data rows in your file. Some sheets can be empty or unavailable.
 
----
-
-## 1. `nodes.csv` — the entity table
-
-One row per resolved entity. This is the file to start from.
-
-| Column group | Typical columns | Notes |
-| --- | --- | --- |
-| Identity | `uid:ID`, `name`, `:LABEL` | `uid:ID` is the primary key used by `edges.csv` |
-| Type | `:LABEL` | `COMPOUND`, `PROTEIN`, `STRUCTURE`, `ENZYME` and others |
-| Chemistry | `smiles`, `formula`, `molecular_weight` | Enriched from PubChem and ChEMBL after extraction |
-| Bioactivity | `bioactivity_summary`, `pchembl_value`, `max_phase` | `pchembl_value` is the potency ranking value; higher is stronger |
-| Provenance | cross-references, evidence, synonyms | Which database each fact came from |
-
-Empty cells mean the source database had no value — they are not errors.
-
----
-
-## 2. `edges.csv` — the relationship table
-
-One row per relationship.
-
-| Column | Meaning |
+| Sheet | What to check |
 | --- | --- |
-| `:START_ID` | Source node `uid:ID` — join to `nodes.csv` |
-| `:END_ID` | Target node `uid:ID` — join to `nodes.csv` |
-| `:TYPE` | Relationship type: `INHIBITS`, `BINDS`, `HAS_STRUCTURE`, … |
-| `activity_type` | Assay type, e.g. `IC50`, `Ki` |
-| `activity_value` | The measured value |
-| `units` | Units for that value |
-| `pchembl_value` | Normalised potency for the activity |
+| Summary | Totals and run context |
+| Compounds | Source IDs, SMILES and properties. Images depend on settings. |
+| Inhibitor Activities | Activity records and supplied endpoint information |
+| Activity Evidence | Measurement, assay and source fields where supplied |
+| Publications | Linked references and available publication metadata |
+| PDB Structures | Retrieved structure records and identifiers |
+| All Relations | Graph links, including indirect and non-activity edges |
+| Patents | Retrieved patent records and document links |
 
-Joining `edges.csv` to `nodes.csv` on `uid:ID` gives a complete, analysis-ready
-table pair.
+The graph workbook ending in **_Knowledge_Graph.xlsx** is a separate engine export. Use the enriched workbook above when checking activity evidence and network coverage together.
 
----
+## Why counts can differ
 
-## 3. `<query>_Knowledge_Graph.xlsx` — the workbook
+A relation can describe a publication, structure or pathway. Only numeric compound-to-target measurements qualify for the Evidence table. An activity annotation without a usable numeric value stays in the full data.
 
-The multi-sheet workbook. It is the most convenient file for most people.
+For example, one two-hop Tubulin run had 171 compounds, 262 relations and 175 activity records. Evidence displayed 174 numeric measurements. One annotation was outside that table. These are observed counts for one retrieval with partial source coverage. Future queries may differ.
 
-| Sheet | Contents |
+> Save the original workbook before sorting or editing. If an export is missing, check Files, plan access and source warnings. Reopen the run as its owner. History may outlast the files.
+
+# 2. Selected evidence and receipts
+
+## Private shortlist
+
+Check the rows in Evidence. Use **Selected only** to confirm the count across filters. Enter a project and save. **Download saved shortlist · Excel** exports the saved snapshot. Unsaved edits do not update that snapshot. A new save replaces the prior selection for the run.
+
+| Sheet | Purpose |
 | --- | --- |
-| Summary | Counts for compounds, activities, publications, patents and structures |
-| Compounds | SMILES, formula, weight, identifiers, source, bioactivity, 2D structure image |
-| Inhibitor Activities | Compound → target binding values with pChEMBL |
-| Publications | DOI, title, authors, journal, year, citation counts |
-| PDB Structures | Protein-to-structure mappings |
-| All Relations | Every edge, including the patent references that carry them |
-| Patents | Patent number, title, assignee, year, **linked compound**, Google Patents link |
+| Shortlist | Selected rows, identities, measurements and source information |
+| Citations | Source references where available. Check missing publication IDs. |
+| Project | Project context and private notes. Inspect before distribution. |
+| Receipt | Run information and available file checksums |
 
----
+## QSAR cohort
 
-## 4. `graph.graphml` — the network
+Use **Build QSAR dataset** and select eligible rows from the same assay group. Check structure, organism, format, qualifier and source. Then choose **Export cohort + manifest**. A row marked Repeated requires review. Distinct salts or stereoisomers may matter.
 
-The complete graph in GraphML, the standard interchange format for network
-tools.
+- **Cohort** contains the accepted selection. **Selection manifest** records the candidate set, inclusion decisions and reasons where applicable.
+- **Citations**, **Project** and **Receipt** accompany the selection. Review metadata before sharing.
+- For the worked EGFR example the manifest had 18 candidates. Two rows were included, with two citations. The full workbook still had 20 activity records.
 
-- **Gephi** — open the file directly; nodes and edges are typed automatically.
-- **Cytoscape** — import as a network; relations appear as edge attributes.
-- **yEd** — import as a graph; edge labels show the relation type.
+## Run record
 
-Use this file whenever the shape of the network is the result you need.
+Expand **Run details**, then **Research notebook**. Choose **Download run record · JSON**. Save the query parameters, timestamps, raw row counts and available SHA-256 hashes alongside the files. A matching hash verifies the file bytes. It cannot recreate a past database response.
 
-`graph.cyjs` holds the same network as Cytoscape element JSON, which Cytoscape
-Desktop, Cytoscape Web and Cytoscape.js read natively. In both files numeric
-values such as `pchembl_value` stay numeric, so they can drive visual mappings
-and filters instead of arriving as text.
+# 3. Join graph and assay data
 
-**In the app:** the results workspace has a **Network** tab that renders the
-graph with Cytoscape.js — switch between force-directed, concentric, hierarchy,
-circle and grid layouts, filter by entity type, hover to isolate a
-neighbourhood, click a node for its identifiers, evidence and relationships,
-and expand the canvas or save it as a PNG. This is the same node and edge data
-as the exports, capped to the highest-ranked entities; the files below hold the
-complete graph.
+## nodes.csv
 
-**In Cytoscape desktop:** press **Copy Cytoscape link** in the Network tab (or
-**Cytoscape link** beside a GraphML/.cyjs file under **Files**), then paste the
-copied URL into **File → Import → Network from URL**. The link is signed and
-expires, and it works without signing in to this app — which is what Cytoscape
-needs, since its importer sends no cookies.
+Each entity has a run-local join key. Preserve identifiers as text to avoid spreadsheet conversion. The available columns depend on the returned data.
 
-Every download from the results screen takes the same route: the row mints a
-signed link for that one file and follows it. A bare
-`/api/exports/<file>?search_id=…` URL — no signature, and not signed in as the
-search's owner — answers 404. Search ids are short enough to guess, and exports
-are customer data.
-
-**If a download is blocked:** Chrome refuses a file served over `http` from an
-`https` page with “can't be downloaded securely”. The engine builds signed links
-from `PUBLIC_BASE_URL` when it is set, otherwise from the proxy's
-`X-Forwarded-Proto`/`X-Forwarded-Host`. Set `PUBLIC_BASE_URL` to the site's
-public origin (for example `https://chemical-data-extractor.onrender.com`) on a
-host that does not forward those headers, and restart.
-
----
-
-## 5. `neo4j_import.cypher` — for Neo4j
-
-A script of `CREATE` statements that rebuilds the graph in Neo4j. Load it into
-an empty database from the Neo4j interface or browser. Re-running it duplicates
-every node, so clear the database first or use a labelled import.
-
----
-
-## 6. `graph.ttl` — RDF / linked data
-
-Turtle syntax: triples of subject, predicate and object.
-
-- **Blazegraph** — load into a named graph.
-- **Jena / Fuseki** — import into a model.
-- **Python** — open directly with any RDF library.
-
----
-
-## 7. `nodes.parquet` and `edges.parquet` — large graphs
-
-Columnar versions of the two CSV tables. They are much smaller and faster to
-query than CSV once a run produces tens of thousands of rows, and they open
-directly in DuckDB, Spark, R and Python-based tools.
-
----
-
-## 8. JSON exports
-
-| File | Contains | Use for |
-| --- | --- | --- |
-| `rdf_graph.json` | RDF-ready dictionaries | Post-processing in Python |
-| `triples.json` | Flat subject–predicate–object triples | Custom graph stores |
-| `vector_index_metadata.json` | Metadata for an embedding index | Retrieval and RAG pipelines |
-| `search_library.json` | Resolved query terms and routing decisions | Reproducing a search exactly |
-
----
-
-## 9. `enriched_data.xlsx` and `structure_images/`
-
-Produced by the enrichment stage near the end of a run.
-
-- `enriched_data.xlsx` — compounds with SMILES, molecular properties and
-  publication metadata added after extraction, plus a **Patents** sheet listing
-  every patent the search surfaced with its Google Patents link (the same rows
-  the results screen shows).
-- `structure_images/` — one rendered 2D structure image per compound, for
-  figures and visual screening.
-
-If a run was started with enrichment disabled, these are absent; that is why a
-file list can be shorter than this reference.
-
----
-
-## 10. Choosing quickly
-
-| If you want to… | Download |
+| Field | Interpretation |
 | --- | --- |
-| Look at the data in a spreadsheet | `*_Knowledge_Graph.xlsx` |
-| Analyse the tables yourself | `nodes.csv`, `edges.csv` |
-| Draw the network | `graph.graphml` |
-| Load a graph database | `neo4j_import.cypher` |
-| Work with linked data | `graph.ttl` |
-| Handle a very large result set | `nodes.parquet`, `edges.parquet` |
-| Make a figure for a paper | `enriched_data.xlsx`, `structure_images/` |
+| uid:ID | Entity key referenced by edge endpoints |
+| name, :LABEL | Display name and entity type |
+| smiles, formula | Supplied or derived chemistry where available |
+| molecular_weight | Check the structure and descriptor source |
+| descriptor_source | Local RDKit calculations may use ChEMBL or BindingDB SMILES |
+| pchembl_value | Context-dependent activity field. Avoid pooling assays. |
 
-**Retention:** downloads are deleted from the server 24 hours after the search
-finishes. Save anything you need before then.
+## edges.csv
+
+Join **:START_ID** and **:END_ID** separately to **uid:ID**. Preserve the direction and **:TYPE**. Inspect both endpoints because a compound need not be first. Check unmatched keys and repeated rows before aggregating.
+
+| Field group | How to interpret it |
+| --- | --- |
+| activity_type, activity_value, units | Standardized or legacy endpoint fields. Check the original source. |
+| raw_type, raw_value, raw_relation, raw_units | Original measurement where supplied. Preserve bounds and original units. |
+| assay_id, assay_type, assay_format | Protocol grouping, assay class and format |
+| organism, assay_organism | Target and assay organism can differ |
+| activity_id, document | Source activity and document identifiers where supplied |
+
+**Edge record** in selected evidence counts data records starting at one, excluding the header. Use the unmodified CSV in its original order. Parse CSV quoting before counting rows. Blank fields mean unavailable information.
+
+# 4. Other export formats
+
+Open **Files** to check which exports this run provides. A view can display a subset of the graph. Use the original node and relationship files for coverage checks.
+
+| Format | Use |
+| --- | --- |
+| graph.graphml | Import nodes, edges and attributes into a network viewer such as Cytoscape or Gephi. |
+| graph.cyjs | Use Cytoscape element JSON for a compatible viewer. |
+| neo4j_import.cypher | Review the import statements before using an empty test database. Repeated creation can duplicate records. |
+| graph.ttl | Read subject, predicate and object triples with an RDF tool. |
+| nodes.parquet and edges.parquet | Query columnar tables with DuckDB or another compatible reader. |
+| rdf_graph.json and triples.json | Inspect graph dictionaries or triples in analysis code. |
+| vector_index_metadata.json | Inspect indexing metadata. This file alone is not a trained model. |
+| search_library.json | Review available search context. Live retrieval can change. |
+
+## Open a network outside the workspace
+
+Use **Copy Cytoscape link** when available, then import a network from a URL in Cytoscape. A signed link grants access to its file until expiry. Keep it private and obtain a fresh link if it expires. For longer-term use, save the network file locally.
+
+## Before sharing an export
+
+1. Check the run ID and record the retrieval date. Keep an untouched copy and record your exclusion rules.
+2. Review any project notes and query text. Remove confidential information from the copy you share.
+3. Check original citations, source licences and permitted reuse. A downloaded record does not grant redistribution rights.
+4. Archive files promptly. Local cleanup normally targets files after 24 hours. Storage limits may remove them sooner.

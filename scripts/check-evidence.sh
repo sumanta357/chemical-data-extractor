@@ -23,6 +23,23 @@ start(){
 }
 start
 curl -fsS "$base/" | grep -qi 'Tubulin'
+python3 - "$base" <<'CHECK'
+import sys
+from urllib.request import urlopen
+
+base = sys.argv[1]
+page = urlopen(base + "/resources/", timeout=10).read().decode()
+for guide in ("User-Tutorial", "Quick-Reference", "Export-Formats-Reference"):
+    path = "/downloads/Chemical-Data-Extractor-" + guide + ".pdf"
+    assert path in page, path
+    pdf = urlopen(base + path, timeout=10).read()
+    assert pdf.startswith(b"%PDF-") and pdf.rstrip().endswith(b"%%EOF"), path
+for path in ("/api/example/tubulin/excel", "/walkthrough/research.mp4",
+             "/walkthrough/research.webm", "/walkthrough/research.vtt",
+             "/walkthrough/transcript.txt", "/walkthrough/poster.jpg"):
+    assert path in page, path
+print("PASS Resources links and three PDF downloads")
+CHECK
 curl -fsS "$base/walkthrough/research.vtt" | grep -q '^WEBVTT'
 curl -fsS "$base/walkthrough/research.mp4" | python3 -c 'import sys; assert sys.stdin.buffer.read()[4:8] == b"ftyp"'
 curl -fsS "$base/api/example/tubulin/excel" | python3 -c 'import sys,zipfile,io; assert zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())).testzip() is None'

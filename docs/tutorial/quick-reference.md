@@ -1,79 +1,30 @@
-# Quick Reference
+# Search and evidence checklist
 
-**Chemical Data Extractor v3.2 · desk card**
+**First visit** — Expand Public example for the three cited Tubulin cell measurements. The sample Excel and the captioned video on Resources are public.
 
-## The four steps of a search
+## Start a run
 
-1. Type the protein or compound name into **Query**.
-2. Leave **Query type** on **Auto** unless you know it is a protein or ligand.
-3. Choose an **expansion depth**: 1 for direct hits, 2 for a working network,
-   3–4 for full pathway and disease context.
-4. Click **Run search**, then watch the log and download the exports.
+1. Sign in. Choose a task. Use Ligand for Aspirin or Protein for Tubulin. Use a precise identifier when possible.
+2. Open Advanced. One hop finds direct neighbours. Two follows their links. More depth can add noise and time. Coverage varies.
+3. Run search sends the query to external sources. Use public terms. Review Source coverage when complete. Unknown, skipped and failed lookups cannot establish absence.
 
-## Choosing a depth
+## Check before comparing
 
-| Depth | Use it for | Runtime |
-| --- | --- | --- |
-| 1 hop | Direct targets, known ligands, structure lookup | 20–90 s |
-| 2 hops | Screening, mechanism of action, pathway entry | 1–4 min |
-| 3 hops | Pathway and disease context | 3–10 min |
-| 4 hops | Exhaustive network mapping | 5–20 min |
+- **Overview** — Sort compounds. Open a name for properties and identifiers. In Structures check salt, parent and stereochemistry.
+- **Evidence** — Choose the target and species. Match assay ID, format, class and endpoint. Check the protocol, raw unit, qualifier and citation. Keep bounds and exact results separate.
+- **Network** — Inspect links and direction. Pathways shows associations. Patents lists retrieved documents and search links. Neither establishes efficacy.
 
-## Status meanings
+## Choose the right download
 
-| Status | Meaning |
+| Goal | Action |
 | --- | --- |
-| Queued | Accepted, waiting for the single search slot or for the engine to wake |
-| Running | Working — the log is live |
-| Completed | Exports are ready to download |
-| Failed | Read the message in the red banner, then re-run |
+| Preserve the full run | Full research workbook or Files → enriched_data.xlsx |
+| Save selected evidence | Tick rows → Selected only → enter project → Save shortlist → Download saved shortlist · Excel |
+| Prepare a QSAR cohort | Build QSAR dataset → review eligibility and duplicates → Export cohort + manifest |
+| Keep a receipt | Run details → Research notebook → Download run record · JSON |
 
-## Export files at a glance
+## If you get stuck
 
-| File | Open it in |
-| --- | --- |
-| `*_Knowledge_Graph.xlsx` | Excel or LibreOffice |
-| `nodes.csv`, `edges.csv` | Excel, any data-analysis tool, a database importer |
-| `graph.graphml` | Gephi, Cytoscape, yEd |
-| `neo4j_import.cypher` | Neo4j |
-| `graph.ttl` | Any RDF store (Blazegraph, Jena) |
-| `nodes.parquet`, `edges.parquet` | Columnar tools (DuckDB, Spark, R, Python) |
-| `structure_images/` | Any image viewer |
+Clear filters and check Selected only. Inspect coverage before retrying. For a disabled cohort export, check every selected row across filters. Reopen a saved run in History under the same account.
 
-## Two limits to remember
-
-- **One search at a time.** A second search queues and starts automatically.
-- **Exports are deleted 24 hours after the run.** Download what you need.
-
-## Plans
-
-| Plan | ₹ | Searches | Analyst messages |
-| --- | --- | --- | --- |
-| Free | 0 | 3 | 5 |
-| Single Search | 49, once | 1, never expires | 5 |
-| Academic | 1,999 | 30 | 100 |
-| Starter | 3,999 | 50 | 250 |
-| Professional | 7,999 | 300 | 1,500 |
-| Team | 9,999 | 3,000 | 10,000 |
-
-Single Search is a one-time payment — no monthly renewal. All other paid
-plans renew monthly.
-
-## Searching patents
-
-Search a compound name to get the patents covering it, or a publication number
-(`US6280349`, `WO2004018667 A1`) to resolve that patent directly.
-
-## When something goes wrong
-
-| Symptom | Do this |
-| --- | --- |
-| "Search lost — engine restarted" | The server was replaced. Run it again. |
-| "Connection lost" | Check your network, then run again. |
-| Almost no results | Use the full name or a database identifier. |
-| Amber lines in the log | A database timed out and was skipped; harmless. |
-| Payment not reflected | Do not pay twice. Reload the page. |
-| No patents for a compound | Coverage is strongest for well-known compounds; try the full name. |
-| A patent number returns a search link | The public patent endpoint was rate-limited. Retry shortly. |
-
-Full explanations: see the **User Tutorial**.
+**Download promptly.** Local files normally expire after 24 hours and may be removed earlier. Protect signed links and review private notes before sharing.

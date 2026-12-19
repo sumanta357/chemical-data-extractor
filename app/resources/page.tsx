@@ -1,194 +1,81 @@
-'use client';
-
-/**
- * Documentation and downloads.
- *
- * Every file here is a static asset served straight from the exported UI, so a
- * download link works offline and needs no API. Each entry states what the file
- * contains and when to download it, so the list can be scanned rather than
- * browsed.
- */
-
 import Link from 'next/link';
 import { SiteFooter, SiteHeader } from '@/components/SiteChrome';
-import { ArrowRightIcon, BookIcon, DownloadIcon } from '@/components/icons';
-import { btnPrimary, btnSecondary, cx } from '@/components/ui';
+import Walkthrough from '@/components/Walkthrough';
+import { ArrowRightIcon, DownloadIcon } from '@/components/icons';
+import { btnPrimary, btnSecondary } from '@/components/ui';
 
-interface Resource {
-  file: string;
-  title: string;
-  kind: string;
-  meta: string;
-  contains: string;
-  when: string;
-  primary?: boolean;
-}
+const guides = [
+  ['User Tutorial', 'User-Tutorial', 'Start with a public example, choose a task and trace a measurement back to its source. Save notes and reopen a run from History.'],
+  ['Quick Reference', 'Quick-Reference', 'Keep the search steps, comparison checks and recovery tips beside your results.'],
+  ['Export Formats Reference', 'Export-Formats-Reference', 'Choose between the full workbook, private shortlist and QSAR cohort. Match CSV identifiers and check the run record.'],
+];
 
-const RESOURCES: Resource[] = [
-  {
-    file: '/downloads/Chemical-Data-Extractor-User-Tutorial.pdf',
-    title: 'User Tutorial',
-    kind: 'PDF',
-    meta: '15 pages · complete guide',
-    contains:
-      'The whole application end to end: what nodes, edges and hops are, creating an account, ' +
-      'choosing an expansion depth, reading a running search and its log, understanding every ' +
-      'export file, search history, the AI analyst, plans and payment, light and dark mode, a ' +
-      'troubleshooting table for every message the app can show, and batch or command-line use.',
-    when:
-      'Read it once when you start, then keep it as the reference for anything the interface does ' +
-      'not explain in place. Covers searching, exports, search history, the AI analyst, plans and ' +
-      'payment, light and dark mode, and batch or command-line use.',
-    primary: true,
-  },
-  {
-    file: '/downloads/Chemical-Data-Extractor-Quick-Reference.pdf',
-    title: 'Quick Reference',
-    kind: 'PDF',
-    meta: '4 pages · desk card',
-    contains:
-      'The search steps, what each expansion depth costs, every status value, the export-file map ' +
-      'with the tool that opens each one, plan limits, the two operational limits, the command ' +
-      'line, and a one-line fix for each common problem.',
-    when:
-      'Print it or keep it open while you run searches. This is the version to have on a second ' +
-      'screen during a long batch.',
-  },
-  {
-    file: '/downloads/Chemical-Data-Extractor-Export-Formats-Reference.pdf',
-    title: 'Export Formats Reference',
-    kind: 'PDF',
-    meta: '5 pages · data dictionary',
-    contains:
-      'Column-by-column documentation for nodes.csv and edges.csv, what the Excel workbook ' +
-      'contains sheet by sheet, how to load the GraphML, Cypher, Turtle, Parquet and JSON exports, ' +
-      'and a decision table for choosing the right file.',
-    when:
-      'Download it before you write the analysis or import script — it tells you which columns to ' +
-      'join on and which reader to use, so you do not have to guess at the file layout.',
-  },
-  ];
-
-const FAQ = [
-  {
-    question: 'Where do my own search results come from?',
-    answer:
-      'Every completed search lists its own export files in the workspace. Those are generated for ' +
-      'you and are removed from the server 24 hours after the search finishes, so download ' +
-      'them before then. The files on this page are static and never expire.',
-  },
-  {
-    question: 'Do I need an account to download these?',
-    answer:
-      'No. These are public documents. An account is only needed to run a search, because searches ' +
-      'are metered against your plan.',
-  },
+const questions = [
+  ['Which Excel file should I use?', 'Download enriched_data.xlsx for the full run available on your plan. Evidence filters leave it unchanged. Download saved shortlist · Excel for your saved rows and citations. Export cohort + manifest adds a record of inclusion and exclusion decisions.'],
+  ['Can I compare two IC50 values?', 'First match the exact target, species, assay ID, class, format and endpoint. Check the original protocol and qualifiers. A shared unit alone is insufficient. Keep bounds such as <10 nM separate from exact values.'],
+  ['What if a source is missing?', 'Expand Source coverage. A timeout, an unqueried source and a completed lookup with zero records mean different things. Older runs may have unknown coverage. Retry with an exact identifier before drawing conclusions.'],
+  ['How do I keep a run?', 'Open Run details, then Research notebook. Save a private project and notes, and download the JSON run record alongside your files. Local exports normally expire after 24 hours and may be removed earlier. History and notes do not preserve the files.'],
+  ['What information leaves the workspace?', 'Search sends your query to data providers. Review the prompt and query context before confirming an AI request. Starting the optional Europe PMC lookup sends the search term there. Keep confidential data out of these requests.'],
 ];
 
 export default function ResourcesPage() {
   return (
     <div className="flex min-h-screen flex-col">
       <SiteHeader current="resources" />
-
-      <main className="mx-auto w-full max-w-content flex-1 px-4 py-7 sm:px-6 sm:py-9">
-        <div className="max-w-3xl">
-          <h1 className="text-2xl font-semibold tracking-tight text-fg sm:text-[28px] sm:leading-[1.2]">
-            Documentation and downloads
-          </h1>
-          <p className="mt-2 text-[15px] leading-relaxed text-fg-muted">
-            Guides for using Chemical Data Extractor, and the templates that go with them. Each
-            file below states what it contains and when you would want it.
-          </p>
-        </div>
-
-        <ul className="mt-8 space-y-3">
-          {RESOURCES.map((item) => (
-            <li key={item.file}>
-              <article className="panel overflow-hidden transition-colors hover:border-line-strong">
-                <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-start sm:gap-6">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span
-                        aria-hidden
-                        className="rounded border border-line bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase text-fg-muted"
-                      >
-                        {item.kind}
-                      </span>
-                      <h2 className="text-sm font-semibold text-fg">{item.title}</h2>
-                      <span className="text-xs text-fg-subtle">{item.meta}</span>
-                    </div>
-                    <p className="mt-1 break-all font-mono text-[11px] text-fg-subtle">
-                      {item.file.split('/').pop()}
-                    </p>
-
-                    <dl className="mt-3 space-y-2 text-sm">
-                      <div className="flex gap-2">
-                        <dt className="w-[4.5rem] shrink-0 text-xs font-medium text-fg-muted">
-                          Contains
-                        </dt>
-                        <dd className="leading-relaxed text-fg-muted">{item.contains}</dd>
-                      </div>
-                      <div className="flex gap-2">
-                        <dt className="w-[4.5rem] shrink-0 text-xs font-medium text-fg-muted">
-                          Download it
-                        </dt>
-                        <dd className="leading-relaxed text-fg-muted">{item.when}</dd>
-                      </div>
-                    </dl>
-                  </div>
-
-                  <div className="shrink-0 sm:pt-0.5">
-                    <a
-                      href={item.file}
-                      download
-                      className={cx(
-                        item.primary ? btnPrimary : btnSecondary,
-                        'w-full sm:w-auto'
-                      )}
-                    >
-                      <DownloadIcon className="h-4 w-4" />
-                      Download {item.kind}
-                    </a>
-                  </div>
-                </div>
-              </article>
+      <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-7 sm:px-6 sm:py-9">
+        <p className="eyebrow">Resources</p>
+        <h1 className="mt-1 text-2xl font-semibold tracking-tight text-fg sm:text-3xl">
+          Research guides and downloads
+        </h1>
+        <section className="panel mt-6 grid min-w-0 gap-5 p-5 md:grid-cols-2 md:items-center" aria-labelledby="start">
+          <div className="min-w-0">
+            <h2 id="start" className="text-lg font-semibold">Follow a search from query to evidence</h2>
+            <p className="mt-2 text-sm leading-relaxed text-fg-muted">
+              Watch a two-hop search for Aspirin and Tubulin. A separate human EGFR example shows how to check comparable records and export a shortlist.
+            </p>
+            <p className="mt-2 text-xs text-fg-muted">1 min 40 sec · English captions · Search waits shortened</p>
+            <div className="mt-4 flex flex-wrap gap-3">
+              <Link href="/" className={btnPrimary}>Open workspace <ArrowRightIcon className="h-4 w-4" /></Link>
+              <a className={btnSecondary} href="/walkthrough/research.mp4" download>Save MP4</a>
+            </div>
+          </div>
+          <div className="min-w-0"><Walkthrough /></div>
+        </section>
+        <section className="mt-4 flex flex-col gap-4 rounded-xl border border-accent-line bg-accent-soft p-5 sm:flex-row sm:items-center" aria-labelledby="sample">
+          <div className="flex-1">
+            <h2 id="sample" className="font-semibold">Try the public Tubulin example</h2>
+            <p className="mt-1 text-sm leading-relaxed text-fg-muted">
+              Open Public example in the workspace or download the three cited HeLa cell measurements here.
+              They measure cellular response, not direct binding at the colchicine site. No sign-in required.
+            </p>
+          </div>
+          <a className={btnSecondary} href="/api/example/tubulin/excel" download>
+            <DownloadIcon className="h-4 w-4" />Download sample Excel
+          </a>
+        </section>
+        <h2 className="mb-3 mt-8 text-lg font-semibold">PDF guides</h2>
+        <ul className="space-y-3">
+          {guides.map(([title, file, description]) => (
+            <li key={file} className="panel flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:gap-6">
+              <div className="flex-1">
+                <h3 className="font-semibold">{title}</h3>
+                <p className="mt-1 text-sm leading-relaxed text-fg-muted">{description}</p>
+              </div>
+              <a className={btnSecondary} download aria-label={`Download PDF · ${title}`}
+                href={`/downloads/Chemical-Data-Extractor-${file}.pdf`}>
+                <DownloadIcon className="h-4 w-4" />Download PDF
+              </a>
             </li>
           ))}
         </ul>
-
-        <section className="mt-10" aria-labelledby="resources-faq">
-          <h2 id="resources-faq" className="text-base font-semibold text-fg">
-            Common questions
-          </h2>
-          <dl className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {FAQ.map((entry) => (
-              <div key={entry.question} className="panel p-4">
-                <dt className="text-sm font-medium text-fg">{entry.question}</dt>
-                <dd className="mt-1.5 text-sm leading-relaxed text-fg-muted">
-                  {entry.answer}
-                </dd>
-              </div>
-            ))}
-          </dl>
-        </section>
-
-        <div className="mt-10 flex flex-col gap-3 rounded-lg border border-accent-line bg-accent-soft px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-sm text-fg">
-            Ready to try it? The first search takes about a minute.
-          </p>
-          <Link href="/" className={btnPrimary}>
-            Go to the search workspace
-            <ArrowRightIcon className="h-4 w-4" />
-          </Link>
-        </div>
-
-        <p className="mt-8 flex items-center gap-2 text-xs text-fg-subtle">
-          <BookIcon className="h-4 w-4" />
-          Documentation is regenerated from the application source, so it always matches the
-          version you are running.
-        </p>
+        <h2 className="mb-3 mt-8 text-lg font-semibold">Common questions</h2>
+        {questions.map(([question, answer]) => (
+          <details key={question} className="border-t border-line py-4 text-sm">
+            <summary className="cursor-pointer font-semibold">{question}</summary>
+            <p className="mt-2 max-w-3xl leading-relaxed text-fg-muted">{answer}</p>
+          </details>
+        ))}
       </main>
-
       <SiteFooter />
     </div>
   );

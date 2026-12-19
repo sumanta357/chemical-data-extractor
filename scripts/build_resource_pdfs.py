@@ -108,6 +108,10 @@ def register_fonts() -> None:
         if len(found) == len(wanted):
             break
 
+    # Minimal Linux images may omit the slanted faces. Keep Unicode support.
+    if "Body" in found and "Body-Bold" in found:
+        found.setdefault("Body-Italic", found["Body"])
+        found.setdefault("Body-BoldItalic", found["Body-Bold"])
     if len(found) != len(wanted):
         print("! DejaVu not found — falling back to Helvetica (limited Unicode)")
         return
@@ -392,12 +396,10 @@ class Manual(BaseDocTemplate):
             MARGIN_X, MARGIN_BOTTOM, CONTENT_W,
             PAGE_H - MARGIN_TOP - MARGIN_BOTTOM, id="body",
         )
-        self.addPageTemplates(
-            [
-                PageTemplate(id="cover", frames=[frame], onPage=self._cover_page),
-                PageTemplate(id="body", frames=[frame], onPage=self._body_page),
-            ]
-        )
+        body = PageTemplate(id="body", frames=[frame], onPage=self._body_page)
+        if title != "Quick Reference":
+            self.addPageTemplates(PageTemplate(id="cover", frames=[frame], onPage=self._cover_page))
+        self.addPageTemplates(body)
 
     def _cover_page(self, canv, doc):
         canv.saveState()
@@ -522,43 +524,36 @@ def build(markdown_path: str, pdf_path: str, title: str, subtitle: str, meta):
     styles = build_styles()
     story = []
 
-    # ── Cover ──────────────────────────────────────────────────────────────
-    story.append(Spacer(1, 44 * mm))
-    story.append(Paragraph("Chemical Data Extractor", styles["cover-meta"]))
-    story.append(Spacer(1, 6))
-    story.append(Paragraph(title, styles["cover-title"]))
-    story.append(Paragraph(subtitle, styles["cover-sub"]))
-    story.append(Spacer(1, 10))
-    rule = Table([[""]], colWidths=[54], rowHeights=[2.2], hAlign="LEFT")
-    rule.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), ACCENT)]))
-    story.append(rule)
-    story.append(Spacer(1, 14))
-    for line in meta:
-        story.append(Paragraph(line, styles["cover-meta"]))
-    story.append(Spacer(1, 22 * mm))
-    story.append(
-        Paragraph(
-            "Generated from the application's documentation source "
-            "(<font face='%s' size='7'>docs/tutorial/%s</font>), so it always "
-            "matches the shipped interface."
-            % (MONO_FONT, os.path.basename(markdown_path)),
-            styles["cover-meta"],
-        )
-    )
-    story.append(NextPageTemplate("body"))
-    story.append(PageBreak())
+    if title != "Quick Reference":
+        # ── Cover ──────────────────────────────────────────────────────────────
+        story.append(Spacer(1, 44 * mm))
+        story.append(Paragraph("Chemical Data Extractor", styles["cover-meta"]))
+        story.append(Spacer(1, 6))
+        story.append(Paragraph(title, styles["cover-title"]))
+        story.append(Paragraph(subtitle, styles["cover-sub"]))
+        story.append(Spacer(1, 10))
+        rule = Table([[""]], colWidths=[54], rowHeights=[2.2], hAlign="LEFT")
+        rule.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), ACCENT)]))
+        story.append(rule)
+        story.append(Spacer(1, 14))
+        for line in meta:
+            story.append(Paragraph(line, styles["cover-meta"]))
+        story.append(NextPageTemplate("body"))
+        story.append(PageBreak())
 
-    # ── Contents ───────────────────────────────────────────────────────────
-    story.append(Paragraph("Contents", styles["tocheading"]))
-    toc = TableOfContents()
-    toc.levelStyles = [styles["toc1"], styles["toc2"]]
-    toc.dotsMinLevel = 0
-    story.append(toc)
-    story.append(PageBreak())
+        # ── Contents ───────────────────────────────────────────────────────────
+        story.append(Paragraph("Contents", styles["tocheading"]))
+        toc = TableOfContents()
+        toc.levelStyles = [styles["toc1"], styles["toc2"]]
+        toc.dotsMinLevel = 0
+        story.append(toc)
+        story.append(PageBreak())
 
     # ── Body ───────────────────────────────────────────────────────────────
-    for block in blocks:
+    for index, block in enumerate(blocks):
         kind = block.kind
+        if index and kind == "h1":
+            story.append(PageBreak())
         if kind in ("h1", "h2", "h3"):
             story.append(Paragraph(inline(block.lines[0]), styles[kind]))
         elif kind == "p":
@@ -598,38 +593,29 @@ JOBS = [
         "source": "user-tutorial.md",
         "output": "Chemical-Data-Extractor-User-Tutorial.pdf",
         "title": "User Tutorial",
-        "subtitle": "From your first search to advanced, repeatable workflows",
+        "subtitle": "From a public example to a private, cited shortlist",
         "meta": [
-            "Version 3.2 &nbsp;·&nbsp; Complete guide, beginner to advanced",
-            "19 database connectors &nbsp;·&nbsp; multi-hop graph traversal &nbsp;·&nbsp; enrichment pipeline",
-            "",
-            "Covers: concepts, accounts, running a search, reading a run, export files,",
-            "search history, the AI analyst, plans and payment, light and dark mode,",
-            "troubleshooting, and batch and command-line use.",
+            "Research workspace edition",
+            "Aspirin, Tubulin and human EGFR worked examples",
+            "Assay comparison, QSAR curation and run records",
         ],
     },
     {
         "source": "quick-reference.md",
         "output": "Chemical-Data-Extractor-Quick-Reference.pdf",
         "title": "Quick Reference",
-        "subtitle": "Everything you need while running a search, on two pages",
-        "meta": [
-            "Version 3.2 &nbsp;·&nbsp; Desk card",
-            "",
-            "Print this one. It contains the search steps, expansion depths, status",
-            "meanings, the export-file map, plan limits and the short troubleshooting table.",
-        ],
+        "subtitle": "",
+        "meta": [],
     },
     {
         "source": "export-formats.md",
         "output": "Chemical-Data-Extractor-Export-Formats-Reference.pdf",
         "title": "Export Formats Reference",
-        "subtitle": "What each downloaded file contains, and which tool opens it",
+        "subtitle": "Choose a file and verify the evidence behind it",
         "meta": [
-            "Version 3.2 &nbsp;·&nbsp; Data dictionary",
-            "",
-            "Column-level detail for nodes.csv, edges.csv, the GraphML, Cypher, RDF, Parquet",
-            "and JSON exports, plus guidance on choosing the right file for the job.",
+            "Research workspace edition",
+            "Full workbook, selected evidence and QSAR manifest",
+            "Graph identifiers, file formats and data provenance",
         ],
     },
 ]
