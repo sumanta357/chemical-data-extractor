@@ -484,6 +484,11 @@ def enrich_compounds(nodes, edges):
 
         if existing_smiles:
             node["_enriched_smiles"] = existing_smiles
+            if node.get("descriptor_source") == "RDKit from ChEMBL SMILES":
+                for src, dst in [("assay_tpsa","tpsa"), ("assay_rot","rotbonds"), ("assay_hbd","hbd"),
+                                 ("assay_hba","hba"), ("assay_inchikey","inchikey")]:
+                    node["_enriched_"+dst] = node.get(src,"")
+                continue
             # A compound with SMILES still needs its physical properties. The
             # card and the workbook show them for every compound.
             cid = node.get("canonical_id", "").replace("CID:", "").strip()
@@ -688,6 +693,8 @@ def write_compounds_sheet(wb, compound_nodes, all_nodes):
         ws.cell(row=row, column=5, value=inchikey)
         ws.cell(row=row, column=6, value=iupac)
         ws.cell(row=row, column=7, value=cid)
+        if node.get("descriptor_source"):
+            source = node["descriptor_source"]
         ws.cell(row=row, column=8, value=source)
         ws.cell(row=row, column=9, value=bio)
         xlogp = node.get("_enriched_xlogp", "")

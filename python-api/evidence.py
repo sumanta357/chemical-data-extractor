@@ -67,12 +67,27 @@ def measurement(edge, nodes, index):
 def read(folder, run, state):
     nodes = {r["uid:ID"]:r for r in records(folder,"nodes.csv")}
     rows = []
+    excluded = 0
     count = 0
     for count, edge in enumerate(records(folder,"edges.csv"),1):
         if any(edge.get(k) for k in ("activity_type","activity_value","assay_id","raw_value")):
-            rows.append(measurement(edge,nodes,count))
+            # Keep narrative annotations and non-target links in the source graph only.
+            endpoints = (edge[":START_ID"],edge[":END_ID"])
+            if not (any(uid.startswith("COMPOUND:") for uid in endpoints) and
+                    any(uid.startswith(("TARGET:", "PROTEIN:", "GENE:")) for uid in endpoints)):
+                excluded += 1
+                continue
+            row = measurement(edge,nodes,count)
+            try:
+                numeric = Decimal(row["Value"]).is_finite()
+            except InvalidOperation:
+                numeric = False
+            if not numeric:
+                excluded += 1
+                continue
+            rows.append(row)
     receipt = {k:state.get(k) for k in ("query","query_type","hops","created_at","elapsed_seconds")}
-    receipt.update(nodes=len(nodes),edges=count,measurements=len(rows),
+    receipt.update(excluded_annotations=excluded,nodes=len(nodes),edges=count,measurements=len(rows),
                    observed_utc=datetime.now(timezone.utc).isoformat(),
                    scope="Hashes identify local files only. Live queries can change.")
     for name in ("nodes.csv","edges.csv","enriched_data.xlsx"):
@@ -84,7 +99,8 @@ def read(folder, run, state):
                     h.update(chunk)
             receipt["SHA256 "+name] = h.hexdigest()
     fingerprint = hashlib.sha256(json.dumps(rows,sort_keys=True).encode()).hexdigest()
-    return dict(run=run,rows=rows,receipt=receipt,fingerprint=fingerprint)
+    return dict(run=run,rows=rows,receipt=receipt,fingerprint=fingerprint,
+                excluded=excluded,coverage=[x for x in state.get("log",[]) if x.startswith("[ChEMBL]")][:12])
 
 
 def demo():

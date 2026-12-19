@@ -1102,6 +1102,7 @@ async def health():
     return {
         "status": "ok",
         "service": "scigraph-api",
+        "analyst_configured": bool(_get_providers()),
         "export_storage": {
             "configured": bool(_gcs and _gcs.is_configured()),
             "provider": "google-cloud-storage",

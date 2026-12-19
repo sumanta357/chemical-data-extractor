@@ -3721,10 +3721,34 @@ class PubChemToxicityConnector(BaseConnector):
 @ConnectorRegistry.register
 class ChEMBLConnector(BaseConnector):
     NAME = "ChEMBL"
+    TIMEOUT = 55.0
+
+    @staticmethod
+    def _symbol_score(target, term):
+        components = target.get("target_components") or []
+        aliases = [v for v in (target.get("synonyms") or []) if isinstance(v,str)]
+        for c in components:
+            aliases.extend(a.get("component_synonym") or ""
+                           for a in (c.get("target_component_synonyms") or []))
+        if any(term == a.strip().casefold() for a in aliases):
+            return 85 if len(components) <= 1 else 45
+        return 0
 
     async def search(self, session: aiohttp.ClientSession, query: str, query_type: str = "auto") -> Tuple[List[Entity], List[Relation]]:
         entities, relations = [], []
         
+        # Use a shorter internal deadline than the graph worker. Keep finished
+        # pages if another target or page stalls. Never swallow cancellation.
+        deadline = time.monotonic() + self.TIMEOUT - 5
+        async def fetch(path):
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None
+            try:
+                return await asyncio.wait_for(self._safe_get(session,path,timeout=18.0), left)
+            except asyncio.TimeoutError:
+                return None
+
         # === PROPER ROUTING: skip irrelevant branches ===
         do_compound_search = query_type in ("auto", "ligand")
         do_target_search = query_type in ("auto", "protein")
@@ -3766,21 +3790,28 @@ class ChEMBLConnector(BaseConnector):
         # === TARGET SEARCH BRANCH (with confidence scoring) ===
         if do_target_search:
             target_url = f"https://www.ebi.ac.uk/chembl/api/data/target/search.json?q={quote(query)}&limit=5"
-            target_data = await self._safe_get(session, target_url)
+            if query_type == "protein" and re.fullmatch(r"CHEMBL[0-9]+", query, re.I):
+                target_url = f"https://www.ebi.ac.uk/chembl/api/data/target/{query.upper()}.json"
+                target = await fetch(target_url)
+                target_data = {"targets":[target]} if target and target.get("target_chembl_id") == query.upper() else None
+            else:
+                target_data = await fetch(target_url)
+            if not target_data:
+                print("[ChEMBL] Target lookup unavailable. Coverage is incomplete.",flush=True)
             if target_data and "targets" in target_data:
                 # Calculate match confidence for each target
                 scored_targets = []
                 q_lower = query.lower().strip()
                 q_words = set(q_lower.split())
                 for t in target_data["targets"]:
-                    pref_name = t.get("pref_name", "")
+                    pref_name = t.get("pref_name") or ""
                     org = t.get("organism", "")
                     # Score: exact match=100, starts with=80, all words present=60, ...
                     name_lower = pref_name.lower().strip()
                     score = 0
                     if name_lower == q_lower:
                         score = 100
-                    elif name_lower.startswith(q_lower) or q_lower.startswith(name_lower):
+                    elif name_lower and (name_lower.startswith(q_lower) or q_lower.startswith(name_lower)):
                         score = 80
                     elif q_lower in name_lower:
                         score = 50
@@ -3791,9 +3822,9 @@ class ChEMBLConnector(BaseConnector):
                         if overlap > 0:
                             score = 30 + (overlap / max(len(q_words), 1)) * 30
                     # Boost for exact synonym match
-                    synonyms = [s.lower().strip() for s in t.get("synonyms", [])]
-                    if q_lower in synonyms:
-                        score = max(score, 85)
+                    score = max(score, self._symbol_score(t,q_lower))
+                    if q_lower == str(t.get("target_chembl_id") or "").lower():
+                        score = 100
                     
                     scored_targets.append((score, t))
                 
@@ -3802,6 +3833,9 @@ class ChEMBLConnector(BaseConnector):
                 min_confidence = 30 if query_type == "auto" else 20
                 scored_targets = [st for st in scored_targets if st[0] >= min_confidence]
                 
+                if not scored_targets:
+                    print("[ChEMBL] No matching target found in the returned candidates.",flush=True)
+                pending = []
                 for score, t in scored_targets:
                     target_chembl_id = t.get("target_chembl_id")
                     pref_name = t.get("pref_name", query)
@@ -3819,18 +3853,28 @@ class ChEMBLConnector(BaseConnector):
                     target_ent.add_cross_ref(DatabaseSource.CHEMBL, target_chembl_id)
                     entities.append(target_ent)
 
-                    act_url = f"https://www.ebi.ac.uk/chembl/api/data/activity.json?target_chembl_id={target_chembl_id}&limit=500"
+                    pending.append(target_ent)
+
+                for target_ent in pending:
+                    target_chembl_id = target_ent.canonical_id
+                    act_url = f"https://www.ebi.ac.uk/chembl/api/data/activity.json?target_chembl_id={target_chembl_id}"
                     # Outside the pagination loop on purpose: a drug measured
                     # in 400 nM and 1 uM assays often falls on two different
                     # 500-row pages, and resetting per page re-added it.
                     seen_molecules: Set[str] = set()
-                    for offset in range(0, 3000, 500):
-                        page_url = act_url + f"&offset={offset}"
-                        act_data = await self._safe_get(session, page_url)
+                    # A small first page also works on slow links. Use the
+                    # actual returned count rather than assuming a full page.
+                    offset = 0
+                    complete = False
+                    while offset < 3000:
+                        page_url = act_url + ("&limit=20" if offset == 0 else
+                                              f"&limit={min(500,3000-offset)}&offset={offset}")
+                        act_data = await fetch(page_url)
                         if not act_data or "activities" not in act_data:
                             break
                         activities = act_data["activities"]
                         if not activities:
+                            complete = True
                             break
                         for position, act in enumerate(activities, offset):
                             mol_id = act.get("molecule_chembl_id")
@@ -3881,7 +3925,7 @@ class ChEMBLConnector(BaseConnector):
                                     "measurement_key": str(act.get("activity_id") or f"{target_chembl_id}:{position}"),
                                     "assay_type": act.get("assay_type") or "",
                                     "assay_format": act.get("bao_label") or "",
-                                    "organism": act.get("target_organism") or t.get("organism") or "",
+                                    "organism": act.get("target_organism") or target_ent.attributes.get("organism") or "",
                                     "assay_organism": act.get("assay_organism") or "",
                                     "document": act.get("document_chembl_id") or "",
                                     **{f"raw_{k}": str(act[k]) if act.get(k) is not None else ""
@@ -3891,6 +3935,13 @@ class ChEMBLConnector(BaseConnector):
                                 }
                             )
                             relations.append(rel)
+                        offset += len(activities)
+                        meta = act_data.get("page_meta") or {}
+                        if "next" in meta and not meta["next"]:
+                            complete = True
+                            break
+                    if not complete:
+                        print(f"[ChEMBL] {target_chembl_id} · Partial coverage after {offset} activity records. Page limit, timeout or source error.",flush=True)
 
         return entities, relations
 
@@ -4822,6 +4873,30 @@ class SMILESEnricher:
 
                 chembl_id = e.get_cross_ref(DatabaseSource.CHEMBL) or (e.canonical_id if e.canonical_id.startswith("CHEMBL") else None)
                 pubchem_id = e.get_cross_ref(DatabaseSource.PUBCHEM) or (e.canonical_id if e.canonical_id.startswith("CID") or e.canonical_id.isdigit() else None)
+
+                # Optional small-server path for structures already returned by ChEMBL.
+                # Preserve source SMILES and never substitute RDKit logP for PubChem XLogP.
+                if (os.getenv("LOCAL_ASSAY_PROPERTIES") == "1" and chembl_id
+                        and e.preferred_name.startswith("Inhibitor/Ligand ")
+                        and e.attributes.get("smiles") and len(e.attributes["smiles"]) <= 500):
+                    try:
+                        from rdkit import Chem
+                        from rdkit.Chem import Descriptors, rdMolDescriptors as rd
+                        mol = Chem.MolFromSmiles(e.attributes["smiles"])
+                        if mol and 0 < mol.GetNumAtoms() <= 100 and all(a.GetAtomicNum() for a in mol.GetAtoms()):
+                            e.attributes.update({
+                                "formula": rd.CalcMolFormula(mol),
+                                "molecular_weight": str(round(Descriptors.MolWt(mol), 3)),
+                                "descriptor_source": "RDKit from ChEMBL SMILES",
+                                "assay_tpsa": str(round(rd.CalcTPSA(mol), 2)),
+                                "assay_hbd": str(rd.CalcNumHBD(mol)),
+                                "assay_hba": str(rd.CalcNumHBA(mol)),
+                                "assay_rot": str(rd.CalcNumRotatableBonds(mol)),
+                                "assay_inchikey": Chem.MolToInchiKey(mol)
+                            })
+                            continue
+                    except (ImportError, ValueError, RuntimeError):
+                        pass
 
                 # 1. ChEMBL Enrichment
                 if chembl_id:

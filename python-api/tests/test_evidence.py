@@ -35,6 +35,17 @@ def test_distinct_stereo_parent_salt(tmp_path):
     assert len(discovery.identify(discovery.analyze(tmp_path),"same")["compounds"])==4
 
 
+def test_context_is_not_a_measurement(tmp_path):
+    (tmp_path/"nodes.csv").write_text("uid:ID,name\nCOMPOUND:A,A\nTARGET:T,T\n")
+    (tmp_path/"edges.csv").write_text(":START_ID,:END_ID,assay_id,activity_value\n"
+        "COMPOUND:A,TOX:1,PUBCHEM-TOX-2244,10\nCOMPOUND:A,TARGET:T,A1,unknown\n"
+        "COMPOUND:A,TARGET:T,A2,NaN\nCOMPOUND:A,TARGET:T,A3,0.04\n")
+    result=evidence.read(tmp_path,"run",{})
+    assert result["excluded"]==3
+    assert [r["Assay"] for r in result["rows"]]==["A3"]
+    assert result["receipt"]["edges"]==4
+
+
 def test_units():
     e={":START_ID":"COMPOUND:A",":END_ID":"TARGET:B","raw_value":"2.00","raw_type":"Ki",
        "raw_relation":"<","raw_units":"μM","assay_type":"B"}
