@@ -484,6 +484,11 @@ def enrich_compounds(nodes, edges):
 
         if existing_smiles:
             node["_enriched_smiles"] = existing_smiles
+            if node.get("descriptor_source") == "RDKit from ChEMBL SMILES":
+                for src, dst in [("assay_tpsa","tpsa"), ("assay_rot","rotbonds"), ("assay_hbd","hbd"),
+                                 ("assay_hba","hba"), ("assay_inchikey","inchikey")]:
+                    node["_enriched_"+dst] = node.get(src,"")
+                continue
             # A compound with SMILES still needs its physical properties. The
             # card and the workbook show them for every compound.
             cid = node.get("canonical_id", "").replace("CID:", "").strip()
@@ -688,6 +693,8 @@ def write_compounds_sheet(wb, compound_nodes, all_nodes):
         ws.cell(row=row, column=5, value=inchikey)
         ws.cell(row=row, column=6, value=iupac)
         ws.cell(row=row, column=7, value=cid)
+        if node.get("descriptor_source"):
+            source = node["descriptor_source"]
         ws.cell(row=row, column=8, value=source)
         ws.cell(row=row, column=9, value=bio)
         xlogp = node.get("_enriched_xlogp", "")
@@ -824,7 +831,8 @@ def write_activity_sheet(wb, nodes, edges):
         "Compound UID", "Compound Name", "SMILES", "Target UID", "Target Name",
         "Relation Type", "Activity Type", "Family", "Activity Value", "Units",
         "pChEMBL", "Usable In Grade", "Assay ID", "Mechanism of Action",
-        "Confidence", "Source",
+        "Confidence", "Source", "Standard qualifier", "Reported endpoint", "Reported value",
+        "Reported qualifier", "Reported units", "Activity ID", "Document", "Assay type", "Organism",
     ]
     for col, h in enumerate(headers, 1):
         ws.cell(row=1, column=col, value=h)
@@ -867,9 +875,13 @@ def write_activity_sheet(wb, nodes, edges):
             e.get("mechanism_of_action", ""),
             e.get("confidence", ""),
             e.get("source", ""),
+            *(e.get(k, "") for k in ("standard_relation", "raw_type", "raw_value", "raw_relation",
+                                     "raw_units", "activity_id", "document", "assay_type", "organism")),
         ]
         for col, val in enumerate(values, 1):
-            ws.cell(row=row, column=col, value=val)
+            cell = ws.cell(row=row, column=col, value=val)
+            if col > 16:
+                cell.data_type = "s"
         row += 1
 
     style_data(ws, row - 2, len(headers))

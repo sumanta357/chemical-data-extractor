@@ -348,6 +348,11 @@ async def create_order(payload: CreateOrderRequest, request: Request):
                             detail="Payments are not configured on this server yet")
 
     plan = billing.get_plan(payload.plan)
+    if billing.pilot_mode() or user["plan"].startswith("lab_pilot_"):
+        current = billing.entitlement_for(user)
+        if current["plan"] != "free" and not (
+                current["plan"] == "single" and user["searches_used"] >= 1):
+            raise HTTPException(409, "Existing paid access must be used or expire first")
     if plan["amount_paise"] <= 0:
         raise HTTPException(status_code=400, detail="The free plan does not require payment")
 
@@ -416,7 +421,7 @@ async def verify_payment(payload: VerifyPaymentRequest, request: Request):
 
     return {
         "status": "active",
-        "message": f"{billing.PLANS[updated['plan']]['name']} plan is active.",
+        "message": f"{billing.stored_plan(updated['plan'])['name']} plan is active.",
         "entitlement": billing.entitlement_for(updated),
     }
 

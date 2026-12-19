@@ -117,6 +117,61 @@ class ChEMBLActivities(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(uids), len(set(uids)),
                          "the same inhibitor was emitted once per page")
 
+    async def test_component_symbol_and_partial_page(self):
+        node = {"target_chembl_id":"CHEMBL203","pref_name":"Epidermal growth factor receptor",
+                "organism":"Homo sapiens","target_components":[{"target_component_synonyms":[
+                    {"component_synonym":"EGFR"}]}]}
+        connector = _ChEMBLStub([])
+        calls=[]
+        async def serve(session,url,timeout=8):
+            calls.append(url)
+            if "target/" in url:
+                return {"targets":[node]} if "search" in url else node
+            if "offset=" in url:
+                raise asyncio.TimeoutError
+            return {"activities":[_activity("CHEMBL999")],"page_meta":{"next":"more"}}
+        connector._safe_get=serve
+        for term in ("EGFR","CHEMBL203"):
+            nodes,edges=await connector.search(None,term,"protein")
+            self.assertEqual(edges[0].target_uid,"TARGET:CHEMBL203")
+            self.assertEqual(edges[0].attributes["organism"],"Homo sapiens")
+            self.assertIn("offset=1",calls[-1])
+        self.assertLess(connector._symbol_score(dict(node,target_components=node["target_components"]*2),"egfr"),
+                        connector._symbol_score(node,"egfr"))
+
+    async def test_optional_local_descriptors(self):
+        from unittest.mock import patch
+        import enrich_exports
+        nodes, _ = await self._search([[_activity("CHEMBL999")]])
+        with patch.dict(os.environ, LOCAL_ASSAY_PROPERTIES="1"):
+            await scigraph.SMILESEnricher.enrich(nodes, None)
+        e = next(e for e in nodes if e.uid=="COMPOUND:CHEMBL999")
+        self.assertEqual(e.attributes["formula"], "C2H6O")
+        item=dict(e.attributes, name=e.preferred_name)
+        item[":LABEL"]="Compound"
+        with patch.object(enrich_exports,"_pubchem_smiles_properties",side_effect=AssertionError):
+            enriched=enrich_exports.enrich_compounds({e.uid:item},[])
+        self.assertEqual(enriched[e.uid]["_enriched_hbd"],"1")
+        self.assertNotIn("_enriched_xlogp",enriched[e.uid])
+
+    async def test_two_assays_survive_export(self):
+        import csv
+        page = [dict(_activity("CHEMBL999", assay=f"A{i}"), activity_id=i, value="0.25",
+                     units="uM", type="Ki", relation="<", document_chembl_id="CHEMBL4")
+                for i in (1,2)]
+        entities, relations = await self._search([page])
+        resolver = scigraph.EntityResolver(None)
+        for r in relations:
+            resolver.add_relation(r)
+        with tempfile.TemporaryDirectory() as folder:
+            edges = Path(folder)/"edges.csv"
+            scigraph.export_to_csv(entities, resolver.get_relations(), str(Path(folder)/"nodes.csv"), str(edges))
+            with edges.open() as stream:
+                data=list(csv.DictReader(stream))
+            self.assertEqual([r["assay_id"] for r in data], ["A1","A2"])
+            self.assertEqual(data[1]["raw_relation"], "<")
+            self.assertEqual(data[1]["document"], "CHEMBL4")
+
     async def test_relations_carry_the_activity_measurement(self):
         """A relation without its IC50/pChEMBL is not evidence of anything."""
         _, rels = await self._search([[_activity("CHEMBL999", "42", "7.5")]])

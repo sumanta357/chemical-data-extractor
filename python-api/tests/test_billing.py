@@ -642,6 +642,54 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(billing_store.get_user_by_id(user["id"])["searches_used"], 7,
                          "duplicate webhook must not reset usage")
 
+    def test_optional_pilot(self):
+        from unittest.mock import patch
+        self._sign_in_as("pilot@example.com")
+        uid = billing_store.get_user_by_email("pilot@example.com")["id"]
+        def checkout(plan):
+            return self.client.post("/api/billing/create-order", json={"plan": plan, "amount":1})
+        path="/api/billing/plans"
+        self.assertNotIn("lab_pilot",self.client.get(path).text)
+        with patch.dict(os.environ,PILOT_STOREFRONT="1",LAB_PILOT_SEARCHES=""):
+            self.assertEqual(checkout("lab_pilot_7").status_code,400)
+            self.assertEqual(checkout("starter").status_code,400)
+            os.environ["LAB_PILOT_SEARCHES"]="7"
+            plans=self.client.get(path).json()["plans"]
+            self.assertEqual([(p["id"],p["searches"],p["price_inr"]) for p in plans],
+                             [("free",3,0),("single",1,49),("lab_pilot_7",7,2999)])
+            self.assertIn("onboarding call",str(plans))
+            self.assertIn("No automatic renewal",str(plans))
+            billing.rzp_request=lambda m,p,payload=None:dict(id="order_pilot777",amount=payload["amount"],currency="INR")
+            self.assertEqual(checkout("lab_pilot_7").json()["amount"],299900)
+            os.environ["LAB_PILOT_SEARCHES"]="9"
+            self.assertEqual(checkout("lab_pilot_7").status_code,400)
+        payment=dict(id="pay_pilot777",order_id="order_pilot777",amount=299900,currency="INR",status="captured")
+        self.assertIsNone(billing.activate_for_payment(dict(payment,id="pay_underpaid",amount=1)))
+        def hook():
+            raw=json.dumps({"event":"payment.captured","payload":{"payment":{"entity":payment}}}).encode()
+            res=self.client.post("/api/billing/webhook",content=raw,headers={
+                "x-razorpay-signature":sign_webhook(raw,billing.WEBHOOK_SECRET),"content-type":"application/json"})
+            self.assertEqual(res.status_code,200)
+        hook()
+        def ent():
+            return billing.entitlement_for(billing_store.get_user_by_id(uid))
+        self.assertEqual(ent()["searches_limit"],7)
+        billing_store.increment_counters(uid,searches=7)
+        hook()
+        self.assertEqual(ent()["searches_remaining"],0)
+        self.assertEqual(self.client.post("/api/search",json={"query":"aspirin"}).status_code,402)
+        billing_store.db.execute("UPDATE users SET period_end=? WHERE id=?",("2020-01-01T00:00:00+00:00",uid))
+        self.assertEqual(ent()["plan"],"free")
+        hook()
+        self.assertEqual(ent()["plan"],"free")
+        billing_store.set_plan(uid,"single",0)
+        with patch.dict(os.environ,PILOT_STOREFRONT="1",LAB_PILOT_SEARCHES="7"):
+            self.assertEqual(checkout("lab_pilot_7").status_code,409)
+            self.assertEqual(ent()["searches_remaining"],1)
+            billing_store.set_plan(uid,"pro")
+            self.assertEqual(ent()["plan"],"pro")
+            self.assertEqual(checkout("single").status_code,409)
+
     def test_webhook_failure_is_recorded_without_granting(self):
         self._sign_in_as("api-hookfail@example.com")
         user = billing_store.get_user_by_email("api-hookfail@example.com")

@@ -114,6 +114,12 @@ class ExportDirTraversal(SecurityBase):
         self.assertNotIn(b"SECRET", graph.content,
                          "graph endpoint served a file outside the exports root")
 
+    def test_no_reuse_of_another_run(self):
+        private = Path(engine_app.EXPORTS_DIR) / ("private-" + uuid.uuid4().hex)
+        private.mkdir(parents=True)
+        result = self.start(export_dir=str(private))
+        self.assertNotEqual(engine_app.searches[result.json()["search_id"]]["export_dir"],str(private))
+
     def test_legitimate_export_dir_still_works(self):
         """Guard against an over-tight fix rejecting an in-tree request."""
         root = Path(engine_app.EXPORTS_DIR)

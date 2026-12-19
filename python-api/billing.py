@@ -165,6 +165,36 @@ PLANS: dict[str, dict] = {
 PAID_PLANS = [p for k, p in PLANS.items() if p["amount_paise"] > 0]
 
 
+def pilot_mode():
+    return os.getenv("PILOT_STOREFRONT") == "1"
+
+
+def pilot_cap():
+    value = os.getenv("LAB_PILOT_SEARCHES", "")
+    return int(value) if re.fullmatch(r"[1-9][0-9]{0,3}", value) else None
+
+
+def pilot_plan(cap):
+    # Freeze the advertised cap into the order/subscription, even after rollback.
+    return dict(id=f"lab_pilot_{cap}", name="Lab Pilot", amount_paise=299900,
+                searches=cap, analyst_messages=0, period_days=30, price_inr=2999,
+                tag="One named researcher · 30 days · No automatic renewal",
+                features=[f"{cap} searches in 30 days", "Assay comparison and private shortlist",
+                          "Citation-backed Excel export", "One onboarding call arranged manually by the founder"])
+
+
+def stored_plan(key):
+    match = re.fullmatch(r"lab_pilot_([1-9][0-9]{0,3})", key or "")
+    return pilot_plan(int(match[1])) if match else PLANS.get(key, PLANS["free"])
+
+
+def offers():
+    if not pilot_mode():
+        return list(PLANS.values())
+    cap = pilot_cap()
+    return [PLANS["free"], PLANS["single"]] + ([pilot_plan(cap)] if cap else [])
+
+
 def public_plans() -> list[dict]:
     return [
         {
@@ -179,12 +209,12 @@ def public_plans() -> list[dict]:
             "tag": p.get("tag"),
             "features": p["features"],
         }
-        for p in PLANS.values()
+        for p in offers()
     ]
 
 
 def get_plan(plan_id: str) -> dict:
-    plan = PLANS.get((plan_id or "").lower())
+    plan = next((p for p in offers() if p["id"] == (plan_id or "").lower()), None)
     if not plan:
         raise HTTPException(status_code=400, detail="Unknown plan")
     return plan
@@ -240,6 +270,9 @@ def create_razorpay_order(plan: dict, user: dict, receipt: str) -> dict:
         "notes": notes,
         "payment_capture": 1,
     })
+    if plan["id"].startswith("lab_pilot_") and (
+            order.get("amount") != plan["amount_paise"] or order.get("currency") != "INR"):
+        raise RazorpayError("Unexpected pilot amount or currency", 502)
     if not order.get("id"):
         raise RazorpayError("The payment provider did not return an order id", 502)
     return order
@@ -306,7 +339,7 @@ def entitlement_for(user: Optional[dict]) -> dict:
         }
 
     user = billing_store.reset_period_if_due(user)
-    plan = PLANS.get(user["plan"], PLANS["free"])
+    plan = stored_plan(user["plan"])
 
     # Searches in flight count against the allowance. They are only added to
     # `searches_used` on completion, so without this a user could start far
@@ -316,6 +349,8 @@ def entitlement_for(user: Optional[dict]) -> dict:
     try:
         inflight = billing_store.count_inflight_searches(user["id"], user.get("period_start"))
     except Exception as exc:
+        if plan["id"].startswith("lab_pilot_"):
+            raise HTTPException(503, "Cannot check pending usage")
         LOG.warning("In-flight search count failed for user %s: %s",
                     user["id"], exc.__class__.__name__)
     searches_used = user["searches_used"] + inflight
@@ -512,7 +547,15 @@ def activate_for_payment(payment: dict) -> Optional[dict]:
         return None
     order, user = found
 
-    plan = PLANS.get(order["plan"], PLANS["free"])
+    plan = stored_plan(order["plan"])
+    if plan["id"] != order["plan"]:
+        return None
+    if plan["id"].startswith("lab_pilot_") and (
+            order["amount_paise"] != plan["amount_paise"] or payment.get("currency") != "INR"
+            or payment.get("status") != "captured"):
+        return None
+    if order.get("status") == "paid":
+        return user
 
     # Amount and currency are checked here, at the one place every activation
     # path passes through — the browser's verify call, the webhook and the
@@ -560,12 +603,7 @@ def activate_for_payment(payment: dict) -> Optional[dict]:
     )
 
     if not is_new:
-        # Already recorded — make sure the plan is still active (idempotent replay).
-        if user["plan"] != plan["id"]:
-            return billing_store.set_plan(
-                user["id"], plan["id"], plan["period_days"], "active",
-                payment_id, order["amount_paise"],
-            )
+        # Replays must never resurrect an expired pilot or replace a later purchase.
         return user
 
     billing_store.set_order_status(order_id, "paid")

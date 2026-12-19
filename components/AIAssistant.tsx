@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { authHeaders } from '@/lib/billing';
 import { AlertIcon, ArrowRightIcon, EllipsisIcon, SpinnerIcon } from '@/components/icons';
 import { btnPrimary, cx } from '@/components/ui';
@@ -26,6 +26,16 @@ const QUICK_PROMPTS = [
 ];
 
 export default function AIAssistant({ searchId, query }: Props) {
+  const [configured, setConfigured] = useState<boolean>();
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch('/api/health', {signal: controller.signal})
+      .then(async r => {
+        if (r.ok) setConfigured((await r.json()).analyst_configured);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -33,7 +43,7 @@ export default function AIAssistant({ searchId, query }: Props) {
 
   const ask = async (prompt: string) => {
     const trimmed = prompt.trim();
-    if (!trimmed || busy) return;
+    if (!trimmed || busy || configured === false) return;
 
     const nextTurns: Turn[] = [...turns, { role: 'user', text: trimmed }];
     setTurns(nextTurns);
@@ -105,12 +115,13 @@ export default function AIAssistant({ searchId, query }: Props) {
         <span className="mt-0.5 flex shrink-0 items-center gap-1.5 text-[11px] text-fg-subtle">
           <span
             aria-hidden
-            className="h-1.5 w-1.5 rounded-full bg-success"
+            className={configured ? "h-1.5 w-1.5 rounded-full bg-success" : "hidden"}
           />
-          Online
+          {configured === false ? 'Not configured' : configured ? 'Configured' : 'Status unknown'}
         </span>
       </div>
 
+      {configured === false && <p className="px-4 py-2 text-xs text-fg-muted">AI requires a configured provider. You can still search, compare measurements and download files.</p>}
       {/* Conversation */}
       <div
         ref={scrollRef}
@@ -164,7 +175,7 @@ export default function AIAssistant({ searchId, query }: Props) {
               key={q}
               type="button"
               onClick={() => ask(q)}
-              disabled={busy}
+              disabled={busy || configured === false}
               className="group flex items-center justify-between gap-2 rounded-md border border-line bg-surface-2 px-2.5 py-1.5 text-left text-[11px] text-fg-muted transition-colors hover:border-accent-line hover:text-fg disabled:opacity-55"
             >
               {q}
@@ -185,12 +196,12 @@ export default function AIAssistant({ searchId, query }: Props) {
             value={input}
             onChange={(e) => setInput(e.target.value)}
             placeholder="Ask the analyst…"
-            disabled={busy}
+            disabled={busy || configured === false}
             className="field"
           />
           <button
             type="submit"
-            disabled={!input.trim() || busy}
+            disabled={!input.trim() || busy || configured === false}
             className={cx(btnPrimary, 'shrink-0')}
           >
             {busy ? (
