@@ -107,6 +107,7 @@ def verify_access_token(token: str) -> dict:
     app_metadata = payload.get("app_metadata") or {}
     return {
         "id": user_id,
+        "confirmed_email": bool(payload.get("email_confirmed_at")),
         "email": email,
         # Supabase reports a confirmed address as `email_confirmed_at`; some
         # responses only carry `confirmed_at`.

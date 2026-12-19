@@ -62,6 +62,7 @@ export interface SearchState {
 }
 
 export interface SearchSummary {
+  project?: string;
   search_id: string;
   query: string;
   hops?: number | null;
@@ -136,6 +137,7 @@ export interface FamilyStat {
 
 /** One target the result graph contains, for the filter picker. */
 export interface TargetOption {
+  organism?: string;
   uid: string;
   name: string;
   compound_count: number;

@@ -1,0 +1,19 @@
+name: Research workspace
+on: [pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - run: pip install -r python-api/requirements.txt pytest httpx
+      - run: PYTHONPATH=python-api:python-api/tests:api python -m pytest python-api/tests -q
+      - run: docker build --build-arg SOURCE_REVISION="$GITHUB_SHA" -t chemistry:review .
+      - run: sh scripts/check-evidence.sh chemistry:review

@@ -92,7 +92,7 @@ export default function ProgressView({ search, logLines }: Props) {
 
   return (
     <section className="panel overflow-hidden">
-      {/* Run summary */}
+      {(key !== 'completed' || !search.export_files?.length) && <>
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 px-5 py-4">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
@@ -201,6 +201,7 @@ export default function ProgressView({ search, logLines }: Props) {
         </div>
       )}
 
+      </>}
       {/* Live log */}
       <div className="border-t border-line bg-sunken">
         <div className="flex items-center justify-between px-5 pt-3">

@@ -160,12 +160,9 @@ export interface AcademicRecord {
   email_verified_at: string | null;
 }
 
-export const listAcademics = (params: Record<string, string>, adminToken: string) => {
-  const query = new URLSearchParams(params).toString();
-  return api(`/api/admin/academics?${query}`, {
-    headers: { 'X-Admin-Token': adminToken },
-  }) as Promise<{
-    academics: AcademicRecord[];
+export const listAcademics = (params: Record<string, string>) => {
+  return api('/api/admin/academic-filter', {method:'POST',cache:'no-store',body:JSON.stringify(params)}) as Promise<{
+      academics: AcademicRecord[];
     total: number;
     limit: number;
     offset: number;

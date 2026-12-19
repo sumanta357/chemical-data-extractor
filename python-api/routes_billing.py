@@ -26,11 +26,6 @@ import supabase_auth
 
 LOG = logging.getLogger("scigraph.billing.api")
 
-# Shared secret for the Academic directory. Unset => the endpoint is disabled
-# and answers 404, so an unconfigured deployment exposes no customer data.
-ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN", "").strip()
-
-
 def _iso_utc(timestamp: float) -> str:
     """UTC ISO string, matching how billing_store writes timestamps so the
     comparisons in SQL compare like with like."""
@@ -38,11 +33,29 @@ def _iso_utc(timestamp: float) -> str:
 
 
 def _require_admin(request: Request) -> None:
-    if not ADMIN_TOKEN:
-        raise HTTPException(status_code=404, detail="Not found")
-    supplied = request.headers.get("x-admin-token", "")
-    if not supplied or not secrets.compare_digest(supplied, ADMIN_TOKEN):
-        raise HTTPException(status_code=401, detail="Admin token required")
+    import base64, json
+    owner = os.environ.get("ACADEMY_OWNER_SUB","").strip()
+    if not supabase_auth.is_uuid(owner):
+        raise HTTPException(404,"Not found")
+    token = supabase_auth.bearer_token(request)
+    if not token:
+        raise HTTPException(401,"Session required")
+    try:
+        # Verify this exact access token remotely before reading its signed claims.
+        identity = supabase_auth.verify_access_token(token)
+        _, encoded, _ = token.split(".")
+        claims = json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded)%4)))
+        methods = {x["method"] for x in claims["amr"]}
+        allowed = (identity["id"] == owner == claims["sub"] and identity["confirmed_email"]
+                   and claims["iss"] == supabase_auth.SUPABASE_URL.rstrip("/")+"/auth/v1"
+                   and claims["aud"] == "authenticated" and claims["exp"] > time.time()
+                   and "password" in methods and not methods.intersection({"recovery","invite","magiclink"})
+                   and (os.getenv("ACADEMY_REQUIRE_MFA")!="1" or claims.get("aal")=="aal2"))
+    except Exception:
+        raise HTTPException(401,"Session verification required") from None
+    if not allowed:
+        raise HTTPException(403,"Access denied")
+
 
 router = APIRouter(tags=["accounts", "billing"])
 
@@ -96,7 +109,7 @@ async def billing_config():
         "auth_required": billing.REQUIRE_AUTH,
         "checkout_script": "https://checkout.razorpay.com/v1/checkout.js",
         "accounts_store": store,
-        "admin_directory": bool(ADMIN_TOKEN),
+        "admin_directory": False,
         # Supabase Auth: the browser signs in with the project URL and the
         # anon/publishable key. Both are public by design — the server uses the
         # same anon key to verify the access token it is handed. The
@@ -307,6 +320,68 @@ async def verify_academic(payload: AcademicVerifyRequest, request: Request):
     }
 
 
+@router.get("/api/admin/access")
+def academy_access(request: Request):
+    _require_admin(request)
+    return {"allowed":True}
+
+
+@router.post("/api/admin/users")
+def academy_users(request: Request, filters: dict[str,str], limit:int=Query(25,ge=1,le=100),
+                  offset:int=Query(0,ge=0)):
+    _require_admin(request)
+    store = billing_store.db
+    predicates, args = [], []
+    for key, column in (("plan","plan"),("status","plan_status")):
+        if filters.get(key):
+            predicates.append(column+"=?")
+            args.append(filters[key][:80])
+    if filters.get("account"):
+        predicates.append("(LOWER(email) LIKE ? OR CAST(id AS TEXT)=?)")
+        q = filters["account"].strip().lower()[:254]
+        args.extend(["%"+q+"%",q])
+    where = (" WHERE "+" AND ".join(predicates)) if predicates else ""
+    total = store.query_one("SELECT COUNT(*) AS n FROM users"+where,tuple(args))["n"]
+    users = store.query_all("""SELECT id,email,name,plan,plan_status,period_start,period_end,
+        searches_used,analyst_used,email_verified_at FROM users"""+where+
+        " ORDER BY id DESC LIMIT ? OFFSET ?", tuple(args)+(limit,offset))
+    if not users:
+        return dict(rows=[],total=total)
+    ids = tuple(u["id"] for u in users)
+    marks = ",".join("?" for _ in ids)
+    def indexed(sql):
+        return {r["user_id"]:r for r in store.query_all(sql,ids)}
+    activity = indexed(f"SELECT user_id,MAX(created_at) AS stamp FROM usage_events WHERE user_id IN ({marks}) GROUP BY user_id")
+    pending = indexed(f"""SELECT o.user_id,COUNT(*) AS n FROM search_owners o JOIN users u ON u.id=o.user_id
+        WHERE o.user_id IN ({marks}) AND o.counted=0 AND o.created_at>=u.period_start GROUP BY o.user_id""")
+    payments = indexed(f"""SELECT user_id,status,stamp FROM
+        (SELECT user_id,status,COALESCE(captured_at,created_at) AS stamp,
+        ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY COALESCE(captured_at,created_at) DESC,id DESC) AS seq
+        FROM payments WHERE user_id IN ({marks})) AS ranked WHERE seq=1""")
+    rows=[]
+    for user in users:
+        uid = user["id"]
+        pay = payments.get(uid,{})
+        plan = billing.stored_plan(user["plan"])
+        ent = billing.quota_snapshot(user,plan,pending.get(uid,{}).get("n",0)) if plan["id"]==user["plan"] else {}
+        ended = user["period_end"] <= datetime.now(timezone.utc).isoformat()
+        rows.append({"Account":uid,"Email":user["email"],"Plan":user["plan"],"Status":user["plan_status"],
+            "Period end":user["period_end"],"Window":"Ended" if ended else "Current",
+            "Search used + pending":ent.get("searches_used"),"Search left":None if ended else ent.get("searches_remaining"),
+            "AI used":ent.get("analyst_used"),"AI left":None if ended else ent.get("analyst_remaining"),
+            "Last metered":activity.get(uid,{}).get("stamp"),"Payment":pay.get("status"),"Payment date":pay.get("stamp")})
+    return dict(total=total,rows=rows)
+
+
+@router.post("/api/admin/academic-filter")
+async def academic_filter(request:Request, filters:dict[str,str]):
+    _require_admin(request)
+    # Keep sensitive search terms out of URLs and access logs.
+    return _academic_results(**{k:v for k,v in filters.items()
+        if k in {"q","academic_email","institute_name","institute_id","phone","academician_type","sort","order"}},
+        limit=25, offset=max(0,min(int(filters.get("offset","0")),10000000)))
+
+
 @router.get("/api/admin/academics")
 async def list_academics(
     request: Request,
@@ -325,9 +400,14 @@ async def list_academics(
 ):
     """Sortable, filterable list of academic customers.
 
-    Guarded by a shared admin token; `sort` is whitelisted in the store and
+    Restricted to the named owner; `sort` is whitelisted in the store and
     every filter is a bound parameter."""
     _require_admin(request)
+    return _academic_results(plan,q,academic_email,institute_name,institute_id,phone,academician_type,verified,sort,order,limit,offset)
+
+
+def _academic_results(plan="academic",q=None,academic_email=None,institute_name=None,institute_id=None,
+                      phone=None,academician_type=None,verified=None,sort="created_at",order="desc",limit=25,offset=0):
     result = billing_store.list_academic_customers(
         plan=plan or "academic", q=q, academic_email=academic_email,
         institute_name=institute_name, institute_id=institute_id, phone=phone,

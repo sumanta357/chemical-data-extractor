@@ -11,6 +11,7 @@ import {
 import { authHeaders } from '@/lib/billing';
 
 interface Props {
+  task?: string;
   onSearch: (query: string, queryType: string, hops: number) => void;
   isRunning: boolean;
 }
@@ -46,9 +47,10 @@ function formatDuration(seconds: number): string {
   return `${(seconds / 3600).toFixed(1)} h`;
 }
 
-export default function SearchForm({ onSearch, isRunning }: Props) {
+export default function SearchForm({ onSearch, isRunning, task }: Props) {
   const [query, setQuery] = useState('');
   const [queryType, setQueryType] = useState('auto');
+  useEffect(()=>{setQueryType(task==='Find molecules'?'protein':'auto')},[task]);
   const [hops, setHops] = useState(1);
   /*
    * Median runtime of this account's own finished searches, per depth. Shown on
@@ -212,7 +214,8 @@ export default function SearchForm({ onSearch, isRunning }: Props) {
         </div>
       </div>
 
-      <div className="mt-4">
+      <details className="mt-4">
+        <summary className="cursor-pointer text-sm font-semibold">Advanced · {hops} {hops===1?'hop':'hops'}</summary>
         <span id="hops-label" className="label">
           Expansion depth
         </span>
@@ -270,8 +273,8 @@ export default function SearchForm({ onSearch, isRunning }: Props) {
             Times are the median of your own finished searches at that depth.
           </p>
         )}
-      </div>
-
+      </details>
+      <p className="mt-3 text-xs text-fg-muted">Run search sends your query to scientific databases. Use public identifiers. More hops expand the graph without guaranteeing coverage.</p>
       <button
         type="submit"
         disabled={!query.trim() || isRunning}

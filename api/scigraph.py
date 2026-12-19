@@ -3798,6 +3798,8 @@ class ChEMBLConnector(BaseConnector):
                 target_data = await fetch(target_url)
             if not target_data:
                 print("[ChEMBL] Target lookup unavailable. Coverage is incomplete.",flush=True)
+            if target_data and target_data.get("targets") == []:
+                print("[ChEMBL] Target lookup checked · zero targets", flush=True)
             if target_data and "targets" in target_data:
                 # Calculate match confidence for each target
                 scored_targets = []
@@ -4708,18 +4710,32 @@ class RecursiveGraphExpander:
         target_names = QueryRouter.route(q)
         q_active = [self.connectors[n] for n in target_names if n in self.connectors]
         if not q_active: q_active = list(self.connectors.values())[:3]
-        print(f"    Searching '{q}' via {len(q_active)} connectors... ", end="", flush=True)
+        print(f"    Searching '{q}' via {len(q_active)} connectors...", flush=True)
+        if hop == 0:
+            for name in self.connectors:
+                if self.connectors[name] not in q_active:
+                    print(f"[Source] {name} | not queried", flush=True)
 
         async def _search_with_connector_timeout(c, sess, q, qt, timeout=None):
             # Each connector declares its own budget; 25s is the default so a
             # slow source cannot hold up the whole hop.
             limit = timeout if timeout is not None else getattr(c, "TIMEOUT", 25.0)
             try:
-                return await asyncio.wait_for(c.search(sess, q, qt), timeout=limit)
+                result = await asyncio.wait_for(c.search(sess, q, qt), timeout=limit)
+                status = "records returned" if any(result) else "no records returned · completeness unknown"
+                return result
             except asyncio.TimeoutError:
+                status = "timeout"
                 return [], []
+            except asyncio.CancelledError:
+                status = "interrupted"
+                raise
             except Exception:
+                status = "failed"
                 return [], []
+            finally:
+                if hop == 0:
+                    print(f"[Source] {getattr(c, 'NAME', type(c).__name__)} | {status}", flush=True)
 
         tasks = [_search_with_connector_timeout(c, session, q, qt) for c in q_active]
         try:

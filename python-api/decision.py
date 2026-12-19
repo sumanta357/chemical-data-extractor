@@ -633,6 +633,7 @@ def target_options(
             {
                 "uid": uid,
                 "name": (row.get("name") or uid).strip(),
+                "organism": row.get("organism") or row.get("species") or "",
                 "compound_count": len(comps),
                 "affinity_count": aff,
             }
@@ -687,8 +688,7 @@ def _apply_scope(
         "patent_uids": [
             _row_uid(r)
             for r in nodes
-            if _has_prefix(_row_uid(r), _PATENT_PREFIXES)
-            or _label(r.get(":LABEL", "")) == "PATENT"
+            if _is_document_row(r)
         ],
     }
     if target and target in nodes_by_id:
@@ -782,8 +782,7 @@ def _apply_scope(
             "patent_uids": [
                 _row_uid(r)
                 for r in kept_nodes
-                if _has_prefix(_row_uid(r), _PATENT_PREFIXES)
-                or _label(r.get(":LABEL", "")) == "PATENT"
+                if _is_document_row(r)
             ],
         }
     )
@@ -810,6 +809,14 @@ def _patent_year(*texts: str) -> Optional[int]:
     return min(years) if years else None
 
 
+def _is_document_row(row: Dict[str, str]) -> bool:
+    uid = _row_uid(row)
+    if not (_has_prefix(uid, _PATENT_PREFIXES) or _label(row.get(":LABEL", "")) == "PATENT"):
+        return False
+    number = (row.get("patent_number") or row.get("canonical_id") or uid.split(":")[-1]).strip()
+    return _is_patent_document(uid, number)
+
+
 def ip_status(
     nodes: List[Dict[str, str]],
     edges: List[Dict[str, str]],
@@ -820,15 +827,7 @@ def ip_status(
     patents: List[Dict[str, Any]] = []
     for row in nodes:
         uid = _row_uid(row)
-        label = _label(row.get(":LABEL", ""))
-        if not (_has_prefix(uid, _PATENT_PREFIXES) or label == "PATENT"):
-            continue
-        number = (
-            row.get("patent_number")
-            or row.get("canonical_id")
-            or uid.split(":")[-1]
-        ).strip()
-        if not _is_patent_document(uid, number):
+        if not _is_document_row(row):
             continue
         pub_year = _patent_year(
             uid, row.get("name", ""), row.get("canonical_id", ""), row.get("synonyms", "")

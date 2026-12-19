@@ -46,9 +46,7 @@ export default function AIAssistant({ searchId, query }: Props) {
     if (!trimmed || busy || configured === false) return;
 
     const nextTurns: Turn[] = [...turns, { role: 'user', text: trimmed }];
-    setTurns(nextTurns);
-    setInput('');
-    setBusy(true);
+
 
     try {
       // Pass search context so the model can reason about the current result set
@@ -58,6 +56,10 @@ export default function AIAssistant({ searchId, query }: Props) {
       ].filter(Boolean);
       const context = contextParts.join(' · ') || undefined;
 
+      if (!window.confirm(['Send this prompt to the configured external AI provider?',trimmed,context||'No search context','No project notes or assay rows are attached.'].join('\n\n'))) return;
+      setTurns(nextTurns);
+      setInput('');
+      setBusy(true);
       const res = await fetch('/api/analyze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },

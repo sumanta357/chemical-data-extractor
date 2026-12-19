@@ -1,23 +1,12 @@
 'use client';
 
-/**
- * Academic customers directory (admin).
- *
- * Filter and sort the Academic plan customers by academic email, institute
- * name, institute ID, phone and type of academician. Sorting/filtering happens
- * in Postgres via GET /api/admin/academics — this page never receives the
- * whole table, only the current page. The admin token is kept in
- * localStorage so it is not retyped on every visit, and is sent as a header
- * rather than in the query string.
- */
-
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AcademicRecord, listAcademics } from '@/lib/billing';
+import { AcademicRecord, listAcademics, authHeaders } from '@/lib/billing';
 import { SiteFooter, SiteHeader } from '@/components/SiteChrome';
 import { SpinnerIcon } from '@/components/icons';
 import { btnPrimary, btnSecondary, cx, note } from '@/components/ui';
 
-const TOKEN_KEY = 'scigraph_admin_token';
+
 
 type SortKey =
   | 'academic_email'
@@ -40,9 +29,7 @@ const COLUMNS: { key: SortKey; label: string }[] = [
   { key: 'created_at', label: 'Joined' },
 ];
 
-export default function AcademicsDirectoryPage() {
-  const [token, setToken] = useState('');
-  const [authed, setAuthed] = useState(false);
+function Academic({deny}:{deny:()=>void}) {
   const [rows, setRows] = useState<AcademicRecord[]>([]);
   const [total, setTotal] = useState(0);
   const [types, setTypes] = useState<string[]>([]);
@@ -62,14 +49,6 @@ export default function AcademicsDirectoryPage() {
 
   const pageSize = 25;
 
-  useEffect(() => {
-    const saved = window.localStorage.getItem(TOKEN_KEY);
-    if (saved) {
-      setToken(saved);
-      setAuthed(true);
-    }
-  }, []);
-
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -83,21 +62,21 @@ export default function AcademicsDirectoryPage() {
       Object.entries(filters).forEach(([key, value]) => {
         if (value.trim()) params[key] = value.trim();
       });
-      const res = await listAcademics(params, token);
+      const res = await listAcademics(params);
       setRows(res.academics);
       setTotal(res.total);
       setTypes(res.academician_types);
     } catch (err: any) {
       setError(err.message || 'Could not load the directory');
-      if (err.status === 401 || err.status === 404) setAuthed(false);
+      setRows([]); deny();
     } finally {
       setLoading(false);
     }
-  }, [filters, order, page, sort, token]);
+  }, [filters, order, page, sort, deny]);
 
   useEffect(() => {
-    if (authed) void load();
-  }, [authed, load]);
+    void load();
+  }, [load]);
 
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const summary = useMemo(
@@ -105,58 +84,7 @@ export default function AcademicsDirectoryPage() {
     [total],
   );
 
-  if (!authed) {
-    return (
-      <div className="flex min-h-screen flex-col">
-        <SiteHeader current="app" />
-        <main className="flex flex-1 items-center justify-center px-4 py-12">
-          <div className="panel w-full max-w-sm p-5">
-            <h1 className="text-lg font-semibold text-fg">Academic directory</h1>
-            <p className="mt-1 text-sm leading-relaxed text-fg-muted">
-              Enter the admin token to view academic customers. It is stored in
-              this browser only.
-            </p>
-            <div className="mt-4">
-              <label htmlFor="admin-token" className="label">
-                Admin token
-              </label>
-              <input
-                id="admin-token"
-                type="password"
-                autoComplete="off"
-                value={token}
-                onChange={(e) => setToken(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    window.localStorage.setItem(TOKEN_KEY, token);
-                    setAuthed(true);
-                  }
-                }}
-                className="field"
-              />
-            </div>
-            {error && <p className={cx(note('danger'), 'mt-3')}>{error}</p>}
-            <button
-              onClick={() => {
-                window.localStorage.setItem(TOKEN_KEY, token);
-                setAuthed(true);
-              }}
-              className={`${btnPrimary} mt-4 w-full`}
-            >
-              Unlock directory
-            </button>
-          </div>
-        </main>
-        <SiteFooter />
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex min-h-screen flex-col">
-      <SiteHeader current="app" />
-
-      <main className="mx-auto w-full max-w-content flex-1 px-4 py-7 sm:px-6">
+  return (<section>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-lg font-semibold text-fg">Academic customers</h1>
@@ -172,16 +100,6 @@ export default function AcademicsDirectoryPage() {
                 Loading
               </span>
             )}
-            <button
-              onClick={() => {
-                window.localStorage.removeItem(TOKEN_KEY);
-                setAuthed(false);
-                setRows([]);
-              }}
-              className={btnSecondary}
-            >
-              Lock
-            </button>
           </div>
         </div>
 
@@ -337,9 +255,81 @@ export default function AcademicsDirectoryPage() {
             </button>
           </div>
         </div>
-      </main>
-
-      <SiteFooter />
-    </div>
+      </section>
   );
+}
+
+type Tab = 'All Users'|'Academic'|'Jobs';
+type Page = {rows:Record<string,string|number|null>[];total:number};
+async function admin(route:string, method='GET', body?:string){
+  const response=await fetch('/api/admin/'+route,{method,body,cache:'no-store',
+    headers:{...await authHeaders(),'Content-Type':'application/json'}});
+  if(!response.ok)throw Error('Owner session required');
+  return response.json();
+}
+
+function Directory({jobs,deny}:{jobs:boolean;deny:()=>void}){
+  const [account,find]=useState(''),[plan,filter]=useState(''),[status,choose]=useState(jobs?'active':'');
+  const [ownership,scope]=useState('all'),[page,go]=useState(0),[data,set]=useState<Page>();
+  useEffect(()=>{
+    let alive=true;
+    let timer:ReturnType<typeof setTimeout>;
+    async function load(){
+      try{
+        const params=new URLSearchParams({limit:'25',offset:String(page*25)});
+        const result=jobs?await admin('jobs?'+params+'&status='+status+'&ownership='+ownership)
+          :await admin('users?'+params,'POST',JSON.stringify({account,plan,status}));
+        if(alive)set(result);
+      }catch{if(alive){set(undefined);deny()}return}
+      if(alive&&jobs)timer=setTimeout(load,15000);
+    }
+    set(undefined);timer=setTimeout(load,250);
+    return ()=>{alive=false;clearTimeout(timer)};
+  },[jobs,account,plan,status,ownership,page,deny]);
+  const keys=Object.keys(data?.rows[0]||{});
+  return <section className="panel p-4">
+    <p className="text-sm text-fg-muted">{jobs?'This process and recent restored jobs only. Updates every 15 seconds.':'Registered application accounts. Usage includes pending searches. Ended periods require account reconciliation.'}</p>
+    <div className="my-4 grid gap-3 sm:grid-cols-3" onChange={()=>go(0)}>
+      {jobs?<><label>Job status<select className="field" value={status} onChange={e=>choose(e.target.value)}>{['active','queued','running','completed','failed','interrupted','all'].map(x=><option key={x}>{x}</option>)}</select></label>
+      <label>Ownership<select className="field" value={ownership} onChange={e=>scope(e.target.value)}>{['all','registered','unowned'].map(x=><option key={x}>{x}</option>)}</select></label></>:<>
+      <label>Account ID or email<input type="search" className="field" value={account} onChange={e=>find(e.target.value)}/></label>
+      <label>Plan ID<input className="field" value={plan} onChange={e=>filter(e.target.value)}/></label>
+      <label>Plan status<input className="field" value={status} onChange={e=>choose(e.target.value)}/></label></>}
+    </div>
+    <p role="status">{data?data.total+' records · Page '+(page+1):'Loading…'}</p>
+    {!!keys.length&&<div className="my-3 overflow-auto" tabIndex={0} aria-label="Directory records"><table className="w-full whitespace-nowrap text-left text-sm">
+      <thead><tr>{keys.map(k=><th key={k} scope="col" className="p-3">{k}</th>)}</tr></thead>
+      <tbody>{data?.rows.map((row,i)=><tr className="border-t border-line" key={i}>{keys.map(k=><td key={k} className="p-3">{row[k]??'Unavailable'}</td>)}</tr>)}</tbody>
+    </table></div>}
+    <button className={btnSecondary} disabled={!page} onClick={()=>go(page-1)}>Previous</button>
+    <button className={btnSecondary} disabled={!data||data.total<=(page+1)*25} onClick={()=>go(page+1)}>Next</button>
+  </section>
+}
+
+export default function Academy(){
+  const [allowed,set]=useState<boolean>(),[tab,select]=useState<Tab>('All Users');
+  const deny=useCallback(()=>set(false),[]);
+  useEffect(()=>{
+    let alive=true,seq=0;
+    localStorage.removeItem('scigraph_admin_token');
+    const check=async()=>{
+      const token=++seq;
+      if(document.hidden){set(undefined);return}
+      try{await admin('access');if(alive&&seq===token)set(true)}
+      catch{if(alive&&seq===token)deny()}
+    };
+    void check();
+    const changed=()=>{set(undefined);void check()};
+    window.addEventListener('storage',changed);
+    document.addEventListener('visibilitychange',changed);
+    const timer=setInterval(check,30000);
+    return ()=>{alive=false;clearInterval(timer);window.removeEventListener('storage',changed);document.removeEventListener('visibilitychange',changed)};
+  },[deny]);
+  return <><SiteHeader current="app"/><main className="mx-auto max-w-content px-4 py-8">
+    {!allowed?<p role="status">{allowed===false?'Owner session required.':'Checking access…'} <a className="text-accent underline" href="/">Return to search</a></p>:<>
+      <h1 className="text-xl font-semibold">Academy Dashboard</h1>
+      <nav className="my-5 flex gap-2" aria-label="Academy views">{(['All Users','Academic','Jobs'] as const).map(k=><button className={tab===k?btnPrimary:btnSecondary} aria-pressed={tab===k} key={k} onClick={()=>select(k)}>{k}</button>)}</nav>
+      {tab==='Academic'?<Academic deny={deny}/>:<Directory jobs={tab==='Jobs'} key={tab} deny={deny}/>}
+    </>}
+  </main><SiteFooter/></>
 }

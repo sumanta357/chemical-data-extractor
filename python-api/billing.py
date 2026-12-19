@@ -349,10 +349,12 @@ def entitlement_for(user: Optional[dict]) -> dict:
     try:
         inflight = billing_store.count_inflight_searches(user["id"], user.get("period_start"))
     except Exception as exc:
-        if plan["id"].startswith("lab_pilot_"):
-            raise HTTPException(503, "Cannot check pending usage")
-        LOG.warning("In-flight search count failed for user %s: %s",
-                    user["id"], exc.__class__.__name__)
+        raise HTTPException(503, "Cannot check pending usage") from exc
+    return quota_snapshot(user, plan, inflight)
+
+
+def quota_snapshot(user, plan, inflight):
+    """Read-only calculation shared by account and owner views."""
     searches_used = user["searches_used"] + inflight
     return {
         "signed_in": True,
@@ -424,8 +426,7 @@ def require_analyst_entitlement(request: Optional[Request]) -> Optional[dict]:
     try:
         user = auth.current_user_optional(request)
     except Exception as exc:  # identity lookup must never break the product
-        LOG.warning("Analyst identity lookup failed: %s", exc.__class__.__name__)
-        return None
+        raise HTTPException(503, "Accounts unavailable") from exc
     if user is None and REQUIRE_AUTH:
         raise HTTPException(
             status_code=401,

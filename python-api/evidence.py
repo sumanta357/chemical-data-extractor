@@ -64,6 +64,23 @@ def measurement(edge, nodes, index):
             "Standard unit":clean("units"),"Standard relation":clean("standard_relation")}
 
 
+def coverage(state):
+    lines = state.get("log") or []
+    if not isinstance(lines, list):
+        return []
+    result = []
+    for line in lines:
+        if not isinstance(line,str):
+            continue
+        if line.strip().startswith("[Source] "):
+            result.append(line.strip()[9:150])
+        if "[ChEMBL]" in line:
+            message = line.split("[ChEMBL]",1)[1].strip()
+            if any(x in message for x in ("Partial coverage","Target lookup unavailable","zero targets")):
+                result.append("ChEMBL · "+message[:150])
+    return list(dict.fromkeys(result))[:60]
+
+
 def read(folder, run, state):
     nodes = {r["uid:ID"]:r for r in records(folder,"nodes.csv")}
     rows = []
@@ -100,7 +117,7 @@ def read(folder, run, state):
             receipt["SHA256 "+name] = h.hexdigest()
     fingerprint = hashlib.sha256(json.dumps(rows,sort_keys=True).encode()).hexdigest()
     return dict(run=run,rows=rows,receipt=receipt,fingerprint=fingerprint,
-                excluded=excluded,coverage=[x for x in state.get("log",[]) if x.startswith("[ChEMBL]")][:12])
+                excluded=excluded,coverage=coverage(state))
 
 
 def demo():
@@ -166,6 +183,57 @@ def projects(path, owner):
                 db.execute("SELECT run,payload FROM private_evidence WHERE owner=?",(owner,))]
 
 
+COHORT = ("Target", "Organism", "Class", "Assay", "Endpoint", "Format", "Assay organism")
+
+
+def cohort_preview(rows):
+    from collections import Counter
+    from rdkit import Chem
+    structures = []
+    for row in rows:
+        parts = row["Compound"].split(" · ")
+        mol = Chem.MolFromSmiles(parts[-1]) if len(parts) >= 3 else None
+        structures.append(Chem.MolToSmiles(mol, isomericSmiles=True) if mol else "")
+    counts = Counter(structures)
+    result = []
+    for i, row in enumerate(rows):
+        reason = []
+        if not structures[i]:
+            reason.append("missing or invalid structure")
+        if not row["nM"]:
+            reason.append("incompatible concentration")
+        if row["Qualifier"] != "=":
+            reason.append("censored or unknown relation")
+        if any(not row.get(k) or row[k].lower() in ("unknown","unclassified","—") for k in COHORT[:5]):
+            reason.append("incomplete assay context")
+        if not row.get("Format"):
+            reason.append("missing assay format")
+        if not row.get("Citation"):
+            reason.append("missing citation")
+        result.append(dict(key=[row.get(k,"") for k in COHORT], smiles=structures[i],
+                           duplicate=bool(structures[i] and counts[structures[i]]>1),
+                           reason=", ".join(reason)))
+    return result
+
+
+def cohort_export(data, ids, fingerprint):
+    if data["fingerprint"] != fingerprint:
+        raise HTTPException(409,"Run changed. Reload the evidence.")
+    ids = list(dict.fromkeys(ids))
+    preview = cohort_preview(data["rows"])
+    if not ids or min(ids)<0 or max(ids)>=len(preview) or len(ids)>500:
+        raise HTTPException(422,"Select 1–500 measurements")
+    if any(preview[i]["reason"] or preview[i]["key"]!=preview[ids[0]]["key"] for i in ids):
+        raise HTTPException(422,"Choose eligible rows from one assay cohort")
+    manifest = [["Edge record","Decision","Reason","Repeated structure","Canonical isomeric SMILES"]]
+    for i,r in enumerate(data["rows"]):
+        m = preview[i]
+        manifest.append([r["Edge record"], "Included" if i in ids else "Excluded",
+                         m["reason"] or ("" if i in ids else "Not selected"),m["duplicate"],m["smiles"]])
+    return download(dict(data, rows=[data["rows"][i] for i in ids], manifest=manifest,
+                         project="QSAR cohort v1", notes="Exact concentrations only. Repeated structures retained. Verify assay protocol and missing metadata."))
+
+
 def download(data):
     wb = Workbook()
     wb.remove(wb.active)
@@ -181,7 +249,9 @@ def download(data):
             ws.column_dimensions[column[0].column_letter].width = min(55,max(len(c.value) for c in column)+4)
     rows = data["rows"]
     columns = list(rows[0])
-    sheet("Shortlist",[columns]+[[r[k] for k in columns] for r in rows])
+    if "manifest" in data:
+        sheet("Selection manifest",data["manifest"])
+    sheet("Cohort" if "manifest" in data else "Shortlist",[columns]+[[r[k] for k in columns] for r in rows])
     sheet("Citations",[["Source","Citation"]]+[[r["Source"],r["Citation"]] for r in rows])
     sheet("Project",[["Run","Project","Notes"],[data["run"],data.get("project"),data["notes"]]])
     sheet("Receipt",[["Field","Value"],["Selected",len(rows)],*data["receipt"].items()])

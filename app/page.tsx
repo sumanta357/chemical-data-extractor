@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useRef, useCallback } from 'react';
-import DiscoveryLab from '@/components/DiscoveryLab';
+import RunRecord from '@/components/RunRecord';
 import Evidence,{Projects} from '@/components/Evidence';
 import './lab.css';
 import SearchForm from '@/components/SearchForm';
@@ -50,8 +50,16 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
   const [logLines, setLogLines] = useState<string[]>([]);
   const [isRunning, setIsRunning] = useState(false);
   const [activeTab, setActiveTab] = useState<'search' | 'history'>('search');
-  const [accountOpen, setAccountOpen] = useState(false);
   const [viewer, setEntitlement] = useState<Entitlement | null>(null);
+  const [owner, allow] = useState(false);
+  useEffect(()=>{
+    let live=true;allow(false);
+    if(viewer?.signed_in)authHeaders().then(headers=>fetch('/api/admin/access',{headers,cache:'no-store'}))
+      .then(res=>{if(live)allow(res.ok)}).catch(()=>{if(live)allow(false)});
+    return ()=>{live=false};
+  },[viewer?.user_id,viewer?.signed_in]);
+  const [task, setTask] = useState('Explore');
+  const [accountOpen, setAccountOpen] = useState(false);
   const updateViewer = useCallback((next: Entitlement) => {
     changeOwner(next.signed_in ? String(next.user_id ?? 'authenticated') : null);
     setEntitlement(next);
@@ -427,100 +435,43 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
       />
 
       <main className="mx-auto w-full max-w-content flex-1 px-4 py-7 sm:px-6 sm:py-9">
+        {owner&&<a href="/admin/academics/" className="mb-3 block text-sm text-accent underline">Academy Dashboard</a>}
         <details className="mb-4 panel p-3"><summary className="cursor-pointer font-semibold">Public example · Tubulin colchicine site · View evidence and download Excel</summary><Evidence /></details>
         {viewer?.signed_in&&<Projects key={viewer.user_id} />}
-        {/* Workspace header. Left-aligned and short: this is a tool, so the
-            query box and the results stay within one screen of the top. */}
-        <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
-          <div className="min-w-0">
-            <p className="eyebrow">Research workspace</p>
-            <h1 className="mt-1 text-[24px] font-semibold leading-tight tracking-tight text-fg sm:text-[27px]">
-              Knowledge graph explorer
-            </h1>
-            <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-fg-muted">
-              One query expands across chemistry, proteomics and pathway sources;
-              the assembled graph, its verdict and every export land here.
-            </p>
+        {activeTab==='search' && <header className="mt-6">
+          <p className="eyebrow">Research workspace</p>
+          <h1 className="text-2xl font-semibold text-fg">{hasResults?'Research results':'What are you investigating?'}</h1>
+          <div role="group" aria-label="Research task" className="taskBar">
+            {['Explore','Find molecules','Build QSAR dataset','Explore pathways','Find patents'].map(t=>
+              <button type="button" key={t} disabled={isRunning} aria-pressed={task===t} onClick={()=>setTask(t)}>{t}</button>)}
           </div>
-          <ul className="flex flex-wrap items-center gap-1.5 text-[11px] text-fg-subtle">
-            {['Up to 4 hops', '19 sources', '15 export formats'].map((chip) => (
-              <li
-                key={chip}
-                className="rounded-md border border-line bg-surface px-2 py-1 font-medium"
-              >
-                {chip}
-              </li>
-            ))}
-          </ul>
-        </div>
+        </header>}
 
         {activeTab === 'search' && (
           <div className="mt-6 grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
             {/* Query + assistant column */}
             <div className="space-y-4 lg:col-span-4 lg:sticky lg:top-[4.5rem] 2xl:col-span-3">
-              <SearchForm onSearch={handleSearch} isRunning={isRunning} />
-              <AIAssistant
+              <SearchForm task={task} onSearch={handleSearch} isRunning={isRunning} />
+              <details className="panel p-3"><summary className="cursor-pointer text-sm font-semibold">AI analyst</summary><AIAssistant
                 searchId={search && search.search_id !== 'error' ? search.search_id : null}
                 query={search?.query ?? null}
-              />
+              /></details>
             </div>
 
             {/* Output column */}
-            <div className="space-y-4 lg:col-span-8 2xl:col-span-9">
-              {hasResults && viewer?.signed_in && <DiscoveryLab key={"lab"+viewer.user_id+search!.search_id} id={search!.search_id} query={search!.query} />}
-              {hasResults && <ResultsView key={search!.search_id} search={search!} />}
-              {search ? (
+            <div className="min-w-0 space-y-4 lg:col-span-8 2xl:col-span-9">
+              {hasResults && <ResultsView key={search!.search_id} search={search!} task={task} signed={!!viewer?.signed_in} />}
+              {search && (hasResults ? <details className="panel p-4">
+                <summary className="cursor-pointer text-sm font-semibold">Run details · notes, receipt and diagnostics</summary>
+                {viewer?.signed_in && <RunRecord key={search.search_id} id={search.search_id}/>}
                 <ProgressView search={search} logLines={logLines} />
-              ) : (
-                <div className="panel px-5 py-7 sm:px-7 sm:py-8">
-                  <p className="eyebrow">No search open</p>
-                  <h2 className="mt-1 text-lg font-semibold text-fg">
-                    Start from a target or a compound
-                  </h2>
-                  <p className="mt-1.5 max-w-prose text-sm leading-relaxed text-fg-muted">
-                    Enter a protein or compound on the left. The engine expands it
-                    across every connected source, streams its progress here, then
-                    opens a workspace with the network, verdict, patents and
-                    exports.
-                  </p>
-                  <ol className="mt-5 grid gap-2 sm:grid-cols-3">
-                    {[
-                      {
-                        n: '1',
-                        title: 'Describe the entity',
-                        body: 'A protein such as tubulin, or a compound such as aspirin.',
-                      },
-                      {
-                        n: '2',
-                        title: 'Choose a depth',
-                        body: 'Each extra hop follows one more relationship outward.',
-                      },
-                      {
-                        n: '3',
-                        title: 'Analyse and export',
-                        body: 'Inspect the network, read the verdict, download the graph.',
-                      },
-                    ].map((step) => (
-                      <li
-                        key={step.n}
-                        className="rounded-lg border border-line bg-surface-2 px-3 py-2.5"
-                      >
-                        <span className="font-mono text-[10px] font-semibold text-accent">
-                          0{step.n}
-                        </span>
-                        <p className="mt-1 text-xs font-medium text-fg">{step.title}</p>
-                        <p className="mt-0.5 text-[11px] leading-relaxed text-fg-muted">
-                          {step.body}
-                        </p>
-                      </li>
-                    ))}
-                  </ol>
-                  <p className="mt-4 text-[11px] text-fg-subtle">
-                    Searches run in parallel. If the engine is at its concurrency
-                    limit, yours queues and starts automatically.
-                  </p>
-                </div>
-              )}
+              </details> : <ProgressView search={search} logLines={logLines} />)}
+              {!search && <section className="panel p-6">
+                <p className="eyebrow">Getting started</p>
+                <h2 className="mt-2 text-xl font-semibold">{task}</h2>
+                <p className="my-3 text-sm leading-6 text-fg-muted">{task==='Find molecules'?'Enter a protein name or ChEMBL target ID. Check species and assay context before selecting evidence.':task==='Build QSAR dataset'?'Start from a compound or protein. Choose one assay and review exclusions in Evidence.':task==='Explore pathways'?'Enter an accession or Reactome ID. Inspect mapped records and direct neighbors. This is pathway lookup, not enrichment.':task==='Find patents'?'Enter a compound name or publication number. Check relevance at source.':'Search a compound, protein or identifier. One hop shows direct links. A second hop follows links from those neighbors.'}</p>
+                <p className="text-xs text-fg-muted">Coverage varies by source. Try a cited export with the public tubulin example above.</p>
+              </section>}
             </div>
           </div>
         )}

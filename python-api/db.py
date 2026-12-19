@@ -348,6 +348,27 @@ class Database:
         """
         return self._write(sql.strip(), params, False)
 
+    def charge_analyst(self, uid, limit, stamp):
+        """Commit a usable answer and its usage event together."""
+        with self._lock:
+            self._ensure_ready()
+            conn, shared = self._connection()
+            cur = conn.cursor()
+            try:
+                cur.execute(_translate("UPDATE users SET analyst_used=analyst_used+1 WHERE id=? AND analyst_used<?"), (uid, limit))
+                charged = cur.rowcount == 1
+                if charged:
+                    cur.execute(_translate("INSERT INTO usage_events(user_id,kind,units,created_at) VALUES (?, 'analyst', 1, ?)"), (uid, stamp))
+                conn.commit()
+                return charged
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                cur.close()
+                if not shared:
+                    conn.close()
+
     def _write(self, statement: str, params: tuple, wants_id: bool) -> int:
 
         with self._lock:

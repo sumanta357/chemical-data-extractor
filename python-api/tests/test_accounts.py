@@ -259,12 +259,12 @@ class DirectoryTests(unittest.TestCase):
 class AdminApiTests(unittest.TestCase):
     def setUp(self):
         self.client = TestClient(engine_app.app)
-        # The router reads this at import time, so set it per test.
-        self._token = routes_billing.ADMIN_TOKEN
-        routes_billing.ADMIN_TOKEN = "admin-test-token"
-        self.addCleanup(setattr, routes_billing, "ADMIN_TOKEN", self._token)
+        from unittest.mock import patch
+        env = patch.dict("os.environ", ACADEMY_OWNER_SUB="11111111-2222-4333-8444-555555555551")
+        env.start()
+        self.addCleanup(env.stop)
 
-    def test_directory_requires_the_admin_token(self):
+    def test_directory_rejects_legacy_admin_tokens(self):
         self.assertEqual(self.client.get("/api/admin/academics").status_code, 401)
         self.assertEqual(
             self.client.get("/api/admin/academics",
@@ -274,7 +274,9 @@ class AdminApiTests(unittest.TestCase):
         institute = f"Beta Institute {next(_counter)}"
         make_academic(unique_email("api-visitor"), institute_name=institute,
                       academician_type="Lecturer")
-        res = self.client.get("/api/admin/academics",
+        from unittest.mock import patch
+        with patch.object(routes_billing,"_require_admin"):
+            res = self.client.get("/api/admin/academics",
                               params={"institute_name": institute,
                                       "sort": "academician_type", "order": "asc"},
                               headers=ADMIN)
@@ -283,8 +285,9 @@ class AdminApiTests(unittest.TestCase):
         self.assertEqual([a["institute_name"] for a in body["academics"]], [institute])
         self.assertIn("Professor", body["academician_types"])
 
-    def test_directory_is_disabled_without_a_configured_token(self):
-        routes_billing.ADMIN_TOKEN = ""
+    def test_directory_is_disabled_without_an_owner(self):
+        import os
+        os.environ["ACADEMY_OWNER_SUB"] = ""
         self.assertEqual(
             self.client.get("/api/admin/academics", headers=ADMIN).status_code, 404)
 

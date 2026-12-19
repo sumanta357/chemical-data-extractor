@@ -61,3 +61,16 @@
 .assays .evidenceActions button{background:#ebf3f4;color:#124653;border:1px solid #bfdbdb}
 .assays .evidenceActions button[aria-pressed=true]{background:#0b665b;color:white}
 .assays input,.assays textarea{color:#123640;background-color:white}
+
+.taskBar{display:flex;flex-wrap:wrap;gap:.45rem;margin-top:1rem}
+.taskBar button,.cohortBox{border:1px solid rgb(var(--line));border-radius:.65rem;background:rgb(var(--surface));padding:.65rem .85rem;font-size:.86rem}
+.taskBar button[aria-pressed=true]{background:rgb(var(--accent-soft));color:rgb(var(--accent));border-color:currentColor;font-weight:650}
+.taskBar button:focus-visible,.assayScroll:focus-visible,summary:focus-visible{outline:3px solid rgb(var(--accent));outline-offset:3px}
+[role=tabpanel],.assays,.assayScroll,.labPanel,main>div>*{min-width:0;max-width:100%}
+[role=tabpanel]{overflow-wrap:anywhere}
+.assayScroll{max-height:55vh;overflow:auto}
+.assayScroll thead th{position:sticky;top:0;background:rgb(var(--surface-2));z-index:3}
+.assays .assayScroll td{font-size:.81rem;max-width:18rem}
+.assays code{overflow-wrap:anywhere;white-space:normal}
+.assays .cohortBox{margin:1rem 0;background:rgb(var(--surface-2))}
+@media(max-width:640px){.taskBar{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.taskBar button:first-child{grid-column:1/-1}.taskBar button{padding:.5rem;font-size:.8rem}.assays select{max-width:100%}}

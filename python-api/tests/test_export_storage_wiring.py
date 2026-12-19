@@ -203,14 +203,15 @@ class HealthReporting(unittest.TestCase):
                 mock.patch.object(gcs_storage, "bucket_name", return_value=""):
             report = asyncio.run(engine_app.health())
         self.assertFalse(report["export_storage"]["configured"])
-        self.assertIsNone(report["export_storage"]["bucket"])
+        self.assertNotIn("bucket", report["export_storage"])
 
-    def test_health_reports_the_bucket_when_configured(self):
+    def test_health_hides_the_bucket_when_configured(self):
         with mock.patch.object(gcs_storage, "is_configured", return_value=True), \
                 mock.patch.object(gcs_storage, "bucket_name", return_value="my-bucket"):
             report = asyncio.run(engine_app.health())
         self.assertTrue(report["export_storage"]["configured"])
-        self.assertEqual(report["export_storage"]["bucket"], "my-bucket")
+        self.assertNotIn("bucket",report["export_storage"])
+        self.assertFalse({"exports_dir","workspace_dir","search_db"} & report.keys())
 
     def test_health_is_not_broken_when_the_storage_layer_is_missing(self):
         # The import is guarded, so _gcs can be None on a bad deploy.

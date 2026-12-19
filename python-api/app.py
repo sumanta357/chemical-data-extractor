@@ -218,9 +218,9 @@ def _entitlement_for_request(http_request: Optional[Request]):
 
 
 def _analyst_gate(http_request: Optional[Request]):
-    """Meter one AI analyst interaction for signed-in users (fail open)."""
-    if _billing is None or http_request is None:
-        return
+    """Check allowance before any provider call."""
+    if _billing is None:
+        raise HTTPException(503, "Accounts unavailable")
     try:
         # Sign-in first, so a 401 is never confused with a metering failure.
         user = _billing.require_analyst_entitlement(http_request)
@@ -239,19 +239,11 @@ def _analyst_gate(http_request: Optional[Request]):
                     "upgrade_url": "/#pricing",
                 },
             )
-        _billing.record_analyst_usage(http_request)
+        return user["id"], ent["analyst_limit"]
     except HTTPException:
         raise
     except Exception as exc:
-        LOG.warning("Analyst metering failed (%s) — allowing the request", exc)
-
-
-def _attach_search_owner(search_id: str, user: Optional[dict]) -> None:
-    if _billing is not None and user:
-        try:
-            _billing.attach_search_owner(search_id, user)
-        except Exception as exc:
-            LOG.warning("Could not attach search owner (%s)", exc)
+        raise HTTPException(503, "Metering unavailable") from exc
 
 
 def _record_search_usage(search_id: str) -> None:
@@ -283,8 +275,13 @@ DATA_SOURCES_FILE = Path(
 _INTERRUPTED_REASON = "server restarted while the search was running"
 
 
+import research
+import threading
+from contextlib import closing
+
 def _init_db():
-    with sqlite3.connect(str(SEARCH_DB)) as conn:
+    research.migrate(SEARCH_DB)
+    with closing(sqlite3.connect(str(SEARCH_DB))) as conn, conn:
         # Enable WAL mode for concurrent read/write without blocking
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA busy_timeout=5000")
@@ -346,7 +343,7 @@ def _restore_searches_from_db() -> None:
     loop, so a database with one old row showed an empty History after restart.
     """
     try:
-        with sqlite3.connect(str(SEARCH_DB)) as conn:
+        with closing(sqlite3.connect(str(SEARCH_DB))) as conn, conn:
             conn.row_factory = sqlite3.Row
             for row in conn.execute("SELECT * FROM searches WHERE status IN ('completed','failed') ORDER BY created_at DESC LIMIT 50"):
                 sid = row["search_id"]
@@ -365,10 +362,10 @@ def _restore_searches_from_db() -> None:
 
 _restore_searches_from_db()
 
-def _save_search(state: dict):
+def _save_search(state: dict, *, required=False):
     """Persist search state to SQLite."""
     try:
-        with sqlite3.connect(str(SEARCH_DB), timeout=10) as conn:
+        with closing(sqlite3.connect(str(SEARCH_DB), timeout=10)) as conn, conn:
             conn.execute("""
                 INSERT INTO searches (search_id, query, query_type, hops, status, progress,
                     log, export_files, export_dir, created_at, elapsed_seconds, error, storage)
@@ -386,7 +383,9 @@ def _save_search(state: dict):
                 _json.dumps(state.get("storage", {})),
             ))
     except Exception as e:
-        LOG.warning("Failed to save search %s: %s", state.get("search_id","?"), e)
+        if required:
+            raise HTTPException(503, "Cannot persist search") from e
+        LOG.warning("Search persistence failed: %s", type(e).__name__)
 
 _init_db()
 
@@ -484,7 +483,7 @@ def _consume_ip_allowance(ip: str, allowance: int) -> bool:
     plan quota is still enforced independently.
     """
     try:
-        with sqlite3.connect(str(SEARCH_DB), timeout=10) as conn:
+        with closing(sqlite3.connect(str(SEARCH_DB), timeout=10)) as conn, conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS ip_search_window (
                     ip TEXT PRIMARY KEY,
@@ -604,8 +603,11 @@ def _require_search_owner(search_id: str, state: dict, http_request: Optional[Re
             owner_id = billing_store.get_search_owner(search_id)
         except Exception as exc:
             LOG.warning("Ownership lookup failed for %s: %s", search_id, exc.__class__.__name__)
-            owner_id = None
+            raise HTTPException(503, "Ownership unavailable") from exc
     if owner_id is None:
+        if billing_store is None:
+            raise HTTPException(503, "Ownership unavailable")
+        # An actual unowned legacy guest row is distinct from a failed lookup.
         return
     try:
         user = _billing.auth.current_user_optional(http_request) if _billing else None
@@ -622,13 +624,21 @@ def _require_search_owner(search_id: str, state: dict, http_request: Optional[Re
 
 
 
+def _public_line(line):
+    return re.sub(r"(?<!\w)(?:[A-Za-z]:[\\/]|/|gs://)\S+", "[path]", str(line))
+
+
 def _clean_status(d: dict) -> dict:
     """Strip empty/None fields and convert truncated log strings to empty lists."""
     out = {}
     for k, v in d.items():
         if v is None:
             continue
-        if k == "log" and isinstance(v, str):
+        if k == "log" and isinstance(v, list):
+            out[k] = [_public_line(x) for x in v]
+        elif k in ("error","progress"):
+            out[k] = _public_line(v)
+        elif k == "log" and isinstance(v, str):
             out[k] = []
         elif k == "export_files" and (not v or (isinstance(v, list) and not v)):
             continue
@@ -761,6 +771,8 @@ async def _run_search_locked(search_id: str, query: str, query_type: str, hops: 
         LOG.error("Background runner: no in-memory state for search_id=%s", search_id)
         return
     state["status"] = "running"
+    state["started_at"] = datetime.now(timezone.utc).isoformat()
+    state["updated_at"] = state["started_at"]
     state["log"] = []
     start_time = time.time()
     started_monotonic = time.monotonic()
@@ -956,6 +968,7 @@ async def _run_search_locked(search_id: str, query: str, query_type: str, hops: 
 
             # --- Finalize ---
             state["status"] = "completed"
+            state["updated_at"] = datetime.now(timezone.utc).isoformat()
             state["elapsed_seconds"] = time.time() - start_time
             state["export_files"] = _list_export_files(export_dir, search_id)
             # Archive before saving, so the durable link is present in the state
@@ -989,7 +1002,7 @@ async def _run_search_locked(search_id: str, query: str, query_type: str, hops: 
 
     except Exception as e:
         state["status"] = "failed"
-        state["error"] = str(e)
+        state["error"] = "Search failed. Please try again."
         state["elapsed_seconds"] = time.time() - start_time
         _save_search(state)
         _discard_failed_export(export_dir)
@@ -1041,6 +1054,7 @@ _SECTION_HEADER = re.compile(r"^\s*\[(\d+)\s*/\s*(\d+)\]\s*(.+)$")
 
 
 def _update_progress(state: dict, line: str):
+    state["updated_at"] = datetime.now(timezone.utc).isoformat()
     step = _STEP_HEADER.search(line) or _SECTION_HEADER.search(line)
     if step:
         state["step"] = int(step.group(1))
@@ -1097,6 +1111,47 @@ def _format_size(size: int) -> str:
 
 # ── API Endpoints ────────────────────────────────────────────────────────────
 
+@app.middleware("http")
+async def private_responses(request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith(("/api/admin", "/admin/", "/api/search", "/api/shortlists")):
+        response.headers["Cache-Control"]="private, no-store"
+    return response
+
+
+@app.get("/api/admin/jobs")
+async def academy_jobs(request:Request, status:str="active", ownership:str="all",
+                       limit:int=Query(25,ge=1,le=100), offset:int=Query(0,ge=0)):
+    from routes_billing import _require_admin
+    await asyncio.to_thread(_require_admin,request)
+    jobs = []
+    for key,state in list(searches.items()):
+        current=state.get("status")
+        if state.get("error")==_INTERRUPTED_REASON:
+            current="interrupted"
+        if status=="active" and current not in ("queued","running"):
+            continue
+        if status not in ("active","all") and status!=current:
+            continue
+        if current not in ("queued","running","completed","failed","interrupted"):
+            continue
+        uid = state.get("owner_user_id")
+        if uid is None:
+            uid = billing_store.get_search_owner(key)
+        if ownership=="unowned" and uid is not None or ownership=="registered" and uid is None:
+            continue
+        elapsed = state.get("elapsed_seconds")
+        if current=="running" and state.get("started_at"):
+            elapsed=round((datetime.now(timezone.utc)-datetime.fromisoformat(state["started_at"])).total_seconds(),1)
+        step=state.get("step")
+        jobs.append({"Run":key,"Account":uid if uid is not None else "Unowned",
+                     "Status":current,"Started":state.get("started_at"),"Seconds":elapsed,
+                     "Phase":f"Step {step}" if current=="running" and isinstance(step,int) else current,
+                     "Updated":state.get("updated_at") or state.get("created_at")})
+    jobs.sort(key=lambda row:row["Updated"] or "",reverse=True)
+    return dict(rows=jobs[offset:offset+limit],total=len(jobs))
+
+
 @app.get("/api/health")
 async def health():
     return {
@@ -1106,12 +1161,8 @@ async def health():
         "export_storage": {
             "configured": bool(_gcs and _gcs.is_configured()),
             "provider": "google-cloud-storage",
-            "bucket": (_gcs.bucket_name() if _gcs and _gcs.is_configured() else None),
         },
         "version": "3.2.2",
-        "exports_dir": str(EXPORTS_DIR),
-        "workspace_dir": str(WORKSPACE_DIR),
-        "search_db": str(SEARCH_DB),
         # Effective settings, not the raw environment. Both of these are set in
         # the dashboard rather than in the repository, so a search that still
         # downloads images — or one that still dies at the old 5-minute stall —
@@ -1169,6 +1220,11 @@ async def start_search(request: SearchRequest, background_tasks: BackgroundTasks
         raise HTTPException(status_code=400, detail="query_type must be protein, ligand, or auto")
 
     user, entitlement = _entitlement_for_request(http_request)
+    if http_request is not None and _billing.REQUIRE_AUTH and not user:
+        raise HTTPException(401, "Sign in required")
+    active = sum(s.get("status") in ("queued", "running") for s in searches.values())
+    if active >= max(1, int(os.environ.get("MAX_ACTIVE_JOBS", "6"))):
+        raise HTTPException(429, "Search capacity reached. Try again shortly.", headers={"Retry-After":"60"})
 
     # Bound work per address. Paid plans get a much larger ceiling so a shared
     # office or campus NAT cannot lock out customers who have already paid.
@@ -1189,6 +1245,9 @@ async def start_search(request: SearchRequest, background_tasks: BackgroundTasks
         )
 
     search_id = str(uuid.uuid4())[:8]
+    with research.transaction(SEARCH_DB) as conn:
+        if conn.execute("SELECT 1 FROM searches WHERE search_id=?", (search_id,)).fetchone():
+            raise HTTPException(409, "Please retry this search")
     clean_q = re.sub(r"[^a-zA-Z0-9_\-]", "_", request.query.strip())[:30]
     export_dir = _contained_export_dir(search_id, clean_q, request.export_dir)
 
@@ -1210,9 +1269,24 @@ async def start_search(request: SearchRequest, background_tasks: BackgroundTasks
         "elapsed_seconds": None,
         "error": None,
     }
+    if search_id in searches:
+        raise HTTPException(409, "Please retry this search")
+    try:
+        if user:
+            if billing_store.get_search_owner(search_id) is not None:
+                raise HTTPException(409, "Please retry this search")
+            billing_store.set_search_owner(search_id, user["id"])
+            if billing_store.get_search_owner(search_id) != user["id"]:
+                raise HTTPException(409, "Please retry this search")
+        if not user and billing_store and billing_store.get_search_owner(search_id) is not None:
+            raise HTTPException(409, "Please retry this search")
+        _save_search(state, required=True)
+    except Exception as exc:
+        if user and isinstance(exc, HTTPException) and exc.status_code == 503:
+            billing_store.db.execute("DELETE FROM search_owners WHERE search_id=? AND user_id=? AND counted=0",
+                                     (search_id,user["id"]))
+        raise HTTPException(503, "Cannot persist search ownership") from exc
     searches[search_id] = state
-    _save_search(state)
-    _attach_search_owner(search_id, user)
 
     background_tasks.add_task(
         run_search_in_background,
@@ -1250,6 +1324,41 @@ def _owned_run(search_id, request):
     return state
 
 
+class Annotation(BaseModel):
+    project: str = Field(max_length=80)
+    note: str = Field(max_length=2000)
+
+
+def _notebook(search_id, request):
+    state = _owned_run(search_id, request)
+    owner = billing_store.get_search_owner(search_id)
+    if not owner or state.get("owner_user_id", owner) != owner:
+        raise HTTPException(404, "Search unavailable")
+    return state, owner
+
+
+@app.get("/api/search/{search_id}/receipt")
+def run_receipt(search_id: str, request: Request):
+    state, _ = _notebook(search_id, request)
+    import evidence
+    result = research.receipt(state, EXPORTS_DIR)
+    result["sources"] = evidence.coverage(state)
+    return result
+
+
+@app.get("/api/search/{search_id}/annotation")
+def run_annotation(search_id: str, request: Request):
+    _, owner = _notebook(search_id, request)
+    return research.annotation(SEARCH_DB, owner, search_id)
+
+
+@app.put("/api/search/{search_id}/annotation")
+def save_annotation(search_id: str, request: Request, data: Annotation):
+    _, owner = _notebook(search_id, request)
+    research.annotate(SEARCH_DB, owner, search_id, data.project, data.note)
+    return research.annotation(SEARCH_DB, owner, search_id)
+
+
 class Selection(BaseModel):
     rows: list[int] = Field(max_length=500)
     project: str = Field(max_length=120)
@@ -1264,6 +1373,57 @@ def _evidence(search_id, request):
     if state["status"] != "completed" or EXPORTS_DIR.resolve() not in folder.parents:
         raise HTTPException(409, "Run unavailable")
     return evidence.read(folder, search_id, state)
+
+
+@app.get("/api/search/{search_id}/coverage")
+def run_coverage(search_id:str, request:Request):
+    import evidence
+    return evidence.coverage(_owned_run(search_id, request))
+
+
+class CohortRequest(BaseModel):
+    rows: list[int] = Field(max_length=500)
+    fingerprint: str = Field(max_length=64)
+
+
+@app.get("/api/search/{search_id}/cohort")
+def preview_cohort(search_id: str, request: Request):
+    import evidence
+    data = _evidence(search_id, request)
+    return dict(fingerprint=data["fingerprint"], preview=evidence.cohort_preview(data["rows"]))
+
+
+@app.post("/api/search/{search_id}/cohort")
+def export_cohort(search_id: str, request: Request, selection: CohortRequest):
+    import evidence
+    return evidence.cohort_export(_evidence(search_id, request),selection.rows,selection.fingerprint)
+
+
+@app.get("/api/search/{search_id}/pathways")
+def pathway_links(search_id: str, request: Request):
+    import discovery
+    state = _owned_run(search_id, request)
+    folder = Path(state.get("export_dir") or ".").resolve()
+    if not _export_dir_is_safe(str(folder)) or folder == EXPORTS_DIR.resolve():
+        raise HTTPException(404, "Files unavailable")
+    nodes = {n["uid:ID"]:n for n in discovery.records(folder,"nodes.csv")}
+    ids = {k for k in nodes if k.startswith("PATHWAY:")}
+    rows = []
+    linked = set()
+    def entry(uid, other="", relation=""):
+        node=nodes[uid]
+        identifier = node.get("canonical_id") or uid.split(":")[-1]
+        rows.append(dict(id=uid, name=node.get("name"), species=node.get("organism") or node.get("species"),
+                         mapped=other, relation=relation, accession=identifier))
+    for edge in discovery.records(folder,"edges.csv"):
+        x,y=edge[":START_ID"],edge[":END_ID"]
+        for uid,other in ((x,y),(y,x)):
+            if uid in ids:
+                linked.add(uid)
+                entry(uid, other, edge.get(":TYPE"))
+    for uid in sorted(ids-linked):
+        entry(uid)
+    return dict(query=state.get("query"),rows=rows)
 
 
 @app.get("/api/search/{search_id}/evidence")
@@ -1384,7 +1544,7 @@ async def get_search_log(search_id: str, http_request: Request = None,
         "status": state["status"],
         "offset": offset,
         "total_lines": len(log),
-        "new_lines": log[offset:],
+        "new_lines": [_public_line(x) for x in log[offset:]],
     }
 
 
@@ -1775,6 +1935,7 @@ async def list_searches(limit: int = Query(20, ge=1, le=100),
         key=lambda s: s.get("created_at", "") or "",
         reverse=True,
     )
+    projects = research.projects(SEARCH_DB,user["id"])
     mine = []
     for s in rows:
         if len(mine) >= limit:
@@ -1796,6 +1957,7 @@ async def list_searches(limit: int = Query(20, ge=1, le=100),
         except (TypeError, ValueError):
             continue
         mine.append({
+            "project": projects.get(s["search_id"], ""),
             "search_id": s["search_id"],
             "query": s["query"],
             "hops": s.get("hops"),
@@ -1959,6 +2121,12 @@ class AnalyzeRequest(BaseModel):
     context: Optional[str] = None
 
 
+# One in-flight provider call per account in this process. The database
+# conditional charge also enforces the final unit across processes.
+_analyst_lock = threading.Lock()
+_analyst_pending = set()
+
+
 @app.post("/api/analyze")
 def analyze(request: AnalyzeRequest, http_request: Request = None):
     """AI analysis with multi-provider fallback. Sync endpoint — FastAPI runs
@@ -1971,7 +2139,30 @@ def analyze(request: AnalyzeRequest, http_request: Request = None):
     if not request.prompt or not request.prompt.strip():
         raise HTTPException(status_code=400, detail="prompt is required")
 
-    _analyst_gate(http_request)
+    account = _analyst_gate(http_request)
+    if not account:
+        return _provider_answer(request)
+    uid, limit = account
+    with _analyst_lock:
+        if uid in _analyst_pending:
+            raise HTTPException(429, "An analysis is already in progress")
+        _analyst_pending.add(uid)
+    try:
+        answer = _provider_answer(request)
+        if isinstance(answer, dict) and answer.get("analysis"):
+            try:
+                charged = billing_store.db.charge_analyst(uid, limit, datetime.now(timezone.utc).isoformat())
+            except Exception as exc:
+                raise HTTPException(503, "Metering unavailable") from exc
+            if not charged:
+                raise HTTPException(402, "Analyst allowance exhausted")
+        return answer
+    finally:
+        with _analyst_lock:
+            _analyst_pending.discard(uid)
+
+
+def _provider_answer(request):
 
     providers = [p for p in _get_providers() if not _cooling_down(p["name"])]
     if not providers:
@@ -2024,14 +2215,10 @@ def analyze(request: AnalyzeRequest, http_request: Request = None):
                     except ValueError:
                         data = None
 
-                    embedded = _extract_provider_error(data) or (text[:200] if not data else None)
+                    embedded = _extract_provider_error(data) if isinstance(data, dict) else "Invalid response"
 
                     if not res.ok or embedded:
-                        last_error = f"{provider['name']}: HTTP {res.status_code}" + (
-                            f" — {str(embedded)[:120]}" if embedded else ""
-                        )
-                        LOG.warning("AI fallback: %s (auth=%s, attempt=%s)", last_error, style, attempt)
-
+                        LOG.warning("AI service returned HTTP %s", res.status_code)
                         if _is_permanent_failure(res.status_code, text):
                             if style == provider["auth_styles"][-1]:
                                 _trip_breaker(provider["name"])
@@ -2041,10 +2228,12 @@ def analyze(request: AnalyzeRequest, http_request: Request = None):
                             continue
                         break
 
-                    content = (
-                        (data or {}).get("choices", [{}])[0].get("message", {}).get("content")
-                        or "No analysis generated"
-                    )
+                    choices = data.get("choices") if isinstance(data, dict) else None
+                    first = choices[0] if isinstance(choices, list) and choices else None
+                    message = first.get("message") if isinstance(first, dict) else None
+                    content = message.get("content") if isinstance(message, dict) else None
+                    if not isinstance(content, str) or not content.strip() or message.get("refusal"):
+                        break
                     return {
                         "analysis": content,
                         "provider": provider["name"],
@@ -2052,15 +2241,14 @@ def analyze(request: AnalyzeRequest, http_request: Request = None):
                         "usage": (data or {}).get("usage"),
                     }
                 except _requests.RequestException as exc:
-                    last_error = f"{provider['name']}: {exc}"
-                    LOG.warning("AI fallback: %s (auth=%s, attempt=%s)", last_error, style, attempt)
+                    LOG.warning("AI service transport failed")
                     if attempt < 3:
                         time.sleep(attempt * 0.8)
                         continue
                     break
 
     return JSONResponse(
-        {"detail": f"All AI providers failed. Last error: {last_error}", "fallback": True},
+        {"detail": "Analysis unavailable. Please retry later.", "fallback": True},
         status_code=502,
     )
 
@@ -3264,13 +3452,12 @@ def _enforce_storage_limit():
 def _truncate_completed_logs():
     """Truncate logs for completed/failed searches to save SQLite space."""
     try:
-        with sqlite3.connect(str(SEARCH_DB), timeout=10) as conn:
-            conn.execute("""
-                UPDATE searches
-                SET log = ?
-                WHERE status IN ('completed', 'failed')
-                  AND length(log) > ?
-                            """, (_json.dumps(["[Log truncated for storage optimization]"]), 10000))
+        with closing(sqlite3.connect(str(SEARCH_DB), timeout=10)) as conn, conn:
+            import evidence
+            for sid, raw in conn.execute("SELECT search_id,log FROM searches WHERE status IN ('completed','failed') AND length(log)>10000"):
+                warnings = evidence.coverage({"log": _load_json_column(raw, [], text_as_list=True)})
+                compact = ["[Log truncated for storage optimization]"] + ["[Source] "+s for s in warnings]
+                conn.execute("UPDATE searches SET log=? WHERE search_id=?", (_json.dumps(compact),sid))
             conn.execute("""
                 DELETE FROM searches
                 WHERE created_at < datetime('now', '-30 days')

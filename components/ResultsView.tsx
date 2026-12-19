@@ -1,4 +1,7 @@
 'use client';
+import DiscoveryLab from './DiscoveryLab';
+import Assays from './Evidence';
+import Pathways from './Pathways';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -104,6 +107,8 @@ const FILE_GROUP_ORDER: FileGroup[] = [
 ];
 
 function infoFor(name: string): FileInfo {
+  if(name==='enriched_data.xlsx') return {label:'Full research workbook',contains:'All available compounds, relations and evidence. Display filters do not change this file.',group:'Tables'};
+  if(name.endsWith('.xlsx')) return {label:'Graph workbook',contains:'Original graph export from the search engine.',group:'Tables'};
   const ext = `.${name.split('.').pop()?.toLowerCase() ?? ''}`;
   return (
     FILE_INFO[ext] ?? {
@@ -281,6 +286,7 @@ function DownloadButton({
   return (
     <button
       type="button"
+      aria-label={"Download "+file.name}
       onClick={download}
       disabled={state === 'busy'}
       title={
@@ -728,8 +734,9 @@ const COMPOUND_COLUMNS: CompoundColumn[] = [
 
 /** Sortable table of every scored compound in scope, with its properties. */
 function CompoundTable({ compounds }: { compounds: VerdictCompound[] }) {
-  const [sortKey, setSortKey] = useState<CompoundSortKey>('median');
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+  const [detail, inspect] = useState('');
+  const [sortKey, setSortKey] = useState<CompoundSortKey>('name');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
 
   const rows = useMemo(() => {
     const column = COMPOUND_COLUMNS.find((c) => c.key === sortKey) ?? COMPOUND_COLUMNS[2];
@@ -827,7 +834,7 @@ function CompoundTable({ compounds }: { compounds: VerdictCompound[] }) {
                           'sticky left-0 z-10 bg-surface shadow-[1px_0_0_rgb(var(--line))]'
                       )}
                     >
-                      {col.render(c)}
+                      {pinned?<button aria-expanded={detail===c.uid} className="text-left text-accent underline" onClick={()=>inspect(detail===c.uid?'':c.uid)}>{col.render(c)}</button>:col.render(c)}
                     </td>
                   );
                 })}
@@ -836,6 +843,10 @@ function CompoundTable({ compounds }: { compounds: VerdictCompound[] }) {
           </tbody>
         </table>
       </div>
+      {detail && compounds.some(c=>c.uid===detail) && <section aria-label="Compound details" className="mt-3">
+        <button className="text-sm text-accent" onClick={()=>inspect('')}>Close compound details</button>
+        <CompoundCards compounds={compounds.filter(c=>c.uid===detail)}/>
+      </section>}
       <p className="mt-1.5 text-[11px] text-fg-subtle">
         Scroll the table sideways to see every column. The compound name stays in
         view.
@@ -1009,24 +1020,11 @@ function Overview({
           title="Compounds in scope"
           detail="One grade per compound and target: median pChEMBL, independent measurements, low–high range. Binding (Ki, Kd) and functional (IC50, EC50) measurements stay separate."
         />
-        {intel.feasibility.compounds.length > 0 ? (
-          <CompoundCards compounds={intel.feasibility.compounds} />
-        ) : (
-          <p className="mt-2 text-xs leading-relaxed text-fg-muted">
-            {intel.feasibility.note}
-          </p>
-        )}
-      </div>
-
-      {intel.feasibility.compounds.length > 0 && (
-        <div className="rounded-lg border border-line bg-surface-2 p-3.5">
-          <SectionHead
-            title="Compound table"
-            detail="All compounds in scope with their grades and physical properties. Select a column heading to sort. Missing values always sit at the bottom."
-          />
+        {intel.feasibility.compounds.length ? <>
+          <p className="my-2 text-xs text-fg-muted">Select a name for structure and properties. Summary grades are descriptive. Check assay comparability in Evidence.</p>
           <CompoundTable compounds={intel.feasibility.compounds} />
-        </div>
-      )}
+        </> : <p className="text-sm">{intel.feasibility.note}</p>}
+      </div>
 
       {intel.feasibility.targets && intel.feasibility.targets.length > 0 && (
         <div className="rounded-lg border border-line bg-surface-2 p-3.5">
@@ -1162,6 +1160,7 @@ function Patents({
   /** Patent node IDs kept by the active target / pChEMBL filter, or null. */
   scopeUids: Set<string> | null;
 }) {
+  const [lookup, find] = useState("");
   if (!patents) {
     return (
       <p className="py-8 text-xs text-fg-muted">
@@ -1195,6 +1194,7 @@ function Patents({
   const visiblePatents = scopeUids
     ? patents.patents.filter((p) => scopeUids.has(p.uid))
     : patents.patents;
+  const matches=(p:typeof visiblePatents[number])=>[p.number,p.title,p.assignee,p.year].join(' ').toLowerCase().includes(lookup.toLowerCase().trim());
   const filteredPatents = visiblePatents.length;
 
   if (scopeUids && filteredPatents === 0) {
@@ -1228,7 +1228,10 @@ function Patents({
         }
       />
 
-      <div className="overflow-x-auto rounded-lg border border-line">
+      <label className="block py-3 text-xs">Filter retrieved documents by number, title, assignee or year
+        <input type="search" className="field" value={lookup} onChange={e=>find(e.target.value)}/></label>
+      <p role="status" className="text-xs text-fg-muted">{visiblePatents.filter(matches).length} matches in loaded records. Verify relevance at source.</p>
+      <div className="overflow-x-auto rounded-lg border border-line" tabIndex={0} aria-label="Patent documents">
         <table className="w-full min-w-[640px] border-collapse text-left text-xs">
           <thead>
             <tr className="border-b border-line bg-surface-2 text-[10px] uppercase tracking-[0.06em] text-fg-subtle">
@@ -1250,7 +1253,7 @@ function Patents({
             </tr>
           </thead>
           <tbody>
-            {visiblePatents.map((p) => {
+            {visiblePatents.filter(matches).map((p) => {
               const link = patentLink(p.number, p.url);
               return (
                 <tr key={p.uid} className="border-b border-line last:border-b-0 hover:bg-surface-2">
@@ -1474,11 +1477,13 @@ function Files({ search }: Props) {
 
 /* ── Workspace ───────────────────────────────────────────────────────────── */
 
-type TabId = 'overview' | 'network' | 'patents' | 'evidence' | 'files';
+type TabId = 'structures' | 'pathways' | 'overview' | 'network' | 'patents' | 'evidence' | 'files';
 
 const TABS: { id: TabId; label: string }[] = [
   { id: 'overview', label: 'Overview' },
+  { id: 'structures', label: 'Structures' },
   { id: 'network', label: 'Network' },
+  { id: 'pathways', label: 'Pathways' },
   { id: 'patents', label: 'Patents' },
   { id: 'evidence', label: 'Evidence' },
   { id: 'files', label: 'Files' },
@@ -1494,7 +1499,27 @@ const MIN_PCHEMBL_OPTIONS: { value: number | null; label: string }[] = [
   { value: 9, label: '≥ 9 (1 nM)' },
 ];
 
-export default function ResultsView({ search }: Props) {
+function SourceCoverage({id}:{id:string}){
+  const [sources,set]=useState<string[]>();
+  useEffect(()=>{
+    let active=true;
+    authHeaders().then(headers=>fetch('/api/search/'+id+'/coverage',{headers,cache:'no-store'}))
+      .then(r=>r.ok?r.json():[]).then(d=>{if(active)set(d)}).catch(()=>{if(active)set([])});
+    return ()=>{active=false};
+  },[id]);
+  const partial=sources?.some(x=>/partial|unavailable|timeout|failed|interrupted/i.test(x));
+  return <details className="text-xs text-fg-muted"><summary className="cursor-pointer font-semibold">
+    Source coverage · {sources===undefined?'Checking…':!sources.length?'Unknown':partial?'Partial · inspect warnings':'Inspect retrieved records'}</summary>
+    <p>First-hop connector outcomes and available warnings. Missing statuses are unknown. No records returned does not establish absence.</p>
+    <ul>{sources?.map(x=><li key={x}>{x}</li>)}</ul></details>
+}
+
+export default function ResultsView({ search, task, signed }: Props & {task:string;signed:boolean}) {
+  const tabs = TABS.filter(t=>signed || !['structures','pathways'].includes(t.id));
+  useEffect(()=>{
+    if(location.search.includes('target=') || location.search.includes('min_pchembl=')) return;
+    setTab(task==='Find patents'?'patents':task==='Explore pathways'&&signed?'pathways':task==='Build QSAR dataset'||task==='Find molecules'?'evidence':'overview');
+  },[task,signed]);
   const [tab, setTab] = useState<TabId>('overview');
   const [intel, setIntel] = useState<DecisionIntel | null>(null);
   const [intelError, setIntelError] = useState<string | null>(null);
@@ -1636,7 +1661,7 @@ export default function ResultsView({ search }: Props) {
               {search.hops}-hop expansion
               {search.elapsed_seconds != null &&
                 ` · ${search.elapsed_seconds.toFixed(1)}s`}
-              {` · ${files.length} export file${files.length === 1 ? '' : 's'}`}
+
               <span className="ml-2 hidden font-mono text-[10px] text-fg-subtle sm:inline">
                 {search.search_id}
               </span>
@@ -1660,8 +1685,11 @@ export default function ResultsView({ search }: Props) {
           </button>
         </div>
 
+        {files.some(f=>f.name==='enriched_data.xlsx')&&<div className="my-3 flex items-center gap-3"><span className="text-sm font-semibold">Full research workbook</span>
+          <DownloadButton searchId={search.search_id} file={files.find(f=>f.name==='enriched_data.xlsx')!}/></div>}
+        {signed && <SourceCoverage id={search.search_id}/>}
         {/* KPI strip */}
-        <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
           <div className="rounded-md border border-line bg-surface-2 px-2.5 py-1.5">
             <p className="text-[10px] uppercase tracking-wide text-fg-subtle">Entities</p>
             <p className="text-sm font-semibold tabular-nums text-fg">
@@ -1680,10 +1708,7 @@ export default function ResultsView({ search }: Props) {
               {counts.patents == null ? '…' : compact(counts.patents)}
             </p>
           </div>
-          <div className="rounded-md border border-line bg-surface-2 px-2.5 py-1.5">
-            <p className="text-[10px] uppercase tracking-wide text-fg-subtle">Export files</p>
-            <p className="text-sm font-semibold tabular-nums text-fg">{counts.files}</p>
-          </div>
+
         </div>
 
         {/* Result filters: apply to every tab; the export files stay whole. */}
@@ -1691,7 +1716,7 @@ export default function ResultsView({ search }: Props) {
           <div className="flex flex-wrap items-end gap-x-3 gap-y-2">
             <label className="text-[11px] text-fg-subtle">
               <span className="mb-1 block font-medium uppercase tracking-[0.06em]">
-                Target
+                {(intel?.targets?.length??0)>1?'Choose target and species':'Target'}
               </span>
               <select
                 value={target}
@@ -1703,7 +1728,7 @@ export default function ResultsView({ search }: Props) {
                 </option>
                 {(intel?.targets ?? []).map((o) => (
                   <option key={o.uid} value={o.uid}>
-                    {o.name} — {o.compound_count} compound{o.compound_count === 1 ? '' : 's'}
+                    {o.name} · {o.uid} · {o.organism || 'species unknown'} — {o.compound_count} compound{o.compound_count === 1 ? '' : 's'}
                     {o.affinity_count > 0 ? `, ${o.affinity_count} datapoint${o.affinity_count === 1 ? '' : 's'}` : ', no affinity data'}
                   </option>
                 ))}
@@ -1776,7 +1801,7 @@ export default function ResultsView({ search }: Props) {
         aria-label="Result sections"
         className="flex gap-1 overflow-x-auto border-b border-line px-3 py-2"
       >
-        {TABS.map(({ id, label }) => {
+        {tabs.map(({ id, label }) => {
           const active = tab === id;
           const count = tabCount[id];
           return (
@@ -1784,6 +1809,15 @@ export default function ResultsView({ search }: Props) {
               key={id}
               type="button"
               role="tab"
+              tabIndex={active?0:-1}
+              onKeyDown={e=>{
+                const i=tabs.findIndex(t=>t.id===id);
+                const next=({ArrowLeft:i-1,ArrowRight:i+1,Home:0,End:tabs.length-1} as Record<string,number>)[e.key];
+                if(next==null)return;
+                e.preventDefault();
+                const dest=tabs[(next+tabs.length)%tabs.length].id;
+                setTab(dest);document.getElementById('tab-'+dest)?.focus();
+              }}
               id={`tab-${id}`}
               aria-selected={active}
               aria-controls={`panel-${id}`}
@@ -1850,6 +1884,9 @@ export default function ResultsView({ search }: Props) {
           </div>
         )}
 
+        {signed && tab==='structures' && <div role="tabpanel" id="panel-structures" aria-labelledby="tab-structures"><DiscoveryLab id={search.search_id} query={search.query}/></div>}
+        {signed && tab==='pathways' && <div role="tabpanel" id="panel-pathways" aria-labelledby="tab-pathways"><Pathways id={search.search_id}/></div>}
+        {signed && <div hidden={tab!=='evidence'}><Assays run={search.search_id} cohort={task==='Build QSAR dataset'}/></div>}
         {tab === 'evidence' && (
           <div role="tabpanel" id="panel-evidence" aria-labelledby="tab-evidence">
             <Evidence intel={intel} />

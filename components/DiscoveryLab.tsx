@@ -1,13 +1,13 @@
 'use client';
 import {useState,useEffect} from 'react';
 import {authHeaders} from '@/lib/billing';
-import Evidence from './Evidence';
+
 import Molecule,{Geometry} from './Molecule';
 
 type Compound={id:number;name:string;aliases:string[];smiles:string;formula:string;sources:string[];mw:number;logp:number;psa:number;rot:number;hbd:number;hba:number;flags:string[];eligible:boolean;veber:boolean;logbb:number;esters:number;biliary:string|null;alerts:string[];similarities:number[]};
 type Study={reference?:number;warning?:string;capped:number;compounds:Compound[];skipped:number;rdkit:string;targets:{uid:string;name:string;organism:string;ids:number[]}[];groups:{target:string;assay:string;endpoint:string;unit:string;values:Record<string,number[]>}[]};
 type Paper={title:string;authors:string;year:string;journal:string;doi:string;link:string};
-const tabs=['Profile','ADMET screen','Compare','Assays','Targets','Literature','Report'];
+const tabs=['Profile','ADMET screen','Compare','Targets','Literature','Report'];
 function download(name:string,body:string,type:string){
  const a=document.createElement('a'),url=URL.createObjectURL(new Blob([body],{type}));
  a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);
@@ -81,7 +81,7 @@ export default function DiscoveryLab({id,query}:{id:string;query:string}){
   <div className="labBody">
    <div className="labTools">{!!compounds.length&&<label>Reference structure<select value={selection} onChange={e=>{select(+e.target.value);three(false);setThreshold(0)}}><option value={-1}>Choose exact structure</option>{compounds.map(row=><option key={row.id} value={row.id}>{label(row.id)}</option>)}</select></label>}
     <small>{data.warning} {data.capped>0&&"Partial coverage · "} {data.skipped} rows excluded · up to 40 canonical structures · confirm identity before interpretation</small></div>
-   {!c&&!['Report','Literature','Targets','Assays'].includes(tab)&&<p>{compounds.length?'Select an identity before interpreting this result. See Assays for all source records.':'No supported structures. See Assays for measurements.'}</p>}
+   {!c&&!['Report','Literature','Targets'].includes(tab)&&<p>{compounds.length?'Select an identity before interpreting this result. See Evidence for all source records.':'No supported structures. See Evidence for measurements.'}</p>}
    {c&&(tab==='ADMET screen'||tab==='Profile')&&<div className="labGrid">
     <div className="plate"><div className="labTools">{['2D','3D'].map(k=><button key={k} aria-pressed={spin===(k==='3D')} onClick={()=>three(k==='3D')}>{k}</button>)}
      {svg&&<button onClick={()=>download(id+'-structure.svg',svg,'image/svg+xml')}>Save SVG</button>}</div>
@@ -96,7 +96,7 @@ export default function DiscoveryLab({id,query}:{id:string;query:string}){
    {tab==='Compare'&&c&&<><h3>Fingerprint similarity</h3><p>2048-bit Morgan fingerprints, radius 2 · Tanimoto against {c.name}. Similarity is not pharmacological equivalence.</p>
      <div className="labTools"><label>Minimum {threshold.toFixed(2)} <input type="range" min="0" max="1" step=".05" value={threshold} onChange={e=>setThreshold(+e.target.value)}/></label>
      <button onClick={()=>download(id+'-comparison.json',JSON.stringify({reference:c.smiles,rdkit:data.rdkit,rows:visible},null,2),'application/json')}>Save comparison</button></div>{table}</>}
-   <div hidden={tab!=='Assays'}><Evidence run={id}/></div>
+
    {tab==='Targets'&&<><h3>Target evidence</h3><p>Direct protein, target and gene neighbors ranked by distinct connected structures. Counts measure coverage, not binding strength or causality. Results are capped at 100.</p>
      {!data.targets.length&&<div className="labEmpty">No direct compound-to-target links in the structure set.</div>}
      {data.targets.map(x=><article key={x.uid}><strong>{x.name} · {x.ids.length} structures</strong><small>{x.uid} · {x.organism}</small>
