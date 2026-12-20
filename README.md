@@ -1,5 +1,7 @@
 # Chemical Data Extractor & Enterprise Scientific Knowledge Graph Platform
 
+See [pricing and billing safeguards](docs/BILLING.md) for the current purchase lifecycle and upgrade notes. The optional pilot remains disabled.
+
 See the [release review](docs/REVIEW_RELEASE.md) and [one-owner setup](docs/ACADEMY_OWNER.md).
 
 See the [scientist workflow and manual Oracle release guide](docs/EVIDENCE_RELEASE.md) for provenance, assay interpretation, separate private shortlists, tests, pilot controls, image transfer and rollback. The optional pilot is disabled by default.

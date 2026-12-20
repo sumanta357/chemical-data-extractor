@@ -152,3 +152,35 @@ def test_driver_override_and_no_fallback(monkeypatch):
     subprocess.run([sys.executable,"-c",
         "import db, billing_store as b; assert db.USE_POSTGRES; assert not b.ensure_schema(); assert db.USE_POSTGRES"],
         check=True,capture_output=True,timeout=25)
+
+
+def test_identity_second_page_and_partial(run,monkeypatch):
+    client,_,_=run
+    def fetch(url,params,timeout):
+        response=Mock()
+        response.json.return_value={"page_meta":{"next":"more"},"targets":[dict(
+            target_chembl_id="CHEMBL"+str(params["offset"]),pref_name="Tubulin beta",
+            organism="Fixture", target_components=[dict(accession="P12345")])]}
+        return response
+    monkeypatch.setattr(app._requests,"get",fetch)
+    response=client.post("/api/identity-options",json={"query":"Tubulin","query_type":"protein"}).json()
+    assert len(response["options"])==3 and "partial" in response["status"]
+    assert response["options"][1]["accessions"]==["P12345"]
+
+
+@pytest.mark.parametrize("cls,query,kind,response,expected", [
+    (scigraph.UniProtConnector,"Tubulin","protein",{"results":[]},"checked"),
+    (scigraph.UniProtConnector,"Tubulin","protein",None,"unavailable"),
+    (scigraph.BindingDBConnector,"P12345","protein",{"getLindsByUniprotResponse":{"bdb.affinities":[]}},"checked"),
+    (scigraph.BindingDBConnector,"P12345","protein",{},"unavailable"),
+    (scigraph.BindingDBConnector,"aspirin","ligand",{"IdentifierList":{"CID":[1,2]}},"ambiguous"),
+    (scigraph.PubChemConnector,"CID:2244","ligand",{"PropertyTable":{"Properties":[]}},"checked"),
+    (scigraph.PubChemConnector,"CID:2244","ligand",None,"unavailable"),
+])
+def test_source_states(cls,query,kind,response,expected):
+    connector=cls(None,None)
+    connector._safe_get=AsyncMock(return_value=response)
+    asyncio.run(connector.search(None,query,kind))
+    assert expected in connector.coverage_status
+    if query=="Tubulin":
+        assert "/search?" in connector._safe_get.call_args.args[1]

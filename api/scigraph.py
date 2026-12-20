@@ -2915,6 +2915,9 @@ class NCBITaxonomyConnector(BaseConnector):
         return entities, relations
 
 
+_UNIPROT_ACCESSION = re.compile(r"(?:[OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9](?:[A-Z][A-Z0-9]{2}[0-9]){1,2})",re.I)
+
+
 @ConnectorRegistry.register
 class BindingDBConnector(BaseConnector):
     """BindingDB Connector: Searches for ligand-target binding affinities.
@@ -2929,12 +2932,13 @@ class BindingDBConnector(BaseConnector):
         q_clean = query.strip()
         q_upper = q_clean.upper()
 
-        # Skip EC numbers and pathway IDs
-        if q_upper.startswith("EC:") or q_upper.startswith("RHEA:") or q_upper.startswith("REACTOME:"):
+        self.coverage_status = "not queried"
+        if q_upper.startswith(("EC:","RHEA:","REACTOME:")):
             return entities, relations
+        self.coverage_status = "lookup unavailable or unresolved · no confirmed assay response"
 
         # Strategy 1: If query looks like a UniProt ID, use getLigandsByUniprot REST API
-        if re.match(r"^[A-Z0-9]{6,10}$", query, re.I):
+        if _UNIPROT_ACCESSION.fullmatch(query):
             url = f"https://www.bindingdb.org/rest/getLigandsByUniprot?uniprot={q_upper}&response=application/json"
             # A well-studied target returns thousands of curated affinities, so
             # this response is far larger than the 8s default allows.
@@ -2942,7 +2946,10 @@ class BindingDBConnector(BaseConnector):
             if data and isinstance(data, dict):
                 # BindingDB wraps results in getLindsByUniprotResponse.bdb.affinities
                 resp = data.get("getLindsByUniprotResponse", {})
-                affinities = resp.get("bdb.affinities", [])
+                affinities = resp.get("bdb.affinities")
+                if isinstance(affinities,list):
+                    self.coverage_status = ("partial · first 50 affinities" if len(affinities)>50 else
+                                            "records returned" if affinities else "checked · no matches")
                 if not isinstance(affinities, list):
                     affinities = []
                 for item in affinities[:50]:
@@ -2989,7 +2996,11 @@ class BindingDBConnector(BaseConnector):
                 cid_url = f"https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/{quote(q_clean)}/cids/JSON"
                 cid_data = await self._safe_get(session, cid_url)
                 if cid_data and "IdentifierList" in cid_data and "CID" in cid_data["IdentifierList"]:
-                    cid = str(cid_data["IdentifierList"]["CID"][0])
+                    ids = cid_data["IdentifierList"]["CID"]
+                    if len(ids) != 1:
+                        self.coverage_status = "not queried · ambiguous or missing PubChem identity"
+                        return entities, relations
+                    cid = str(ids[0])
                     prop_url = f"https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/{cid}/property/CanonicalSMILES/JSON"
                     prop_data = await self._safe_get(session, prop_url)
                     if prop_data and "PropertyTable" in prop_data and "Properties" in prop_data["PropertyTable"]:
@@ -3001,7 +3012,10 @@ class BindingDBConnector(BaseConnector):
                             bdb_data = await self._safe_get(session, bdb_url)
                             if bdb_data and isinstance(bdb_data, dict):
                                 bdb_resp = bdb_data.get("getLindsByUniprotResponse", {})
-                                bdb_items = bdb_resp.get("bdb.affinities", [])
+                                bdb_items = bdb_resp.get("bdb.affinities")
+                                if isinstance(bdb_items,list):
+                                    self.coverage_status = ("partial · first 50 affinities" if len(bdb_items)>50 else
+                                                            "records returned" if bdb_items else "checked · no matches")
                                 if not isinstance(bdb_items, list):
                                     bdb_items = []
                                 for item in bdb_items[:50]:
@@ -3074,7 +3088,10 @@ class BindingDBConnector(BaseConnector):
                             bdb_data = await self._safe_get(session, bdb_url)
                             if bdb_data and isinstance(bdb_data, dict):
                                 bdb_resp = bdb_data.get("getLindsByUniprotsResponse", {})
-                                affinities = bdb_resp.get("affinities", [])
+                                affinities = bdb_resp.get("affinities")
+                                if isinstance(affinities,list):
+                                    self.coverage_status = ("partial · first 50 UniProt candidates" if len(uniprot_results)>=50
+                                                            else "records returned" if affinities else "checked · no matches")
                                 if isinstance(affinities, list):
                                     for item in affinities:
                                         lig_id = str(item.get("monomerid", ""))
@@ -3288,10 +3305,12 @@ class UniProtConnector(BaseConnector):
     NAME = "UniProt"
 
     async def search(self, session: aiohttp.ClientSession, query: str, query_type: str = "auto") -> Tuple[List[Entity], List[Relation]]:
+        self.coverage_status = "not queried"
         if query_type == "ligand":
             return [], []
         entities, relations = [], []
-        if re.match(r"^[A-Z0-9]{6,10}$", query, re.I):
+        self.coverage_status = "lookup unavailable"
+        if _UNIPROT_ACCESSION.fullmatch(query):
             url = f"https://rest.uniprot.org/uniprotkb/{query.upper()}.json"
             data = await self._safe_get(session, url)
             results = [data] if data and "primaryAccession" in data else []
@@ -3299,8 +3318,11 @@ class UniProtConnector(BaseConnector):
             url = f"https://rest.uniprot.org/uniprotkb/search?query={quote(query)}&size=3"
             data = await self._safe_get(session, url)
             results = data.get("results", []) if data else []
+            if data and data.get("results") == []:
+                self.coverage_status = "checked · no matches"
 
         if results:
+            self.coverage_status = "partial · three-candidate limit reached" if len(results)>=3 else "records returned"
             for item in results:
                 acc = item.get("primaryAccession")
                 rec_name = item.get("proteinDescription", {}).get("recommendedName", {}).get("fullName", {}).get("value", query)
@@ -3395,6 +3417,9 @@ class PubChemConnector(BaseConnector):
         if not q_clean:
             return entities, relations
         
+        self.coverage_status = "lookup unavailable"
+        if re.fullmatch(r"CID:[0-9]+",q_clean,re.I):
+            q_clean = q_clean[4:]
         # Determine query type: CID (numeric), SMILES (has = or # or ()), or name
         is_cid = q_clean.isdigit()
         is_smiles = any(c in q_clean for c in ['=', '#', '(', ')', '[', ']', '@', '/']) and len(q_clean) > 5
@@ -3446,7 +3471,10 @@ class PubChemConnector(BaseConnector):
                     pass
         
         if data and "PropertyTable" in data:
+            if data["PropertyTable"].get("Properties") == []:
+                self.coverage_status = "checked · no matches"
             for p in data["PropertyTable"]["Properties"]:
+                self.coverage_status = "records returned"
                 cid = str(p.get("CID"))
                 inchikey = p.get("InChIKey")
                 name = p.get("IUPACName", p.get("Title", q_clean))

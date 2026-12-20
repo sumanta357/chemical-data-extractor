@@ -42,12 +42,6 @@ GRADE_BANDS: List[Tuple[float, str, str]] = [
     (0.0, "F", "negligible"),
 ]
 
-# A patent filed more than PATENT_TERM_YEARS years ago cannot carry an
-# unexpired 20-year protection term, regardless of family extensions.
-PATENT_TERM_YEARS = 20
-# Protection expiring within this window is "expiring soon" (yellow).
-EXPIRY_WINDOW_YEARS = 2
-
 # How many compounds to give individual verdicts for, worst excluded: the
 # response is read by a human scanning one screen.
 MAX_COMPOUND_VERDICTS = 8
@@ -822,8 +816,7 @@ def ip_status(
     edges: List[Dict[str, str]],
     now_year: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Green / Yellow / Red from the patent nodes the search surfaced."""
-    year = now_year or _now_year()
+    """Report document presence only. Keep now_year for caller compatibility."""
     patents: List[Dict[str, Any]] = []
     for row in nodes:
         uid = _row_uid(row)
@@ -862,54 +855,14 @@ def ip_status(
             ),
         }
 
-    dated = [p for p in patents if p["year"] is not None]
-    if not dated:
-        return {
-            "status": "yellow",
-            "reason": "Patents exist but their years could not be parsed from identifiers.",
-            "patents": patents,
-            "scope": scope,
-            "assessed_at": assessed_at,
-            "caveat": "Verify protection status manually before relying on this.",
-        }
-
-    latest = max(p["year"] for p in dated)
-    remaining = latest + PATENT_TERM_YEARS - year
-    if remaining <= 0:
-        status = "green"
-        reason = (
-            f"Newest patent found was published in {latest}; a {PATENT_TERM_YEARS}-year "
-            "term counted from that publication year has lapsed. Legal status was "
-            "not verified."
-        )
-    elif remaining <= EXPIRY_WINDOW_YEARS:
-        status = "yellow"
-        reason = (
-            f"Newest patent found was published in {latest}; protection lapses "
-            f"around {latest + PATENT_TERM_YEARS}."
-        )
-    else:
-        status = "red"
-        reason = (
-            f"Newest patent found was published in {latest}; protection plausibly "
-            f"runs to {latest + PATENT_TERM_YEARS}."
-        )
-
     return {
-        "status": status,
-        "reason": reason,
+        "status": "documents_found",
+        "reason": "Document links retrieved. Check each original publication. Legal status and expiry are unknown.",
         "patents": patents,
         "scope": scope,
         "assessed_at": assessed_at,
-        "caveat": (
-            "Publication year stands in for the filing date and legal status was "
-            "not checked; patent families, term adjustments and lapses for "
-            "non-payment can shift real expiry by years."
-        ),
+        "caveat": "Publication dates do not establish legal status or freedom to operate.",
     }
-
-
-# ── 2. Dark literature ───────────────────────────────────────────────────────
 
 
 def dark_literature(nodes: List[Dict[str, str]], edges: List[Dict[str, str]]) -> Dict[str, Any]:

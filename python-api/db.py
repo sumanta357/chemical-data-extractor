@@ -20,6 +20,7 @@ import re
 import socket
 import sqlite3
 import threading
+from contextlib import contextmanager
 import time
 from typing import Any, Optional
 
@@ -347,6 +348,29 @@ class Database:
         Postgres for `RETURNING id` on them fails outright. Use this instead.
         """
         return self._write(sql.strip(), params, False)
+
+    @contextmanager
+    def billing_transaction(self):
+        """Serialize account transitions across workers and commit all writes together."""
+        with self._lock:
+            self._ensure_ready()
+            conn, shared = self._connection()
+            cur = conn.cursor()
+            try:
+                if not shared:
+                    cur.execute("BEGIN IMMEDIATE")
+                def execute(sql, params=()):
+                    cur.execute(_translate(sql), params)
+                    return cur
+                yield execute, (" FOR UPDATE" if shared else "")
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                cur.close()
+                if not shared:
+                    conn.close()
 
     def charge_analyst(self, uid, limit, stamp):
         """Commit a usable answer and its usage event together."""

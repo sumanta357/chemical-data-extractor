@@ -96,6 +96,7 @@ interface Props {
   initiallyOpen?: boolean;
   /** Hide the header trigger; only for those standalone pages. */
   hideTrigger?: boolean;
+  pricingPage?: boolean;
 }
 
 export default function AccountPanel({
@@ -105,11 +106,12 @@ export default function AccountPanel({
   onChange,
   initiallyOpen = false,
   hideTrigger = false,
+  pricingPage = false,
 }: Props) {
   const [config, setConfig] = useState<BillingConfig | null>(null);
   const [plans, setPlans] = useState<Plan[]>([]);
   const [entitlement, setEntitlement] = useState<Entitlement | null>(null);
-  const [view, setView] = useState<View>('account');
+  const [view, setView] = useState<View>(pricingPage ? 'plans' : 'account');
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [opened, setOpened] = useState(false);
@@ -138,7 +140,9 @@ export default function AccountPanel({
   const [mounted, setMounted] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
   // The host page owns `open`; the emailed-link pages own `opened`.
-  const isPanelOpen = hideTrigger ? opened : open;
+  const isPanelOpen = pricingPage ? view !== 'plans' : hideTrigger ? opened : open;
+  const [plansLoaded, setPlansLoaded] = useState(false);
+  const closePanel = () => pricingPage ? setView('plans') : onClose();
 
   // ── Supabase session ─────────────────────────────────────────────────────
   // The client is created from the server config, and we follow Supabase's
@@ -210,7 +214,7 @@ export default function AccountPanel({
 
   useEffect(() => {
     void refresh();
-    getPlans().then((r) => setPlans(r.plans)).catch(() => {});
+    getPlans().then((r) => setPlans(r.plans)).catch(() => {}).finally(() => setPlansLoaded(true));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -245,12 +249,26 @@ export default function AccountPanel({
   // pull focus out of whatever field is being typed into) once per poll tick.
   const onCloseRef = useRef(onClose);
   useEffect(() => {
-    onCloseRef.current = onClose;
+    onCloseRef.current = closePanel;
   });
   useEffect(() => {
     if (!isPanelOpen) return;
+    const previousFocus = document.activeElement;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onCloseRef.current();
+      if (event.key === 'Tab' && dialogRef.current) {
+        const items = Array.from(dialogRef.current.querySelectorAll<HTMLElement>(
+          'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled)'
+        )).filter(el => el.getClientRects().length);
+        const first = items[0], last = items[items.length-1];
+        if (event.shiftKey && (document.activeElement === first || document.activeElement === dialogRef.current)) {
+          event.preventDefault();
+          last?.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first?.focus();
+        }
+      }
     };
     document.addEventListener('keydown', onKeyDown);
     const previousOverflow = document.body.style.overflow;
@@ -259,6 +277,7 @@ export default function AccountPanel({
     return () => {
       document.removeEventListener('keydown', onKeyDown);
       document.body.style.overflow = previousOverflow;
+      if (previousFocus instanceof HTMLElement) previousFocus.focus();
     };
   }, [isPanelOpen]);
 
@@ -275,6 +294,7 @@ export default function AccountPanel({
         const { error: authError } = await supabase.auth.signInWithPassword({ email, password });
         if (authError) throw authError;
         setPassword('');
+        if (pricingPage) setView('plans');
       } else if (password !== confirmPassword) {
         setError('Your passwords do not match. Please try again.');
         return;
@@ -526,7 +546,7 @@ export default function AccountPanel({
           description: plan.period_days === 0
             ? `${plan.name} — ${plan.searches} search, no expiry`
             : plan.id.startsWith('lab_pilot_') ? `Lab Pilot · ${plan.searches} searches in 30 days · One time`
-            : `${plan.name} plan — ${plan.searches} searches per month`,
+            : `${plan.name} plan — ${plan.searches} searches in 30 days`,
           handler: async (response: any) => {
             try {
               setCheckout({ phase: 'verifying' });
@@ -552,7 +572,7 @@ export default function AccountPanel({
               // if the payment really was captured.
               try {
                 const status = await paymentStatus(response.razorpay_payment_id);
-                if (status.entitlement?.signed_in && status.entitlement.plan !== 'free') {
+                if (status.recorded && status.status === 'captured' && status.entitlement?.signed_in && status.plan === plan.id && status.entitlement.plan === plan.id) {
                   setEntitlement(status.entitlement);
                   onChange?.(status.entitlement);
                   setCheckout({ phase: 'done', message: `${status.entitlement.plan_name} plan is active.` });
@@ -627,7 +647,7 @@ export default function AccountPanel({
     <button
       onClick={() => openAt('account')}
       className={cx(btnSecondary, 'shrink-0 whitespace-nowrap')}
-      aria-label={`Account: ${entitlement?.plan_name}, ${used} of ${limit || 'unlimited'} searches used`}
+      aria-label={`Account: ${entitlement?.plan_name}, ${used} of ${limit} searches used`}
     >
       <UserIcon className="h-4 w-4" />
       <span className="tabular-nums">
@@ -638,9 +658,6 @@ export default function AccountPanel({
     <>
       <button onClick={() => openAt('account')} className={cx(btnSecondary, 'shrink-0')}>
         Sign in
-      </button>
-      <button onClick={() => openAt('plans')} className={cx(btnGhost, 'hidden shrink-0 sm:inline-flex')}>
-        Pricing
       </button>
     </>
   );
@@ -655,15 +672,122 @@ export default function AccountPanel({
     account: signedIn
       ? entitlement?.email ?? ''
       : 'Create a free account to run searches and track usage.',
-    plans: 'Pay securely by card, UPI or netbanking.',
+    plans: 'One-time payments in INR. No automatic renewal.',
     academic: 'Confirm your institutional email to unlock the Academic plan.',
   };
+
+  const locked = signedIn && entitlement?.plan !== 'free' && !(entitlement?.plan === 'single' && used >= 1);
+  const comparison = (
+            <div className="space-y-4">
+              {busyLabel && (
+                <p className="flex items-center gap-2" role="status">
+                  <SpinnerIcon className="h-3.5 w-3.5 animate-spin-slow text-accent" />
+                  <span className="text-xs text-fg-muted">{busyLabel}</span>
+                </p>
+              )}
+              {checkout.phase === 'done' && (
+                <p className={note('success')} role="status">
+                  <span className="inline-flex items-center gap-1.5">
+                    <CheckIcon className="h-3.5 w-3.5" />
+                    {checkout.message}
+                  </span>
+                </p>
+              )}
+              {checkout.phase === 'cancelled' && (
+                <p className={note('info')}>Payment cancelled. Nothing was charged.</p>
+              )}
+              {checkout.phase === 'error' && (
+                <p className={note('danger')} role="alert">
+                  <span className="inline-flex items-start gap-1.5">
+                    <AlertIcon className="mt-px h-3.5 w-3.5 shrink-0" />
+                    {checkout.message}
+                  </span>
+                </p>
+              )}
+
+              {signedIn && <p className="rounded-lg border border-line bg-surface-2 p-4 text-sm">
+                <strong>{entitlement?.plan_name}</strong> · {entitlement?.searches_remaining} searches left · {entitlement?.analyst_remaining} AI messages left
+                {locked && <span className="mt-1 block">Your purchase is protected. {entitlement?.plan==='single'?'Use your search before buying another plan.':'You can purchase again when your paid period ends.'}</span>}
+              </p>}
+              {!plansLoaded ? <p role="status">Loading prices…</p> : !plans.length ?
+                <p role="alert">Prices unavailable. <button className="underline" onClick={()=>window.location.reload()}>Retry</button></p> :
+                <div className={cx('grid gap-4',pricingPage?'md:grid-cols-2 lg:grid-cols-3':'sm:grid-cols-2')}>
+                  {plans.map(plan=>{
+                    const free = plan.id==='free';
+                    const single = plan.id==='single';
+                    const pilot = plan.id.startsWith('lab_pilot_');
+                    const active = entitlement?.plan===plan.id && signedIn && (!single || locked);
+                    const unavailable = !free && (!config?.billing_enabled || !config?.key_id);
+                    return <article key={plan.id} className={cx('flex min-w-0 flex-col rounded-xl border bg-surface p-5',
+                      pilot || single ? 'border-accent shadow-sm' : 'border-line')}>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h2 className="text-lg font-semibold">{plan.name}</h2>
+                        {(active || pilot || single) && <span className="rounded-full bg-accent-soft px-2.5 py-1 text-xs font-medium text-accent">
+                          {active?'Current plan':pilot?'Guided pilot':'Pay as you go'}</span>}
+                      </div>
+                      <p className="mt-4 flex flex-wrap items-baseline gap-2">
+                        <strong className="text-3xl tabular-nums">₹{plan.price_inr.toLocaleString('en-IN')}</strong>
+                        <span className="text-sm text-fg-muted">{free?'every 30 days':single?'once · no expiry':'once · 30 days'}</span>
+                      </p>
+                      <p className="mt-2 text-sm text-fg-muted md:min-h-[2.5rem]">{plan.tag || 'Explore public research data'}</p>
+                      <dl className="my-5 grid grid-cols-2 gap-3 rounded-lg bg-surface-2 p-3 text-xs text-fg-muted">
+                        <div><dt>Searches</dt><dd className="mt-1 text-lg font-semibold text-fg">{plan.searches.toLocaleString('en-IN')}</dd></div>
+                        <div><dt>AI messages</dt><dd className="mt-1 text-base font-semibold text-fg">{plan.analyst_messages || 'Not included'}</dd></div>
+                      </dl>
+                      <ul className="mb-6 flex-1 space-y-2">
+                        {plan.features.filter(f=>!/^\d[\d,]* (knowledge graph )?(search|AI analyst)/i.test(f)).map(f=>
+                          <li key={f} className="flex items-start gap-2 text-sm text-fg-muted"><CheckIcon className="mt-1 h-4 w-4 shrink-0 text-accent"/>{f}</li>)}
+                      </ul>
+                      {free && signedIn ? <a className={btnSecondary} href="/">Open workspace</a> :
+                        <button type="button" className={cx(single||pilot?btnPrimary:btnSecondary,'disabled:!opacity-100 disabled:!bg-surface-2 disabled:!text-fg-muted disabled:!border-line')}
+                          disabled={checkoutBusy || (!free && (locked || unavailable)) || (eligibilityChecking && plan.id==='academic')}
+                          onClick={()=>{
+                            if(!signedIn){setMode(free?'signup':'signin');setAuthView('form');openAt('account');return;}
+                            if(plan.id==='academic'&&!academicVerified){void chooseAcademicPlan(plan);return;}
+                            void startCheckout(plan,plan.id==='academic'?academicToken:null);
+                          }}>
+                          {free?'Create free account':locked?'Paid access active':unavailable?'Checkout unavailable':
+                            !signedIn?'Sign in to purchase':plan.id==='academic'&&!academicVerified?'Verify academic email':
+                            'Pay ₹'+plan.price_inr.toLocaleString('en-IN')}
+                        </button>}
+                    </article>
+                  })}
+                </div>}
+              <p className="text-sm leading-relaxed text-fg-muted">All plans are for one account. Downloads depend on the records retrieved. A search expands the evidence graph and cannot guarantee a match. Paid periods end without renewal. Unused Single Search AI messages carry forward.</p>
+
+              {error && <p className={note('warning')}>{error}</p>}
+
+              {/* Shown when the Academic plan was declined on the address. The
+                  grid is still on screen, so the plans they can buy are one
+                  click away — this is not a dead end. */}
+              {academicPlanNote && (
+                <div className={cx(note('warning'), 'space-y-2')}>
+                  <p>{academicPlanNote}</p>
+                  <p className="text-fg-muted">
+                    The Academic plan is reserved for verified institutional
+                    addresses. Choose Starter or Professional above to upgrade
+                    now.{' '}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAcademicPlanNote(null);
+                        beginAcademicVerification();
+                      }}
+                      className="link"
+                    >
+                      I have an academic address
+                    </button>
+                  </p>
+                </div>
+              )}
+            </div>
+  );
 
   const modal = isPanelOpen ? (
     <div
       className="fixed inset-0 z-[100] flex items-start justify-center overflow-y-auto bg-overlay/70 px-4 py-6 sm:py-12"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget) closePanel();
       }}
     >
       <div
@@ -693,7 +817,7 @@ export default function AccountPanel({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={closePanel}
             aria-label="Close"
             className="-mr-1.5 -mt-1 shrink-0 rounded-md p-1.5 text-fg-subtle transition-colors hover:bg-surface-2 hover:text-fg"
           >
@@ -704,155 +828,7 @@ export default function AccountPanel({
         <div className="max-h-[70vh] overflow-y-auto px-5 py-5">
           {notice && <p className={cx(note('info'), 'mb-4')}>{notice}</p>}
 
-          {view === 'plans' && (
-            <div className="space-y-4">
-              {busyLabel && (
-                <p className="flex items-center gap-2" role="status">
-                  <SpinnerIcon className="h-3.5 w-3.5 animate-spin-slow text-accent" />
-                  <span className="text-xs text-fg-muted">{busyLabel}</span>
-                </p>
-              )}
-              {checkout.phase === 'done' && (
-                <p className={note('success')} role="status">
-                  <span className="inline-flex items-center gap-1.5">
-                    <CheckIcon className="h-3.5 w-3.5" />
-                    {checkout.message}
-                  </span>
-                </p>
-              )}
-              {checkout.phase === 'cancelled' && (
-                <p className={note('info')}>Payment cancelled. Nothing was charged.</p>
-              )}
-              {checkout.phase === 'error' && (
-                <p className={note('danger')} role="alert">
-                  <span className="inline-flex items-start gap-1.5">
-                    <AlertIcon className="mt-px h-3.5 w-3.5 shrink-0" />
-                    {checkout.message}
-                  </span>
-                </p>
-              )}
-
-              {/* Reaching the plan grid signed out used to be a dead end:
-                  nothing there said how to actually buy anything. */}
-              {!signedIn && (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-accent-line bg-accent-soft px-3 py-2.5">
-                  <p className="text-xs text-fg">
-                    Sign in or create a free account to buy a plan.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => openAt('account')}
-                    className={cx(btnPrimary, 'shrink-0 px-3 py-1.5 text-xs')}
-                  >
-                    Sign in
-                  </button>
-                </div>
-              )}
-
-               {plans.some(p=>p.id==='single')&&!plans.some(p=>p.id==='academic')&&
-                <p className="text-sm text-fg">Free · 3 searches per 30 days. Single Search includes one search without expiry.</p>}
-              {plans.filter((p) => p.price_inr > 0).length === 0 && (
-                <p className={note('warning')}>
-                  Plans could not be loaded. Please close this and try again.
-                </p>
-              )}
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                {plans
-                  .filter((p) => p.price_inr > 0)
-                  .map((plan) => (
-                    /* The whole card is the button: people click the price or the
-                       feature list, not just the small label at the bottom. */
-                    <button
-                      key={plan.id}
-                      type="button"
-                      onClick={() => {
-                        if (!signedIn) {
-                          // Verification is tied to an account, so send signed-out
-                          // visitors to sign in rather than to a view that would
-                          // have nothing to show them.
-                          setCheckout({ phase: 'idle' });
-                          setView('account');
-                          setError('Create an account or sign in to verify an academic email.');
-                          return;
-                        }
-                        if (plan.id === 'academic' && !academicVerified) {
-                          // Academic must be verified server-side before money
-                          // moves. Only show that step to an address that could
-                          // actually pass it; everyone else gets the plans they
-                          // can buy right now.
-                          void chooseAcademicPlan(plan);
-                          return;
-                        }
-                        startCheckout(plan, plan.id === 'academic' ? academicToken : null);
-                      }}
-                      disabled={checkoutBusy || (eligibilityChecking && plan.id === 'academic')}
-                      aria-busy={checkout.phase === 'preparing'}
-                      className="flex flex-col rounded-lg border border-line bg-surface-2 p-4 text-left transition-colors hover:border-accent-line hover:bg-accent-soft disabled:cursor-not-allowed disabled:opacity-55"
-                    >
-                      <span className="flex items-baseline justify-between gap-2">
-                        <span className="text-sm font-semibold text-fg">{plan.name}</span>
-                        <span className="whitespace-nowrap text-sm tabular-nums text-fg">
-                          ₹{plan.price_inr.toLocaleString('en-IN')}
-                          <span className="text-xs font-normal text-fg-subtle">
-                            {plan.period_days === 0 || plan.id.startsWith('lab_pilot_') ? ' once' : '/mo'}
-                          </span>
-                        </span>
-                      </span>
-                      {plan.tag && (
-                        <span className="mt-1 block text-xs text-fg-subtle">{plan.tag}</span>
-                      )}
-                      <ul className="mt-3 flex-1 space-y-1">
-                        {plan.features.map((f) => (
-                          <li key={f} className="flex gap-1.5 text-xs text-fg-muted">
-                            <CheckIcon className="mt-px h-3.5 w-3.5 shrink-0 text-accent" />
-                            {f}
-                          </li>
-                        ))}
-                      </ul>
-                      <span
-                        className={cx(
-                          'mt-4 block w-full rounded-md border py-2 text-center text-sm font-medium',
-                          checkoutBusy
-                            ? 'border-line text-fg-subtle'
-                            : 'border-accent text-accent'
-                        )}
-                      >
-                        {checkoutBusy
-                          ? 'Opening checkout…'
-                          : `Pay ₹${plan.price_inr.toLocaleString('en-IN')}`}
-                      </span>
-                    </button>
-                  ))}
-              </div>
-
-              {error && <p className={note('warning')}>{error}</p>}
-
-              {/* Shown when the Academic plan was declined on the address. The
-                  grid is still on screen, so the plans they can buy are one
-                  click away — this is not a dead end. */}
-              {academicPlanNote && (
-                <div className={cx(note('warning'), 'space-y-2')}>
-                  <p>{academicPlanNote}</p>
-                  <p className="text-fg-muted">
-                    The Academic plan is reserved for verified institutional
-                    addresses. Choose Starter or Professional above to upgrade
-                    now.{' '}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAcademicPlanNote(null);
-                        beginAcademicVerification();
-                      }}
-                      className="link"
-                    >
-                      I have an academic address
-                    </button>
-                  </p>
-                </div>
-              )}
-            </div>
-          )}
+          {view === 'plans' && comparison}
 
           {view === 'account' && !signedIn && authView === 'forgot' && (
             <form onSubmit={submitForgot} className="max-w-sm space-y-4">
@@ -1182,7 +1158,7 @@ export default function AccountPanel({
                     {entitlement?.plan_name}
                   </dd>
                   <dd className="mt-1 text-xs text-fg-muted tabular-nums">
-                    {used} of {limit || '∞'} searches used
+                    {used} of {limit} searches used
                   </dd>
                 </div>
                 <div className="rounded-lg border border-line bg-surface-2 px-4 py-3">
@@ -1191,15 +1167,15 @@ export default function AccountPanel({
                     {entitlement?.analyst_used ?? 0}
                     <span className="text-sm font-normal text-fg-subtle">
                       {' '}
-                      / {entitlement?.analyst_limit || '∞'}
+                      / {entitlement?.analyst_limit ?? 'Unavailable'}
                     </span>
                   </dd>
                   {entitlement?.period_end && (
                     <dd className="mt-1 text-xs text-fg-muted">
                       {entitlement.plan === 'single'
                         ? 'No monthly renewal — your search never expires'
-                        : entitlement.plan.startsWith('lab_pilot_') ? `Expires ${new Date(entitlement.period_end).toLocaleDateString()} · No automatic renewal`
-                        : `Renews ${new Date(entitlement.period_end).toLocaleDateString()}`}
+                        : entitlement.plan !== 'free' ? `Expires ${new Date(entitlement.period_end).toLocaleDateString()} · No automatic renewal`
+                        : `Free quota resets ${new Date(entitlement.period_end).toLocaleDateString()}`}
                     </dd>
                   )}
                 </div>
@@ -1315,7 +1291,7 @@ export default function AccountPanel({
                   }}
                   className={btnPrimary}
                 >
-                  Upgrade plan
+                  View plans
                 </button>
                 <button onClick={signOut} className={btnSecondary}>
                   Sign out
@@ -1336,7 +1312,7 @@ export default function AccountPanel({
   // and appear hidden behind the page content.
   return (
     <>
-      {trigger}
+      {pricingPage ? comparison : trigger}
       {mounted && modal ? createPortal(modal, document.body) : null}
     </>
   );

@@ -18,7 +18,7 @@ Watch the captioned walkthrough in Resources. It shows Aspirin and Tubulin searc
 
 ## Account and usage
 
-Sign in to run a metered search and save private selections. Use the account panel for your current plan, usage and available purchases. Check the displayed terms before paying. An academic verification request is separate from buying a plan. If a payment is pending, check its status before trying again.
+Sign in to run a metered search and save private selections. Open Pricing to compare available plans. The account panel shows usage. Paid access ends after 30 days without automatic renewal, except Single Search which has no expiry. Check the displayed terms before paying. An academic verification request is separate from buying a plan. If a payment is pending, check its status before trying again.
 
 > Use public identifiers. A search sends your query to external data providers. The walkthrough on Resources uses public examples with shortened waits.
 
@@ -33,11 +33,17 @@ Sign in to run a metered search and save private selections. Use the account pan
 5. Open **Structures**. For Aspirin, check the molecular structure against CHEMBL25. Treat a name as a starting point. Keep salts, parents and stereoisomers separate.
 6. Open **Evidence**, then **Network**. Inspect a node and its neighbours. A connection alone cannot establish biochemical activity.
 
+## Confirm identity when prompted
+
+A name can match several structures or species. Compare ChEMBL IDs and available accessions, species, parent IDs and structures. Checking identities again does not spend a credit. Choose a specific result to start one search. A partial candidate list cannot exclude other identities. The recorded walkthrough predates this step.
+
 ## Example B · Tubulin
 
 Select **Protein**, enter **Tubulin** and choose two hops. Open **Evidence** and choose a target and organism when multiple identities appear. Check the accession, chain and species. A label of **Species unavailable** leaves the organism unresolved. Try a narrower identifier if the available records cannot answer your question.
 
 ## Read coverage before drawing conclusions
+
+Use **Export current view** in Overview for all filtered scored compounds in table order. The full workbook remains separate.
 
 Expand **Source coverage** for first-hop connector outcomes and available warnings. A returned record does not establish complete retrieval. Distinguish an explicit zero result from a timeout, unavailable service, skipped connector or unknown status. A connector can also return no rows without confirming whether its upstream lookup succeeded.
 

@@ -151,20 +151,12 @@ COMPOUND:CHEMBL111,TARGET:EGFR,INHIBITS,IC50,2.1,nM,
         self.assertEqual(result["targets"][0]["name"], "TARGET:EGFR")
         self.assertAlmostEqual(result["targets"][0]["best"]["pchembl"], 8.68, places=2)
 
-    def test_ip_green_when_newest_patent_is_old(self):
-        result = decision.ip_status(self.nodes, self.edges, now_year=2098)
-        self.assertEqual(result["status"], "green")
-        self.assertIn("lapsed", result["reason"])
-
-    def test_ip_yellow_inside_two_year_window(self):
-        # WO202411111 -> 2024; 2024 + 20 = 2044. remaining(2042) = 2 -> yellow.
-        result = decision.ip_status(self.nodes, self.edges, now_year=2042)
-        self.assertEqual(result["status"], "yellow")
-
-    def test_ip_red_when_active_protection(self):
-        # remaining(2039) = 5, outside the 2-year window -> red.
-        result = decision.ip_status(self.nodes, self.edges, now_year=2039)
-        self.assertEqual(result["status"], "red")
+    def test_document_age_never_decides_legal_status(self):
+        for year in (2039,2042,2098):
+            result = decision.ip_status(self.nodes, self.edges, now_year=year)
+            self.assertEqual(result["status"],"documents_found")
+            self.assertIn("unknown",result["reason"])
+            self.assertNotIn("lapsed",result["reason"])
 
     def test_future_publication_years_are_not_parsed(self):
         # A year after the current calendar date cannot be a publication year;
@@ -460,7 +452,7 @@ class DecisionEndpoint(unittest.TestCase):
         body = res.json()
         self.assertEqual(body["search_id"], "ab12cd34")
         self.assertEqual(body["feasibility"]["grade"], "B")
-        self.assertEqual(body["ip"]["status"], "red")  # WO2099111 vs real now-year
+        self.assertEqual(body["ip"]["status"], "documents_found")
         self.assertIn("dark_literature", body)
         self.assertIn("vendors", body)
         # Toxicity is real data now, not a limitation note: this fixture graph

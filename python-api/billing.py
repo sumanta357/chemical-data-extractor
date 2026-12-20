@@ -75,8 +75,8 @@ PLANS: dict[str, dict] = {
         "analyst_messages": 5,
         "period_days": 30,
         "features": [
-            "3 knowledge graph searches per month",
-            "Full graph exploration and download of 2 export formats",
+            "3 searches every 30 days",
+            "Graph exploration and available run downloads",
             "5 AI analyst messages",
         ],
     },
@@ -108,8 +108,8 @@ PLANS: dict[str, dict] = {
         "period_days": 30,
         "tag": "For students and academic labs",
         "features": [
-            "30 searches per month",
-            "All 16 export formats including Neo4j Cypher and RDF",
+            "30 searches per 30 days",
+            "Graph and workbook downloads where available",
             "100 AI analyst messages",
         ],
     },
@@ -123,8 +123,8 @@ PLANS: dict[str, dict] = {
         "period_days": 30,
         "tag": "For working researchers",
         "features": [
-            "50 searches per month",
-            "All 16 export formats",
+            "50 searches per 30 days",
+            "Available research downloads",
             "250 AI analyst messages",
             "Priority support",
         ],
@@ -137,10 +137,10 @@ PLANS: dict[str, dict] = {
         "searches": 300,
         "analyst_messages": 1500,
         "period_days": 30,
-        "tag": "For R&D teams",
+        "tag": "For individual researchers",
         "features": [
-            "300 searches per month",
-            "All export formats + enriched Excel and structure images",
+            "300 searches per 30 days",
+            "Available Excel and structure files",
             "1,500 AI analyst messages",
             "Individual research searches",
         ],
@@ -155,7 +155,7 @@ PLANS: dict[str, dict] = {
         "period_days": 30,
         "tag": "High volume",
         "features": [
-            "3,000 searches per month",
+            "3,000 searches per 30 days",
             "Everything in Professional",
             "10,000 AI analyst messages",
         ],
@@ -343,8 +343,7 @@ def entitlement_for(user: Optional[dict]) -> dict:
 
     # Searches in flight count against the allowance. They are only added to
     # `searches_used` on completion, so without this a user could start far
-    # more than their quota in parallel and the cap would never fire. Fail open
-    # on a database problem: an accounting hiccup must not block the product.
+    # more than their quota in parallel. Reject requests when pending usage is unknown.
     inflight = 0
     try:
         inflight = billing_store.count_inflight_searches(user["id"], user.get("period_start"))
@@ -356,6 +355,7 @@ def entitlement_for(user: Optional[dict]) -> dict:
 def quota_snapshot(user, plan, inflight):
     """Read-only calculation shared by account and owner views."""
     searches_used = user["searches_used"] + inflight
+    ai_limit = plan["analyst_messages"] + (user.get("single_ai_balance") or 0)
     return {
         "signed_in": True,
         "user_id": user["id"],
@@ -368,9 +368,9 @@ def quota_snapshot(user, plan, inflight):
         "searches_limit": plan["searches"],
         "searches_used": searches_used,
         "searches_remaining": max(0, plan["searches"] - searches_used),
-        "analyst_limit": plan["analyst_messages"],
+        "analyst_limit": ai_limit,
         "analyst_used": user["analyst_used"],
-        "analyst_remaining": max(0, plan["analyst_messages"] - user["analyst_used"]),
+        "analyst_remaining": max(0, ai_limit - user["analyst_used"]),
         "period_end": user["period_end"],
         "billing_enabled": BILLING_ENABLED,
         "auth_required": REQUIRE_AUTH,
@@ -399,7 +399,7 @@ def require_search_entitlement(request: Optional[Request]) -> tuple[Optional[dic
                 status_code=401,
                 detail={"message": "Sign in to run a search",
                         "code": "auth_required",
-                        "upgrade_url": "/#pricing"},
+                        "upgrade_url": "/pricing/"},
             )
         return None, ent
 
@@ -408,10 +408,10 @@ def require_search_entitlement(request: Optional[Request]) -> tuple[Optional[dic
             status_code=402,
             detail={
                 "message": (f"You have used all {ent['searches_limit']} searches on the "
-                            f"{ent['plan_name']} plan this month. Upgrade to keep searching."),
+                            f"{ent['plan_name']} plan. See Pricing for your next available purchase."),
                 "code": "quota_reached",
                 "plan": ent["plan"],
-                "upgrade_url": "/#pricing",
+                "upgrade_url": "/pricing/",
             },
         )
     return user, ent
@@ -432,7 +432,7 @@ def require_analyst_entitlement(request: Optional[Request]) -> Optional[dict]:
             status_code=401,
             detail={"message": "Sign in to use the AI analyst",
                     "code": "auth_required",
-                    "upgrade_url": "/#pricing"},
+                    "upgrade_url": "/pricing/"},
         )
     return user
 
@@ -555,8 +555,8 @@ def activate_for_payment(payment: dict) -> Optional[dict]:
             order["amount_paise"] != plan["amount_paise"] or payment.get("currency") != "INR"
             or payment.get("status") != "captured"):
         return None
-    if order.get("status") == "paid":
-        return user
+    if payment.get("status") != "captured":
+        return None
 
     # Amount and currency are checked here, at the one place every activation
     # path passes through — the browser's verify call, the webhook and the
@@ -592,26 +592,7 @@ def activate_for_payment(payment: dict) -> Optional[dict]:
             order["amount_paise"], plan["period_days"],
         )
         return None
-    is_new = billing_store.record_payment(
-        payment_id,
-        order_id,
-        user["id"],
-        order["plan"],
-        int(payment.get("amount") or order["amount_paise"]),
-        "captured",
-        payment.get("method"),
-        captured=True,
-    )
-
-    if not is_new:
-        # Replays must never resurrect an expired pilot or replace a later purchase.
-        return user
-
-    billing_store.set_order_status(order_id, "paid")
-    return billing_store.set_plan(
-        user["id"], plan["id"], plan["period_days"], "active",
-        payment_id, order["amount_paise"],
-    )
+    return billing_store.activate_capture(order, payment)
 
 
 def confirm_captured_payment(order_id: str, payment_id: str) -> Optional[dict]:
@@ -625,7 +606,7 @@ def confirm_captured_payment(order_id: str, payment_id: str) -> Optional[dict]:
     if payment.get("order_id") != order_id:
         raise RazorpayError("Payment does not belong to this order", 400)
     status = (payment.get("status") or "").lower()
-    if status not in ("captured", "authorized"):
+    if status != "captured":
         raise RazorpayError(f"Payment is not completed (status: {status or 'unknown'})", 400)
     order = billing_store.get_order(order_id)
     if order:
@@ -684,10 +665,8 @@ def reconcile_captured_payment(payment_id: str,
         LOG.warning("Reconcile refused: payment %s belongs to another account", payment_id)
         return None, payment
 
-    owner = billing_store.get_user_by_id(order["user_id"])
-    if owner and owner["plan"] == order["plan"] and owner["plan_status"] == "active":
-        return None, payment   # already credited
-
+    if order["status"] == "paid":
+        return None, payment
     return activate_for_payment(payment), payment
 
 
@@ -718,11 +697,13 @@ def reconcile_latest_order(user: Optional[dict], max_age_hours: int = 24) -> Opt
         return None
 
     try:
-        order = rzp_request("GET", f"/orders/{row['order_id']}")
+        order = rzp_request("GET", f"/orders/{row['order_id']}/payments")
     except RazorpayError:
         return None
 
-    for payment in (order or {}).get("payments") or []:
+    for payment in (order or {}).get("items") or []:
+        if payment.get("order_id") != row["order_id"]:
+            continue
         if (payment.get("status") or "").lower() == "captured":
             payload = dict(payment)
             payload["order_id"] = row["order_id"]
@@ -734,4 +715,4 @@ def downgrade_for_refund(payment_id: str) -> Optional[dict]:
     payment = billing_store.get_payment(payment_id)
     if not payment or not payment.get("user_id"):
         return None
-    return billing_store.set_plan(payment["user_id"], "free", 30, "refunded")
+    return billing_store.refund_capture(payment["user_id"], payment_id)

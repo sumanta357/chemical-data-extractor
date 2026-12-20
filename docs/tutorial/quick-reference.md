@@ -6,11 +6,12 @@
 
 1. Sign in. Choose a task. Use Ligand for Aspirin or Protein for Tubulin. Use a precise identifier when possible.
 2. Open Advanced. One hop finds direct neighbours. Two follows their links. More depth can add noise and time. Coverage varies.
-3. Run search sends the query to external sources. Use public terms. Review Source coverage when complete. Unknown, skipped and failed lookups cannot establish absence.
+3. If prompted, confirm the exact identity and species. Identity checks are free. Run search sends the query to external sources. Use public terms. Review Source coverage when complete. Unknown, skipped and failed lookups cannot establish absence.
 
 ## Check before comparing
 
 - **Overview** — Sort compounds. Open a name for properties and identifiers. In Structures check salt, parent and stereochemistry.
+- **Overview** — Sort and choose Export current view for all filtered table rows. Keep the full workbook for all retrieved relations.
 - **Evidence** — Choose the target and species. Match assay ID, format, class and endpoint. Check the protocol, raw unit, qualifier and citation. Keep bounds and exact results separate.
 - **Network** — Inspect links and direction. Pathways shows associations. Patents lists retrieved documents and search links. Neither establishes efficacy.
 

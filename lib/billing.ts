@@ -247,6 +247,7 @@ export const verifyPayment = (payload: {
 export const paymentStatus = (paymentId: string) =>
   api(`/api/billing/payment-status/${encodeURIComponent(paymentId)}`) as Promise<{
     payment_id: string;
+    recorded: boolean;
     status: string;
     plan: string | null;
     entitlement: Entitlement;

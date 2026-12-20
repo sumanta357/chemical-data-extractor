@@ -1,5 +1,7 @@
 # Workspace export review
 
+Historical report for the export change. The later pricing release adds a billing column and changes paid expiry. Follow [current billing notes](BILLING.md) before upgrading.
+
 Base c3e9717300514eb855f50f26ea4c3d0660c67ebd was six commits ahead of main 10eb1a5bfc7d3f481d28c859ae7bb091d895e84d when checked. Owner previously confirmed the latter clean build and reported no change. Running image, CPU, driver and owner remain independently unverified. This patch applies to the workspace branch. Review its six preceding commits separately before considering main. No draft branch merge, data migration, account creation or activation of pricing is required for this patch.
 
 ## Evidence matrix

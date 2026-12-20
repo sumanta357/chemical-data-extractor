@@ -139,31 +139,6 @@ function gradeTone(grade: string): string {
   return 'text-fg-muted';
 }
 
-function gradeBg(grade: string): string {
-  if (grade === 'A' || grade === 'B') return 'bg-success-soft border-success-line';
-  if (grade === 'C' || grade === 'D') return 'bg-warning-soft border-warning-line';
-  if (grade === 'F') return 'bg-danger-soft border-danger-line';
-  return 'bg-surface-2 border-line';
-}
-
-function ipTone(status: DecisionIntel['ip']['status']): string {
-  if (status === 'green') return 'text-success';
-  if (status === 'yellow') return 'text-warning';
-  // No records is not a green light; it gets the neutral tone, never a
-  // reassuring one.
-  if (status === 'insufficient_data') return 'text-fg-subtle';
-  return 'text-danger';
-}
-
-function ipLabel(status: DecisionIntel['ip']['status']): string {
-  if (status === 'insufficient_data') return 'No data';
-  // "green" means no patent in the graph is still inside its term. It is not
-  // freedom to operate, so the label must not read like a green light.
-  if (status === 'green') return 'No current patent';
-  if (status === 'yellow') return 'Check expiry';
-  return 'Patent found';
-}
-
 /** One line of a long PubChem statement, without cutting mid-word. */
 function shorten(text: string, max = 220): string {
   const clean = (text || '').trim();
@@ -986,41 +961,16 @@ function Overview({
   return (
     <div className="space-y-4">
       <div className="grid gap-2.5 sm:grid-cols-3">
-        <div className={cx('rounded-lg border px-3.5 py-3', gradeBg(intel.feasibility.grade))}>
-          <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-fg-subtle">
-            Potency grade
-          </p>
-          <p className={cx('mt-1 text-3xl font-semibold leading-none', gradeTone(intel.feasibility.grade))}>
-            {intel.feasibility.grade === 'N/A' ? '—' : intel.feasibility.grade}
-          </p>
-          <p className="mt-1.5 text-[11px] leading-snug text-fg-muted">
-            {intel.feasibility.label ?? 'Not scored'}
-            {intel.feasibility.median_pchembl != null &&
-              ` · median pChEMBL ${intel.feasibility.median_pchembl}`}
-            {intel.feasibility.evidence_count != null &&
-              ` · ${evidenceWord(intel.feasibility.evidence_count)}`}
-            {intel.feasibility.low != null && intel.feasibility.high != null &&
-              ` · range ${intel.feasibility.low}–${intel.feasibility.high}`}
-          </p>
-          {intel.feasibility.grade === 'N/A' && (
-            <p className="mt-1.5 text-[11px] leading-snug text-fg-subtle">
-              {intel.feasibility.median_pchembl != null
-                ? ''
-                : 'No scored affinity measurement is in scope. % inhibition and censored values (>, <) are not graded. Clear the filter, lower the minimum pChEMBL, or check the assay sources in the evidence file.'}
-            </p>
-          )}
-        </div>
-
         <div className="rounded-lg border border-line bg-surface px-3.5 py-3">
-          <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-fg-subtle">
-            Patent signal
-          </p>
-          <p className={cx('mt-1 text-2xl font-semibold leading-none', ipTone(intel.ip.status))}>
-            {ipLabel(intel.ip.status)}
-          </p>
-          <p className="mt-1.5 text-[11px] leading-snug text-fg-muted">{intel.ip.reason}</p>
+          <p className="text-xs text-fg-muted">Compounds with numeric measurements</p>
+          <p className="mt-1 text-2xl font-semibold">{intel.feasibility.scored_compounds}</p>
+          <p className="mt-2 text-xs text-fg-muted">Compare one target, organism, assay and endpoint in Evidence. Summary values can mix conditions.</p>
         </div>
-
+        <div className="rounded-lg border border-line bg-surface px-3.5 py-3">
+          <p className="text-xs text-fg-muted">Patent documents in scope</p>
+          <p className="mt-1 text-2xl font-semibold">{intel.ip.patents.length}</p>
+          <p className="mt-2 text-xs text-fg-muted">{intel.ip.reason}</p>
+        </div>
         <div className="rounded-lg border border-line bg-surface px-3.5 py-3">
           <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-fg-subtle">
             Prior-art overlap
@@ -1051,7 +1001,7 @@ function Overview({
       <div className="rounded-lg border border-line bg-surface-2 p-3.5">
         <SectionHead
           title="Compounds in scope"
-          detail="One grade per compound and target: median pChEMBL, independent measurements, low–high range. Summary medians can mix assay contexts. Compare like assays in Evidence."
+          detail="Descriptive summaries only. A median or letter grade across assays cannot establish relative potency."
         />
         {intel.feasibility.compounds.length ? <>
           <p className="my-2 text-xs text-fg-muted">Select a name for structure and properties. Summary grades are descriptive. Check assay comparability in Evidence.</p>
@@ -1546,7 +1496,7 @@ function SourceCoverage({id}:{id:string}){
   const partial=sources?.some(x=>/partial|incomplete|unavailable|timeout|failed|interrupted/i.test(x));
   return <details className="text-xs text-fg-muted"><summary className="cursor-pointer font-semibold">
     Source coverage · {sources===undefined?'Checking…':!sources.length?'Unknown':partial?'Partial · inspect warnings':'Inspect retrieved records'}</summary>
-    <p>First-hop connector outcomes and available warnings. Missing statuses are unknown. No records returned does not establish absence.</p>
+    <p>First-hop connector outcomes and available warnings. Missing statuses are unknown. For partial results, inspect Run details and save your receipt. Check the source directly or retry with an exact ID. A new search uses a credit.</p>
     <ul className="my-2 space-y-1">{outcomes?.map(x => <li key={x}>{x}</li>)}</ul>
     {skipped.length > 0 && (
       <details>

@@ -11,9 +11,11 @@ const guides = [
 ];
 
 const questions = [
-  ['Which Excel file should I use?', 'Download enriched_data.xlsx for the full run available on your plan. Evidence filters leave it unchanged. Download saved shortlist · Excel for your saved rows and citations. Export cohort + manifest adds a record of inclusion and exclusion decisions.'],
+  ['How do I confirm an identity?', 'The recording predates the identity chooser. When prompted, compare the ChEMBL ID, organism, accessions and available structure. Choose once to start the search. Checking identities again is free.'],
+  ['What does a plan include?', 'Open Pricing to compare search and AI allowances. A Single Search has no expiry. Time-limited paid plans end after 30 days without automatic renewal.'],
+  ['Which Excel file should I use?', 'Use Overview → Export current view for all filtered, scored compounds in the displayed order. Download enriched_data.xlsx for the complete run. Evidence filters leave it unchanged. Download saved shortlist · Excel for your saved rows and citations. Export cohort + manifest adds a record of inclusion and exclusion decisions.'],
   ['Can I compare two IC50 values?', 'First match the exact target, species, assay ID, class, format and endpoint. Check the original protocol and qualifiers. A shared unit alone is insufficient. Keep bounds such as <10 nM separate from exact values.'],
-  ['What if a source is missing?', 'Expand Source coverage. A timeout, an unqueried source and a completed lookup with zero records mean different things. Older runs may have unknown coverage. Retry with an exact identifier before drawing conclusions.'],
+  ['What if a source is missing?', 'Expand Source coverage. A timeout, an unqueried source and a completed lookup with zero records mean different things. Older runs may have unknown coverage. Check the source and save the run receipt first. A new search uses a credit.'],
   ['How do I keep a run?', 'Open Run details, then Research notebook. Save a private project and notes, and download the JSON run record alongside your files. Local exports normally expire after 24 hours and may be removed earlier. History and notes do not preserve the files.'],
   ['What information leaves the workspace?', 'Search sends your query to data providers. Review the prompt and query context before confirming an AI request. Starting the optional Europe PMC lookup sends the search term there. Keep confidential data out of these requests.'],
 ];

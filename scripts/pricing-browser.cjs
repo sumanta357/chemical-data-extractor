@@ -1,0 +1,55 @@
+// Offline Chromium QA. Run against the disposable pilot fixture only.
+const {chromium}=require('./core');
+const assert=require('node:assert/strict');
+const site='http://127.0.0.1:10000';
+(async()=>{
+ const browser=await chromium.launch({executablePath:'/qa/browser/chrome-linux/headless_shell',args:['--disable-dev-shm-usage']});
+ try {
+  for (const width of [390,1360]) for(const colorScheme of ['light','dark']){
+   const page=await browser.newPage({viewport:{width,height:900},colorScheme});
+   page.setDefaultTimeout(10000);
+   const errors=[];
+   page.on('pageerror',e=>errors.push(e.name));
+   await page.route('**/*',r=>r.request().url().startsWith(site+'/')?r.continue():r.abort());
+   await page.goto(site+'/');
+   const pricing=page.getByRole('link',{name:'Pricing',exact:true}).first();
+   await pricing.focus();
+   await page.keyboard.press('Enter');
+   await page.waitForURL('**/pricing/');
+   await page.getByText('Lab Pilot',{exact:true}).first().waitFor();
+   const text=await page.locator('main').innerText();
+   for(const label of ['Free','Single Search','₹49','₹2,999','Not included','No automatic renewal','onboarding call']) assert.ok(text.includes(label),label);
+   assert.ok(!text.includes('Professional'));
+   assert.equal(await page.locator('article').count(),3);
+   assert.equal(await page.locator('article').last().locator('dd').first().innerText(),'7');
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+   await page.screenshot({path:'/out/pricing-'+width+'-'+colorScheme+'.png',fullPage:true});
+   const free=page.getByRole('button',{name:'Create free account'}).first();
+   await free.focus();
+   await page.keyboard.press('Enter');
+   await page.getByRole('dialog').waitFor();
+   await page.keyboard.press('Escape');
+   await page.getByRole('dialog').waitFor({state:'hidden'});
+   assert.ok(await free.evaluate(el=>el===document.activeElement));
+   await page.goto(site+'/#pricing');
+   await page.waitForURL('**/pricing/');
+   await page.getByText('Lab Pilot',{exact:true}).first().waitFor();
+   await page.goto(site+'/reset-password/?error=expired');
+   await page.getByRole('alert').first().waitFor();
+   assert.equal(await page.locator('input[type=password]').count(),0);
+   await page.goto(site+'/admin/academics/');
+   await page.getByText('Owner session required.',{exact:false}).waitFor();
+   assert.equal(await page.locator('table').count(),0);
+   await page.goto(site+'/');
+   const video=page.locator('video').first();
+   await video.focus();
+   await page.keyboard.press('Space');
+   await page.waitForFunction(()=>document.querySelector('video')?.currentTime>0.1);
+   await video.evaluate(v=>{v.pause();v.textTracks[0].mode='showing'});
+   await page.waitForFunction(()=>document.querySelector('video').textTracks[0].cues?.length===25);
+   assert.deepEqual(errors,[]);
+   console.log('PASS',width,colorScheme,'pricing, keyboard, recovery denial, Academy denial, film and captions');
+   await page.close();
+  }
+ } finally {await browser.close()}
+})().catch(e=>{console.error(e.message.slice(0,350));process.exitCode=1});

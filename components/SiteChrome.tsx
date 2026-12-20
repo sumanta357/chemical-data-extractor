@@ -71,6 +71,7 @@ export function SiteHeader({ current, nav, accountSlot }: HeaderProps) {
               </Link>
             </nav>
             <span aria-hidden className="hidden h-5 w-px bg-line md:block" />
+            <Link href="/pricing/" className="shrink-0 rounded-md px-1 py-2 text-sm font-semibold text-accent hover:underline">Pricing</Link>
             <ThemeToggle />
             {accountSlot}
           </div>

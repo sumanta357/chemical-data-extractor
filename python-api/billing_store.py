@@ -178,6 +178,7 @@ POSTGRES_INDEX_DDL = INDEX_DDL
 # Academic profile: added after the first release, so on a database that
 # already has a `users` table these are applied as idempotent ALTERs.
 PROFILE_COLUMNS = {
+    "single_ai_balance": "INTEGER NOT NULL DEFAULT 0",
     "email_verified_at": "TEXT",
     "supabase_user_id": "TEXT",
     "academic_email": "TEXT",
@@ -624,35 +625,107 @@ def increment_counters(user_id: int, searches: int = 0, analyst: int = 0) -> Non
     )
 
 
-def reset_period_if_due(user: dict) -> dict:
-    """Roll the usage window over when the billing period has elapsed."""
+def has_paid_access(user):
+    return user["plan"] != "free" and not (
+        user["plan"] == "single" and user["searches_used"] >= 1)
+
+
+def _transition(user_id, purchase=None, refunded=False):
+    """Lock the account first, then the order. Preserve overlapping captures in FIFO order."""
+    from billing import stored_plan
+    now = _now()
+    stamp = _iso(now)
+    with db.billing_transaction() as (sql, lock):
+        user = dict(sql("SELECT * FROM users WHERE id=?" + lock, (user_id,)).fetchone())
+        if purchase:
+            order, payment = purchase
+            oid, pid = order["order_id"], payment["id"]
+            locked = dict(sql("SELECT * FROM orders WHERE order_id=? AND user_id=?" + lock,
+                              (oid,user_id)).fetchone())
+            if any(locked[k] != order[k] for k in ("plan","amount_paise","currency")):
+                raise ValueError("Order changed")
+            previous = sql("SELECT order_id,status FROM payments WHERE payment_id=?", (pid,)).fetchone()
+            if previous and (previous["order_id"] != oid or previous["status"] != "captured"):
+                return None
+            if locked["status"] == "paid":
+                return user if previous else None
+            if not previous:
+                sql("""INSERT INTO payments(payment_id,order_id,user_id,plan,amount_paise,status,method,captured_at,created_at)
+                       VALUES(?,?,?,?,?,'captured',?,?,?)""",
+                    (pid,oid,user_id,order["plan"],order["amount_paise"],payment.get("method"),stamp,stamp))
+            sql("UPDATE orders SET status='paid' WHERE order_id=?", (oid,))
+            sql("""INSERT INTO subscriptions(user_id,plan,status,razorpay_payment_id,amount_paise,started_at,created_at)
+                   VALUES(?,?,'queued',?,?,?,?)""",
+                (user_id,order["plan"],pid,order["amount_paise"],stamp,stamp))
+
+        end = datetime.fromisoformat(user["period_end"])
+        if end.tzinfo is None:
+            end = end.replace(tzinfo=timezone.utc)
+        expired = user["plan"] != "single" and now >= end
+        if has_paid_access(user) and not expired:
+            return user
+        pending = sql("""SELECT id,plan FROM subscriptions WHERE user_id=? AND status='queued'
+                         ORDER BY id LIMIT 1""", (user_id,)).fetchone()
+        if not pending and not expired:
+            return user
+        plan = stored_plan(pending["plan"] if pending else "free")
+        if pending and plan["id"] != pending["plan"]:
+            raise ValueError("Unknown queued plan")
+        until = _iso(_period_end(now, plan["period_days"]))
+        if pending:
+            sql("UPDATE subscriptions SET status='active',started_at=?,current_period_end=? WHERE id=?",
+                (stamp,until,pending["id"]))
+        # Consume carried credits first. Only the Single Search allowance is non-expiring.
+        balance = user.get("single_ai_balance") or 0
+        if user["plan"] == "single":
+            balance += stored_plan("single")["analyst_messages"]
+        sql("""UPDATE users SET plan=?,plan_status=?,period_start=?,period_end=?,
+               searches_used=0,analyst_used=0,single_ai_balance=? WHERE id=?""",
+            (plan["id"],"refunded" if refunded and not pending else "active",stamp,until,max(0,balance-user["analyst_used"]),user_id))
+        return dict(sql("SELECT * FROM users WHERE id=?", (user_id,)).fetchone())
+
+
+def refund_capture(uid, pid):
+    """A delayed refund may refer to an older or still queued purchase."""
+    with db.billing_transaction() as (sql,lock):
+        user = dict(sql("SELECT * FROM users WHERE id=?"+lock,(uid,)).fetchone())
+        purchase = sql("SELECT id,status,plan FROM subscriptions WHERE user_id=? AND razorpay_payment_id=? ORDER BY id DESC LIMIT 1",
+                       (uid,pid)).fetchone()
+        if not purchase or purchase["status"] not in ("active","queued"):
+            return user
+        sql("UPDATE subscriptions SET status='refunded' WHERE id=?", (purchase["id"],))
+        sql("UPDATE payments SET status='refunded' WHERE payment_id=?", (pid,))
+        latest = sql("SELECT id FROM subscriptions WHERE user_id=? AND current_period_end IS NOT NULL ORDER BY started_at DESC,id DESC LIMIT 1",
+                     (uid,)).fetchone()
+        if (purchase["status"] == "queued" or not latest or latest["id"] != purchase["id"]
+                or user["plan"] != purchase["plan"]):
+            return user
+        stamp = _iso()
+        sql("""UPDATE users SET plan='free',plan_status='refunded',period_start=?,period_end=?,
+               searches_used=0,analyst_used=0,single_ai_balance=? WHERE id=?""",
+            (stamp,stamp,max(0,(user.get("single_ai_balance") or 0)-user["analyst_used"]),uid))
+    return _transition(uid, refunded=True)
+
+
+def activate_capture(order, payment):
+    return _transition(order["user_id"], (order,payment))
+
+
+def reset_period_if_due(user):
     if not user:
         return user
-    try:
+    if user["plan"] == "single":
+        if user["searches_used"] < 1 or not db.query_one(
+                "SELECT id FROM subscriptions WHERE user_id=? AND status='queued' LIMIT 1",(user["id"],)):
+            return user
+    else:
         end = datetime.fromisoformat(user["period_end"])
-    except (KeyError, TypeError, ValueError):
-        return user
-    if end.tzinfo is None:
-        end = end.replace(tzinfo=timezone.utc)
-    if _now() >= end:
-        now = _now()
-        if user["plan"].startswith("lab_pilot_"):
-            db.execute("""UPDATE users SET plan='free', plan_status='active',
-                       period_start=?, period_end=?, searches_used=0, analyst_used=0
-                       WHERE id=? AND plan=? AND period_end=?""",
-                       (_iso(now), _iso(now+timedelta(days=30)), user["id"],
-                        user["plan"], user["period_end"]))
-            return get_user_by_id(user["id"])
-        db.execute(
-            """UPDATE users SET period_start = ?, period_end = ?, searches_used = 0,
-                   analyst_used = 0 WHERE id = ?""",
-            (_iso(now), _iso(now + timedelta(days=30)), user["id"]),
-        )
-        return get_user_by_id(user["id"])
-    return user
+        if end.tzinfo is None:
+            end = end.replace(tzinfo=timezone.utc)
+        if _now() < end:
+            return user
+    return _transition(user["id"])
 
-
-# ── Search ownership ─────────────────────────────────────────────────────────
 
 def set_search_owner(search_id: str, user_id: int) -> None:
     db.run(

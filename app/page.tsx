@@ -60,6 +60,14 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
     return ()=>{live=false};
   },[viewer?.user_id,viewer?.signed_in]);
   const [task, setTask] = useState('Explore');
+  useEffect(()=>{
+    const pricingRedirect = () => {
+      if (window.location.hash === '#pricing') window.location.replace('/pricing/');
+    };
+    pricingRedirect();
+    window.addEventListener('hashchange',pricingRedirect);
+    return () => window.removeEventListener('hashchange',pricingRedirect);
+  }, []);
   const [accountOpen, setAccountOpen] = useState(false);
   const updateViewer = useCallback((next: Entitlement) => {
     changeOwner(next.signed_in ? String(next.user_id ?? 'authenticated') : null);
@@ -229,7 +237,7 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
     void poll();
   }, [stopPolling]);
 
-  type Identity = {id:string; kind:string; name:string; species?:string; smiles?:string; parent?:string};
+  type Identity = {accessions?:string[];id:string; kind:string; name:string; species?:string; smiles?:string; parent?:string};
   const [choice, choose] = useState<{query:string; kind:string; hops:number; options:Identity[]; status:string} | null>(null);
   const submitting = useRef(false);
   const handleSearch = useCallback(
@@ -259,7 +267,7 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
           if (!check.ok) throw new Error('Identity check unavailable. Retry or use an exact identifier.');
           const {options,status} = await check.json();
           if (requestSeq !== requestSeqRef.current) return;
-          if (options.length > 1 || status.includes('unavailable')) {
+          if (options.length > 1 || status !== 'checked') {
             choose({query,kind:queryType,hops,options,status});
             setIsRunning(false);
             return;
@@ -479,14 +487,15 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
               <SearchForm task={task} onSearch={handleSearch} isRunning={isRunning} />
               {choice && <section className="panel p-4 space-y-3 break-words">
                 <h2 role="status" className="font-semibold">Confirm {choice.query} · {choice.hops} hops</h2>
-                <p className="text-sm">ChEMBL · {choice.status}. Exact names and synonyms from the first 25 candidates per type. Choose one to run one search. No credit used yet.</p>
+                <p className="text-sm">ChEMBL · {choice.status}. Matching names and synonyms from up to 75 candidates per type. Check species and structure. Choose one to run one search. No credit used yet.</p>
                 {choice.options.map(o=><button key={o.kind+o.id} className="block w-full text-left text-sm text-accent underline"
                   onClick={()=>handleSearch(o.id,o.kind,choice.hops,true)}>
                   {o.kind} · {o.name} · {o.id} · {o.kind==='protein' ? o.species || 'Species unavailable' : o.smiles || 'Structure unavailable'}
-                  {o.parent && ' · Parent '+o.parent}
+                  {o.parent && ' · Parent '+o.parent}{o.accessions?.length ? ' · '+o.accessions.join(', ') : ''}
                 </button>)}
-                {choice.status.includes('unavailable') && <button className="block text-accent underline"
-                  onClick={()=>handleSearch(choice.query,choice.kind,choice.hops,true)}>Run original query without confirmation</button>}
+                {choice.status !== 'checked' && <button className="block text-accent underline"
+                  onClick={()=>handleSearch(choice.query,choice.kind,choice.hops,true)}>Run broad query · identity unresolved</button>}
+                <button className="block underline" onClick={()=>handleSearch(choice.query,choice.kind,choice.hops)}>Check identities again · no credit</button>
                 <button className="block underline" onClick={()=>choose(null)}>Cancel</button>
               </section>}
               <details className="panel p-3"><summary className="cursor-pointer text-sm font-semibold">AI analyst</summary><AIAssistant
@@ -510,6 +519,7 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
                 <p className="text-xs text-fg-muted">Coverage varies by source.</p>
               <div className="mt-5 border-t border-line pt-4">
                 <h3 className="font-semibold">Watch a two-hop search</h3>
+                <p className="my-2 text-xs text-fg-muted">If the identity chooser appears, check the source ID, species and structure before running. This step may differ from the recording.</p>
                 <p className="my-2 text-xs text-fg-muted">
                   1 · Aspirin ligand search &nbsp; 2 · Tubulin protein search
                   <br />Recorded locally with public examples. Search waits shortened.

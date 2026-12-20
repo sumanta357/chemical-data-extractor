@@ -342,7 +342,7 @@ def academy_users(request: Request, filters: dict[str,str], limit:int=Query(25,g
         args.extend(["%"+q+"%",q])
     where = (" WHERE "+" AND ".join(predicates)) if predicates else ""
     total = store.query_one("SELECT COUNT(*) AS n FROM users"+where,tuple(args))["n"]
-    users = store.query_all("""SELECT id,email,name,plan,plan_status,period_start,period_end,
+    users = store.query_all("""SELECT id,email,name,plan,plan_status,period_start,period_end,single_ai_balance,
         searches_used,analyst_used,email_verified_at FROM users"""+where+
         " ORDER BY id DESC LIMIT ? OFFSET ?", tuple(args)+(limit,offset))
     if not users:
@@ -428,11 +428,8 @@ async def create_order(payload: CreateOrderRequest, request: Request):
                             detail="Payments are not configured on this server yet")
 
     plan = billing.get_plan(payload.plan)
-    if billing.pilot_mode() or user["plan"].startswith("lab_pilot_"):
-        current = billing.entitlement_for(user)
-        if current["plan"] != "free" and not (
-                current["plan"] == "single" and user["searches_used"] >= 1):
-            raise HTTPException(409, "Existing paid access must be used or expire first")
+    if billing_store.has_paid_access(billing_store.reset_period_if_due(user)):
+        raise HTTPException(409, "Use your existing search credit or wait for your paid period to finish.")
     if plan["amount_paise"] <= 0:
         raise HTTPException(status_code=400, detail="The free plan does not require payment")
 
@@ -458,6 +455,8 @@ async def create_order(payload: CreateOrderRequest, request: Request):
         LOG.warning("Order creation failed for plan %s: %s", plan["id"], exc)
         raise HTTPException(status_code=exc.status_code or 502, detail=str(exc))
 
+    if order.get("amount") != plan["amount_paise"] or order.get("currency","INR") != "INR":
+        raise HTTPException(502, "Checkout amount could not be verified")
     billing_store.create_order(
         order["id"], user["id"], plan["id"], int(order.get("amount", plan["amount_paise"])),
         receipt,
@@ -499,6 +498,12 @@ async def verify_payment(payload: VerifyPaymentRequest, request: Request):
     if not updated:
         raise HTTPException(status_code=400, detail="Could not match this payment to a plan")
 
+    receipt = billing_store.db.query_one(
+        "SELECT status FROM subscriptions WHERE user_id=? AND razorpay_payment_id=?",
+        (updated["id"],payload.razorpay_payment_id))
+    if receipt and receipt["status"] == "queued":
+        return {"status":"queued", "message":"Payment saved. Your purchase starts after current access ends.",
+                "entitlement":billing.entitlement_for(updated)}
     return {
         "status": "active",
         "message": f"{billing.stored_plan(updated['plan'])['name']} plan is active.",
@@ -563,8 +568,8 @@ async def webhook(request: Request):
 
     if event_type == "payment.captured" and payload_entity.get("id"):
         payment_id = payload_entity["id"]
-        if billing_store.claim_webhook_event(f"payment.captured:{payment_id}", event_type):
-            billing.activate_for_payment(payload_entity)
+        # A failed transaction must remain retryable. The order lock handles replay.
+        billing.activate_for_payment(payload_entity)
 
     elif event_type == "payment.failed" and payload_entity.get("id"):
         payment_id = payload_entity["id"]
@@ -582,9 +587,7 @@ async def webhook(request: Request):
     elif event_type == "refund.processed":
         refund = (event.get("payload") or {}).get("refund", {}).get("entity", {})
         payment_id = refund.get("payment_id")
-        if payment_id and billing_store.claim_webhook_event(
-            f"refund.processed:{refund.get('id', payment_id)}", event_type
-        ):
+        if payment_id:
             billing.downgrade_for_refund(payment_id)
 
     return {"status": "ok"}

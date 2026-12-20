@@ -1,3 +1,23 @@
+## Pricing and purchase lifecycle on the review branch
+
+Open **/pricing/** on desktop or mobile. The workspace also redirects the old #pricing link. Razorpay checkout requires the existing server configuration. All paid purchases are one-time orders. Monthly labels in older material mean 30 days of access. No automatic renewal is offered. Existing paid access lasts through the recorded period end. A new purchase is blocked during active paid access or while a Single Search remains. At expiry the account returns to Free unless another captured order is queued. Single Search has no scheduled refill. Its unused AI allowance carries forward, consumed before later plan allowances.
+
+The launch catalogue stays off by default. PILOT_STOREFRONT=1 offers only Free and ₹49 Single Search unless LAB_PILOT_SEARCHES is a valid explicit integer from 1 through 9999. Only then is the ₹2,999 Lab Pilot displayed. This one-researcher 30-day offer includes a manually arranged onboarding call and zero new AI messages. Changing the catalogue does not cancel existing purchases. To revert, set PILOT_STOREFRONT=0 and recreate only the app using the existing launcher. Never roll back to a version that ignores queued purchases or pilot IDs while those records exist.
+
+### Upgrade and verification
+
+Back up the billing store and separate SEARCH_DB and exports before upgrade. The normal schema initializer adds users.single_ai_balance INTEGER NOT NULL DEFAULT 0, preserving existing rows and indexes. No historical usage is reconstructed. No search migration. Keep the column during rollback. An older build does not handle queued purchases, AI carryover or paid expiry correctly. Freeze purchases if rollback is necessary, preserve post-cutover writes and reconcile orders, payment IDs, subscription rows and counters before resuming.
+
+A captured order, payment, subscription and activation commit together. Concurrent successful purchases wait in subscriptions with status queued, oldest first. Refunds are matched to the original payment. Manual review is required for historical inconsistencies, partial refunds and unmatched payments. Customer sign-in checks the newest pending order within 24 hours via [Razorpay order payments](https://razorpay.com/docs/api/orders/fetch-payments/). Keep verified webhooks configured. Older unconfirmed orders require operator reconciliation.
+
+Run the Python tests on disposable SQLite and PostgreSQL. For a local UI check run scripts/pricing-browser.cjs with the isolated Playwright core and headless Chromium distribution mounted next to it as core and browser, output directory /out and the test app on container loopback port 10000. Use a disposable environment with PILOT_STOREFRONT=1 and LAB_PILOT_SEARCHES=7 only for this fixture. Never use production accounts, storage or keys.
+
+### Capacity gate
+
+No approved production cap. With one Docker CPU and 1200 MiB memory, ten offline view writes per size averaged 31 ms for 34 rows and 54 ms for 171 rows. Peak Python RSS was about 120 MiB. Row counts came from the archived public Aspirin and Tubulin workbooks, with synthetic numeric cells for timing only. This measures XLSX writing alone. It excludes provider waits, expansion, AI, queueing and human support. Before enabling sales, time representative one- and two-hop jobs on comparable staging hardware, record peak memory, storage, support and onboarding time, and cost per completed search. A 20-search cap is only a hypothesis. Seven in the screenshots is a test fixture.
+
+---
+
 # Accounts, Plans & Payments (Razorpay)
 
 Optional monetisation layer for the hosted platform. When it is not configured the

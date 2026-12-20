@@ -309,6 +309,52 @@ class PaymentLifecycleTests(unittest.TestCase):
         return {"id": payment_id, "order_id": order_id, "amount": amount,
                 "currency": "INR", "status": "captured", "method": "upi"}
 
+    def test_paid_expiry_preserves_current_window(self):
+        for key in ("starter","academic","pro","team","lab_pilot_7"):
+            user = make_user("expiry-"+key+"@example.test")
+            uid = user["id"]
+            billing_store.set_plan(uid,key)
+            billing_store.increment_counters(uid, searches=1)
+            self.assertEqual(billing.entitlement_for(billing_store.get_user_by_id(uid))["searches_used"],1)
+            billing_store.db.execute("UPDATE users SET period_end=? WHERE id=?",("2000-01-01T00:00:00+00:00",uid))
+            stale = billing_store.get_user_by_id(uid)
+            expired = billing.entitlement_for(stale)
+            self.assertEqual((expired["plan"],expired["searches_remaining"]),("free",3))
+            billing_store.set_plan(uid,"single",0)
+            self.assertEqual(billing.entitlement_for(stale)["plan"],"single")
+
+    def test_concurrent_capture_and_credit_carry(self):
+        from concurrent.futures import ThreadPoolExecutor
+        uid=make_user("overlap@example.test")["id"]
+        billing_store.set_plan(uid,"single",0)
+        billing_store.increment_counters(uid,analyst=2)
+        oid="order_overlap"
+        billing_store.create_order(oid,uid,"starter",399900,"receipt")
+        payment=self._captured_payment(oid,"pay_overlap",399900)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results=list(pool.map(billing.activate_for_payment,[payment]*4))
+        self.assertTrue(all(r["plan"]=="single" for r in results))
+        count=billing_store.db.query_one("SELECT count(*) AS n FROM subscriptions WHERE user_id=? AND status='queued'",(uid,))
+        self.assertEqual(count["n"],1)
+        billing_store.increment_counters(uid,searches=1)
+        ent=billing.entitlement_for(billing_store.get_user_by_id(uid))
+        self.assertEqual((ent["plan"],ent["analyst_remaining"]),("starter",253))
+        self.assertEqual(billing.activate_for_payment(payment)["plan"],"starter")
+
+    def test_failed_capture_rolls_back_and_retries(self):
+        from unittest.mock import patch
+        uid=make_user("interrupted@example.test")["id"]
+        oid="order_interrupted"
+        billing_store.create_order(oid,uid,"single",4900,"receipt")
+        payment=self._captured_payment(oid,"pay_interrupted",4900)
+        self.assertIsNone(billing.activate_for_payment(dict(payment,status="authorized")))
+        with patch.object(billing_store,"_period_end",side_effect=RuntimeError("fixture")):
+            with self.assertRaises(RuntimeError):
+                billing.activate_for_payment(payment)
+        self.assertIsNone(billing_store.get_payment("pay_interrupted"))
+        self.assertEqual(billing_store.get_order(oid)["status"],"created")
+        self.assertEqual(billing.activate_for_payment(payment)["plan"],"single")
+
     def test_capture_activates_the_plan(self):
         user = make_user("lifecycle@example.com")
         billing_store.create_order("order_life_1", user["id"], "pro", 199900, "rcpt")
@@ -430,7 +476,7 @@ class PaymentLifecycleTests(unittest.TestCase):
         original = billing.rzp_request
         billing.rzp_request = lambda m, p, payload=None: {
             "id": "order_rec_5", "status": "paid",
-            "payments": [{"id": "pay_rec_5", "amount": 199900, "status": "captured",
+            "items": [{"order_id":"order_rec_5","id": "pay_rec_5", "amount": 199900, "status": "captured",
                           "method": "card"}],
         }
         try:
@@ -450,6 +496,17 @@ class PaymentLifecycleTests(unittest.TestCase):
         finally:
             billing.rzp_request = original
         self.assertIsNone(activated)
+
+    def test_refund_does_not_revoke_another_purchase(self):
+        uid=make_user("refundqueue@example.test")["id"]
+        for n in ("A","B","C"):
+            billing_store.create_order("order_"+n,uid,"single",4900,"receipt")
+            billing.activate_for_payment(self._captured_payment("order_"+n,"pay_queue"+n,4900))
+        self.assertEqual(billing.downgrade_for_refund("pay_queueB")["plan"],"single")
+        billing_store.increment_counters(uid,searches=1)
+        self.assertEqual(billing.entitlement_for(billing_store.get_user_by_id(uid))["searches_remaining"],1)
+        self.assertEqual(billing.downgrade_for_refund("pay_queueA")["plan"],"single")
+        self.assertEqual(billing.downgrade_for_refund("pay_queueC")["plan"],"free")
 
     def test_refund_downgrades_to_free(self):
         user = make_user("refund@example.com")

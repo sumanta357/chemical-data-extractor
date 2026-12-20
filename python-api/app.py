@@ -229,14 +229,17 @@ def _analyst_gate(http_request: Optional[Request]):
         # Check before recording: recording first refused the last allowed
         # message (remaining hit 0) and counted every refused call as used.
         ent = _billing.entitlement_for(user)
+        if ent["analyst_limit"] == 0:
+            raise HTTPException(402,detail={"message":"AI messages are not included in this plan.",
+                                         "code":"analyst_quota_reached","upgrade_url":"/pricing/"})
         if _billing.REQUIRE_AUTH and ent["analyst_remaining"] <= 0:
             raise HTTPException(
                 status_code=402,
                 detail={
                     "message": (f"You have used all {ent['analyst_limit']} AI analyst "
-                                f"messages on the {ent['plan_name']} plan this month."),
+                                f"messages on the {ent['plan_name']} plan."),
                     "code": "analyst_quota_reached",
-                    "upgrade_url": "/#pricing",
+                    "upgrade_url": "/pricing/",
                 },
             )
         return user["id"], ent["analyst_limit"]
@@ -1223,14 +1226,19 @@ def identity_options(body: SearchRequest, request: Request):
         if body.query_type not in (kind, "auto"):
             continue
         try:
-            response = _requests.get(f"https://www.ebi.ac.uk/chembl/api/data/{resource}/search.json",
-                                     params={"q":query,"limit":25}, timeout=(2,4))
-            response.raise_for_status()
-            payload = response.json()
-            records = payload[resource+"s"]
-            if not isinstance(records,list):
-                raise ValueError()
-            if (payload.get("page_meta") or {}).get("next") or len(records) >= 25:
+            records = []
+            for offset in (0,25,50):
+                response = _requests.get(f"https://www.ebi.ac.uk/chembl/api/data/{resource}/search.json",
+                                         params={"q":query,"limit":25,"offset":offset}, timeout=(2,4))
+                response.raise_for_status()
+                payload = response.json()
+                page = payload[resource+"s"]
+                if not isinstance(page,list):
+                    raise ValueError()
+                records.extend(page[:25])
+                if not (payload.get("page_meta") or {}).get("next"):
+                    break
+            else:
                 warnings.append(resource+" list may be partial")
             for record in records:
                 uid = record.get(resource+"_chembl_id","")
@@ -1241,11 +1249,15 @@ def identity_options(body: SearchRequest, request: Request):
                 matches = name.casefold() == term
                 if kind == "protein":
                     matches |= bool(scigraph.ChEMBLConnector._symbol_score(record,term))
+                    # Keep species-specific family names (e.g. tubulin alpha and beta) distinct.
+                    matches |= len(term) >= 4 and term in re.findall(r"[a-z0-9]+",name.casefold())
                 else:
-                    matches |= any((s.get("molecule_synonym") or s.get("synonyms") or "").casefold()==term
+                    matches |= any(term in ((s.get("molecule_synonym") or "").strip().casefold(),
+                                             (s.get("synonyms") or "").strip().casefold())
                                    for s in record.get("molecule_synonyms") or [])
                 if matches:
                     options[kind,uid] = dict(id=uid, kind=kind, name=name, species=record.get("organism"),
+                        accessions=[x["accession"] for x in record.get("target_components") or [] if x.get("accession")],
                         smiles=(record.get("molecule_structures") or {}).get("canonical_smiles"),
                         parent=(record.get("molecule_hierarchy") or {}).get("parent_chembl_id"))
         except (_requests.RequestException, ValueError, KeyError, TypeError, AttributeError):

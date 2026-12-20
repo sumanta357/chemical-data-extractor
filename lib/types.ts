@@ -246,7 +246,7 @@ export interface DecisionIntel {
      * `insufficient_data` is the honest answer when no patent document was
      * retrieved: it is not a green light, and it must not be rendered as one.
      */
-    status: 'green' | 'yellow' | 'red' | 'insufficient_data';
+    status: 'documents_found' | 'insufficient_data';
     reason: string;
     patents: Array<{ uid: string; name: string; year: number | null }>;
     caveat: string;
