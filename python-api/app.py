@@ -842,6 +842,7 @@ async def _run_search_locked(search_id: str, query: str, query_type: str, hops: 
     import gc
     gc.collect()
 
+    process = read_task = None
     try:
         process = await asyncio.create_subprocess_exec(
             *cmd,
@@ -916,7 +917,7 @@ async def _run_search_locked(search_id: str, query: str, query_type: str, hops: 
                 process.kill()
             except ProcessLookupError:
                 pass
-            read_task.cancel()
+            await process.wait()
             state["status"] = "failed"
             if hit_ceiling:
                 state["error"] = (
@@ -1019,6 +1020,14 @@ async def _run_search_locked(search_id: str, query: str, query_type: str, hops: 
             state["elapsed_seconds"] = time.time() - start_time
             _save_search(state)
 
+    except asyncio.CancelledError:
+        if process and process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+            await process.wait()
+        raise
     except Exception as e:
         # A failed state write must not destroy an already delivered graph.
         delivered = state.get("status")=="completed"
@@ -1028,6 +1037,10 @@ async def _run_search_locked(search_id: str, query: str, query_type: str, hops: 
         _save_search(state)
         if not delivered:
             _discard_failed_export(export_dir)
+    finally:
+        if read_task and not read_task.done():
+            read_task.cancel()
+            await asyncio.gather(read_task, return_exceptions=True)
 
 
 class _UserLogFilter:
@@ -1149,7 +1162,19 @@ def _valid_book(path):
             if archive.testzip():
                 return False
         with closing(load_workbook(path,read_only=True)) as wb:
-            return {"Compounds","All Relations","Activity Evidence"}.issubset(wb.sheetnames)
+            expected = {"Summary","Compounds","Inhibitor Activities","All Relations",
+                        "Activity Evidence","Publications","PDB Structures","Patents"}
+            if not expected.issubset(wb.sheetnames):
+                return False
+            import csv
+            with (path.parent/"edges.csv").open(encoding="utf-8-sig",newline="") as stream:
+                edges = sum(1 for _ in csv.DictReader(stream))
+            with (path.parent/"nodes.csv").open(encoding="utf-8-sig",newline="") as stream:
+                compounds = {row["uid:ID"] for row in csv.DictReader(stream)
+                             if "COMPOUND" in (row.get(":LABEL") or "").upper()}
+            return (wb["All Relations"].max_row == edges + 1 and
+                    wb["Compounds"].max_row == len(compounds) + 1 and
+                    wb["Activity Evidence"].max_column == 16)
     except Exception:
         return False
 

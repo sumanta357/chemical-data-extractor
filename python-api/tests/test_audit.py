@@ -166,6 +166,17 @@ def test_aliases_mechanism_and_structure():
             "page_meta":{"next":None}}])
     ents,rels=asyncio.run(c.search(None,"TEST","protein"))
     assert len(rels)==3 and all("MEASURED_ACTIVITY" in str(r.relation_type) for r in rels)
+    import json
+    from unittest.mock import Mock
+    compound=next(n for n in ents if n.uid=="COMPOUND:CHEMBL2")
+    assert compound.preferred_name=="Compound CHEMBL2"
+    compound.attributes["smiles"]="C[C@H](O)Cl"
+    cache=Mock()
+    cache.get.return_value=(json.dumps({"pref_name":"Updated name",
+                                        "molecule_structures":{"canonical_smiles":"CC(O)Cl"}}),None,None)
+    with patch.dict("os.environ",LOCAL_ASSAY_PROPERTIES="0"):
+        asyncio.run(sg.SMILESEnricher.enrich([compound],cache))
+    assert compound.preferred_name=="Updated name" and compound.attributes["smiles"]=="C[C@H](O)Cl"
     node={"name":"test",":LABEL":"Compound","smiles":"C[C@H](O)Cl"}
     with patch.object(ex,"_pubchem_smiles_properties",return_value={"smiles":"CC(O)Cl"}):
         ex.enrich_compounds({"COMPOUND:1":node},[])
@@ -241,12 +252,14 @@ def test_workbook_recovery(files,monkeypatch):
         asyncio.run(app.retry_workbook(files.name,object()))
     monkeypatch.setattr(app._billing.auth,"current_user_optional",lambda r:{"id":uid})
     monkeypatch.setenv("ENRICH_TIMEOUT_SECONDS","30")
-    cmd="""import sys,openpyxl
-from pathlib import Path
-wb=openpyxl.Workbook()
-for sheet in ("Compounds","All Relations","Activity Evidence"):
-    wb.create_sheet(sheet)
-wb.save(Path(sys.argv[1])/"enriched_data.xlsx")"""
+    # Exercise the production exporter on a tiny graph. Outbound property
+    # requests are stubbed and cannot affect the frozen input.
+    cmd="""import sys
+from unittest.mock import patch
+import enrich_exports as ex
+with patch.object(ex, '_pubchem_smiles_properties', return_value={}):
+    sys.argv=['enrich_exports.py','--export-dir',sys.argv[1],'--skip-images']
+    ex.main()"""
     book=files/"enriched_data.xlsx"
     with patch.object(app,"_enrich_command",side_effect=lambda folder:[sys.executable,"-c",cmd,folder]) as command:
         asyncio.run(app.retry_workbook(files.name,object()))
@@ -273,3 +286,44 @@ def test_runner_failure_releases(files,code,graph,caplog):
     assert state["status"]==("completed" if graph else "failed")
     assert state["error"] and query not in caplog.text
     assert quota(uid)["searches_remaining"]==3
+
+
+@pytest.mark.parametrize("cancel",[True,False])
+def test_stop_reaps_child_and_releases(files,monkeypatch,cancel):
+    uid=account()
+    store.set_search_owner(files.name,uid)
+    s = app.searches[files.name]=dict(search_id=files.name,query="fixture",query_type="protein",
+        status="queued",created_at=store._iso(),owner_user_id=uid,export_dir=str(files),export_files=[])
+    monkeypatch.setattr(app,"STALL_POLL_SECONDS",0.05)
+    monkeypatch.setattr(app,"_is_stalled",lambda *args:not cancel)
+    async def run():
+        child=await asyncio.create_subprocess_exec("python","-c","import time;time.sleep(60)",stdout=asyncio.subprocess.PIPE)
+        with patch.object(asyncio,"create_subprocess_exec",return_value=child):
+            job=asyncio.create_task(app.run_search_in_background(files.name,"fixture","protein",1,str(files)))
+            if cancel:
+                await asyncio.sleep(0.03)
+                job.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await job
+            else:
+                await asyncio.wait_for(job,5)
+            assert child.returncode is not None
+    asyncio.run(run())
+    assert s["status"]=="failed" and quota(uid)["searches_reserved"]==0
+
+
+def test_queued_refund_and_statement(monkeypatch):
+    uid=account()
+    monkeypatch.setattr(app._billing.auth,"current_user_optional",lambda r:store.get_user_by_id(uid))
+    first,second=single(uid),single(uid)
+    for payment in [first,second]:
+        billing.activate_for_payment(payment)
+    assert asyncio.run(routes_billing.usage(None))["payments"][0]["access_status"]=="queued"
+    refund=dict(id="refund-"+second["id"],payment_id=second["id"],amount=4900,currency="INR")
+    store.record_refund(refund)
+    store.record_refund(refund)
+    report=asyncio.run(routes_billing.usage(None))
+    assert report["entitlement"]["plan"]=="single"
+    assert report["payments"][0]["refunded_paise"]==4900
+    assert report["payments"][0]["status"]=="refunded"
+    assert report["payments"][0]["plan"]=="single" and report["payments"][0]["searches"]==1

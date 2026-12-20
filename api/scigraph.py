@@ -4955,9 +4955,10 @@ class SMILESEnricher:
 
                 # Optional small-server path for structures already returned by ChEMBL.
                 # Preserve source SMILES and never substitute RDKit logP for PubChem XLogP.
+                generic_name = e.preferred_name in (f"Compound {chembl_id}", f"Inhibitor/Ligand {chembl_id}")
                 bindingdb = e.uid.startswith("COMPOUND:BINDINGDB:") and e.preferred_name.startswith("Ligand ")
                 if (os.getenv("LOCAL_ASSAY_PROPERTIES") == "1"
-                        and (bindingdb or (chembl_id and e.preferred_name.startswith("Inhibitor/Ligand ")))
+                        and (bindingdb or (chembl_id and generic_name))
                         and e.attributes.get("smiles") and len(e.attributes["smiles"]) <= 500):
                     try:
                         from rdkit import Chem
@@ -4999,9 +5000,10 @@ class SMILESEnricher:
                         structs = data.get("molecule_structures") or {}
                         props = data.get("molecule_properties") or {}
                         pref_name = data.get("pref_name")
-                        if pref_name and (e.preferred_name.startswith("Inhibitor/Ligand") or not e.preferred_name):
+                        if pref_name and (generic_name or not e.preferred_name):
                             e.preferred_name = pref_name
-                        if structs.get("canonical_smiles"):
+                            generic_name = False
+                        if not e.attributes.get("smiles") and structs.get("canonical_smiles"):
                             e.attributes["smiles"] = structs.get("canonical_smiles")
                         if props.get("full_molformula"):
                             e.attributes["formula"] = props.get("full_molformula")
@@ -5029,7 +5031,7 @@ class SMILESEnricher:
                     if data and "PropertyTable" in data and data["PropertyTable"].get("Properties"):
                         p = data["PropertyTable"]["Properties"][0]
                         title = p.get("Title") or p.get("IUPACName")
-                        if title and (e.preferred_name.startswith("Inhibitor/Ligand") or e.preferred_name.startswith("COMPOUND:")):
+                        if title and (generic_name or e.preferred_name.startswith("COMPOUND:")):
                             e.preferred_name = title
                         if not e.attributes.get("formula") and p.get("MolecularFormula"):
                             e.attributes["formula"] = p.get("MolecularFormula")
