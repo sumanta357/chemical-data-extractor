@@ -711,7 +711,7 @@ def record_refund(refund):
     amount = refund.get("amount")
     if not rid or not pid or type(amount) is not int or amount <= 0:
         return False
-    db.execute("""INSERT INTO refund_events(refund_id,payment_id,amount_paise,currency,received_at)
+    db.run("""INSERT INTO refund_events(refund_id,payment_id,amount_paise,currency,received_at)
                   VALUES (?,?,?,?,?) ON CONFLICT(refund_id) DO NOTHING""",
                (rid,pid,amount,refund.get("currency") or "INR",_iso()))
     reconcile_refund(pid)

@@ -32,7 +32,18 @@ python3 api/scigraph.py "Aspirin" --query-type ligand --hops 1
 python3 api/scigraph.py "Aspirin" --query-type ligand --hops 1 --no-enrich
 ```
 
-## 🌐 Run the Web UI
+## Run the full research workspace
+
+Use the single Docker image with FastAPI for search, Evidence, Pathways, recovery and downloads. From a clean checkout run the following local smoke test. It uses a disposable container and does not configure external services.
+
+~~~sh
+docker build --build-arg SOURCE_REVISION="$(git rev-parse HEAD)" -t chemistry:review .
+sh scripts/check-evidence.sh chemistry:review
+~~~
+
+See [release checks and recovery](docs/AUDIT_FIXES.md) for the versioned image, data stores and rollout. Keep existing runtime settings and mounts when upgrading. Plain Next development alone lacks the full Python routes.
+
+## 🌐 UI development only
 
 ```bash
 npm install        # Install Next.js dependencies

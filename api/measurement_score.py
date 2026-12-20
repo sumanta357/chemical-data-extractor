@@ -59,6 +59,22 @@ def _valid_pchembl(value: Optional[float]) -> Optional[float]:
     return value
 
 
+def assay_family(edge):
+    """Prefer recorded context over the endpoint heuristic in legacy exports."""
+    fmt = (edge.get("assay_format") or "").lower().replace(" ", "-")
+    if "cell-based" in fmt:
+        return "cell-based"
+    code = (edge.get("assay_type") or "").strip().upper()
+    if code:
+        return {"B":"binding", "F":"functional"}.get(code, "other")
+    if edge.get(":TYPE") == "MEASURED_ACTIVITY" or edge.get("activity_id"):
+        return "other"
+    kind = (edge.get("activity_type") or "").strip().upper().replace(" ", "")
+    if kind.startswith("P") and kind[1:] in _AFFINITY_KINDS:
+        kind = kind[1:]
+    return "binding" if kind in ("KI","KD") else "functional" if kind in _AFFINITY_KINDS else "other"
+
+
 def _pchembl_value(edge: Dict[str, str]) -> Optional[float]:
     """One affinity edge on the pChEMBL scale, or None if it cannot be placed.
 

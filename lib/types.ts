@@ -157,7 +157,7 @@ export interface TargetGrade {
   low: number;
   high: number;
   compound_count?: number;
-  families: { binding: FamilyStat; functional: FamilyStat };
+  families: { binding: FamilyStat; functional: FamilyStat; 'cell-based'?: FamilyStat; other?: FamilyStat };
 }
 
 /** Physical properties from PubChem, saved by enrichment. */
@@ -214,7 +214,7 @@ export interface DecisionIntel {
     median_pchembl?: number;
     low?: number;
     high?: number;
-    families?: { binding: FamilyStat; functional: FamilyStat };
+    families?: { binding: FamilyStat; functional: FamilyStat; 'cell-based'?: FamilyStat; other?: FamilyStat };
     targets?: TargetGrade[];
     method: string;
     compounds: Array<{
@@ -231,7 +231,7 @@ export interface DecisionIntel {
       target_count?: number;
       selectivity_gap?: number | null;
       targets?: TargetGrade[];
-      families?: { binding: FamilyStat; functional: FamilyStat };
+      families?: { binding: FamilyStat; functional: FamilyStat; 'cell-based'?: FamilyStat; other?: FamilyStat };
       smiles?: string;
       formula?: string;
       molecular_weight?: string;
@@ -331,7 +331,7 @@ interface MoaEvidence {
   target: string;
   target_uid?: string;
   activity_type: string;
-  family?: 'binding' | 'functional';
+  family?: 'binding' | 'functional' | 'cell-based' | 'other';
   assay_id?: string;
   value: string;
   units: string;

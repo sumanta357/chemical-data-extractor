@@ -381,7 +381,7 @@ def _restore_searches_from_db() -> None:
 
 _restore_searches_from_db()
 
-_PARTIAL_BOOK = "Partial results. Workbook unavailable. Retry in Files without a search charge."
+_PARTIAL_BOOK = "Partial results. Workbook unavailable. Retry Excel above the results without a search charge."
 
 
 def _save_search(state: dict, *, required=False):
@@ -971,7 +971,7 @@ async def _run_search_locked(search_id: str, query: str, query_type: str, hops: 
                 raise ValueError("Missing graph output")
             ready = await _build_workbook(folder)
             if not ready:
-                state["log"].append("[Source] Workbook | Partial · Retry in Files. No search charged.")
+                state["log"].append("[Source] Workbook | Partial · Retry Excel above the results. No search charged.")
                 state["error"] = _PARTIAL_BOOK
 
             # --- Finalize ---
@@ -1036,7 +1036,7 @@ class _UserLogFilter:
     A Python traceback or a missing wheel is an operator problem: it needs a
     `pip install`, not a chemist's attention, and printing it in the run log of
     a paid search suggests the product is broken when it is really the build.
-    Those lines go to the server log for whoever runs the container; the search
+    Diagnostic text is suppressed to protect the query. The search
     itself reports the same failure, in words, through `error`. Everything the
     engine prints about the actual work is kept — including warnings, which a
     user does need to see.
@@ -3717,7 +3717,7 @@ def _run_storage_cleanup():
         _enforce_storage_limit()
         _truncate_completed_logs()
     except Exception as e:
-        print(f"  ⚠️ Storage cleanup error: {e}")
+        LOG.warning("Storage cleanup failed (%s)", type(e).__name__)
 
 @app.on_event("startup")
 async def startup():

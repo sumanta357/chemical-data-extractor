@@ -3,7 +3,7 @@ const {chromium}=require('./core');
 const assert=require('node:assert/strict');
 const site='http://127.0.0.1:10000';
 (async()=>{
- const browser=await chromium.launch({executablePath:'/qa/browser/chrome-linux/headless_shell',args:['--disable-dev-shm-usage']});
+ const browser=await chromium.launch({executablePath:process.env.BROWSER_PATH||(process.env.PLAYWRIGHT_BROWSERS_PATH?undefined:'/qa/browser/chrome-linux/headless_shell'),args:['--disable-dev-shm-usage']});
  try {
   for (const width of [390,1360]) for(const colorScheme of ['light','dark']){
    const page=await browser.newPage({viewport:{width,height:900},colorScheme});

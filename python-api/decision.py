@@ -162,7 +162,7 @@ def _is_patent_document(uid: str, number: str) -> bool:
 import sys
 if str(Path(__file__).resolve().parent.parent / "api") not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "api"))
-from measurement_score import _AFFINITY_KINDS, _pchembl_value
+from measurement_score import _AFFINITY_KINDS, _pchembl_value, assay_family
 
 
 def _label(value: str) -> str:
@@ -202,7 +202,7 @@ def _affinity_records(edges: List[Dict[str, str]]) -> List[Dict[str, Any]]:
         kind = (edge.get("activity_type") or "").strip().upper().replace(" ", "")
         if kind.startswith("P") and kind[1:] in _AFFINITY_KINDS:
             kind = kind[1:]
-        family = "binding" if kind in ("KI", "KD") else "functional"
+        family = assay_family(edge)
         records.append(
             {
                 "compound": src,
@@ -235,7 +235,7 @@ def _evidence_count(records: List[Dict[str, Any]]) -> int:
 
 def _family_stats(records: List[Dict[str, Any]]) -> Dict[str, Any]:
     out: Dict[str, Any] = {}
-    for family in ("binding", "functional"):
+    for family in ("binding", "functional", "cell-based", "other"):
         vals = [r["value"] for r in records if r["family"] == family]
         out[family] = (
             {
@@ -495,8 +495,8 @@ def feasibility_verdict(
         "note": (
             "Grade is the median pChEMBL (-log10 molar) across the affinity "
             "measurements in scope: A >= 9.0, B >= 8.0, C >= 7.0, D >= 6.0, "
-            "F below. Each compound also gets one grade per target. Binding "
-            "(Ki, Kd) and functional (IC50, EC50) measurements are shown "
+            "F below. Summaries may mix conditions. Compare like assays in Evidence. "
+            "Legacy classification uses endpoint heuristics. Cell-based responses are shown "
             "separately. Only numeric values with a known unit or a recorded "
             "pChEMBL are scored; % inhibition and censored values (>, <) are "
             "left out."
@@ -1067,7 +1067,7 @@ def moa_storyboard(
                     "target": tgt_row.get("name", tgt),
                     "target_uid": tgt,
                     "activity_type": (edge.get("activity_type") or "").strip(),
-                    "family": "binding" if kind in ("KI", "KD") else "functional",
+                    "family": assay_family(edge),
                     "assay_id": (edge.get("assay_id") or "").strip(),
                     "value": edge.get("activity_value", "").strip(),
                     "units": (edge.get("units") or "").strip(),

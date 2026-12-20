@@ -506,7 +506,7 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
             {/* Output column */}
             <div className="min-w-0 space-y-4 lg:col-span-8 2xl:col-span-9">
               {hasResults && <ResultsView key={search!.search_id} search={{...search!,export_files:search!.export_files??[]}} task={task} signed={!!viewer?.signed_in} />}
-              {search && (hasResults ? <details key={search.search_id} onToggle={e=>{if(e.currentTarget.open)setDetailsFor(search.search_id)}} className="panel p-4">
+              {search && (hasResults ? <details key={'details-'+search.search_id} onToggle={e=>{if(e.currentTarget.open)setDetailsFor(search.search_id)}} className="panel p-4">
                 <summary className="cursor-pointer text-sm font-semibold">Run details · notes, receipt and diagnostics</summary>
                 {viewer?.signed_in && detailsFor===search.search_id && <RunRecord key={search.search_id} id={search.search_id}/>}
                 <ProgressView search={search} logLines={logLines} />

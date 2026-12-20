@@ -3939,11 +3939,11 @@ class ChEMBLConnector(BaseConnector):
                             inhibitor_ent = Entity(
                                 uid=f"COMPOUND:{mol_id}",
                                 entity_type=EntityType.COMPOUND,
-                                preferred_name=f"Inhibitor/Ligand {mol_id}",
+                                preferred_name=f"Compound {mol_id}",
                                 canonical_id=mol_id,
                                 evidence=[Evidence(database=self.NAME, source_url=act_url)],
                                 attributes={
-                                    "bioactivity_summary": f"{std_type}={std_val}{std_units} (pChEMBL: {pchembl})",
+                                    "bioactivity_summary": f"{std_type} {act.get('standard_relation') or ''} {std_val} {std_units}",
                                     "pchembl_value": pchembl,
                                     "smiles": smiles
                                 }

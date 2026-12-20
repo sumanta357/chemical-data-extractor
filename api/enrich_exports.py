@@ -720,6 +720,8 @@ def write_compounds_sheet(wb, compound_nodes, all_nodes):
 def write_inhibitors_sheet(wb, nodes, edges):
     """Sheet 2: Inhibitor activities with compound → target mappings."""
     ws = wb.create_sheet("Inhibitor Activities")
+    # Preserve the historical sheet name. The relationship column is authoritative.
+    from openpyxl.comments import Comment
 
     headers = [
         "Compound Name", "Compound SMILES", "Target Name", "Target ID",
@@ -731,6 +733,9 @@ def write_inhibitors_sheet(wb, nodes, edges):
         ws.cell(row=1, column=col, value=h)
     style_header(ws, len(headers))
 
+    ws["K1"].comment = Comment(
+        "MEASURED_ACTIVITY indicates an observed response. It does not establish inhibition or binding.",
+        "InSilicoFusion")
     row = 2
     for e in edges:
         rel_type = e.get(":TYPE", "")
@@ -780,12 +785,8 @@ def _pchembl_for_export(edge: dict) -> tuple:
     numeric values with a known unit are converted. % inhibition and censored
     values (>, <) are not affinity values and are marked not usable.
     """
-    from measurement_score import _pchembl_value, _AFFINITY_KINDS
-    kind = (edge.get("activity_type") or "").strip().upper().replace(" ", "")
-    base = kind[1:] if kind.startswith("P") and kind[1:] in _AFFINITY_KINDS else kind
-    family = "binding" if base in ("KI","KD") else "functional" if base in _AFFINITY_KINDS else "other"
-    if "cell-based" in (edge.get("assay_format") or "").lower().replace(" ","-"):
-        family = "cell-based"
+    from measurement_score import _pchembl_value, assay_family
+    family = assay_family(edge)
     score = _pchembl_value(edge)
     return (round(score,2) if score is not None else "", family, score is not None and family!="other")
 

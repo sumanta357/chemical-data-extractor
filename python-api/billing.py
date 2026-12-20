@@ -671,7 +671,7 @@ def reconcile_captured_payment(payment_id: str,
 def reconcile_latest_order(user: Optional[dict], max_age_hours: int = 24) -> Optional[dict]:
     """Recover a payment made in an earlier session.
 
-    Looks at the caller's most recent order that we never saw confirmed and
+    Looks at up to five recent orders that we never saw confirmed and
     asks Razorpay whether a payment against it was captured. Lets a customer
     who closed the tab mid-checkout get their plan on the next visit.
     """

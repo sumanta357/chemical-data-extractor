@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const {chromium}=require('./core');
 const host='http://127.0.0.1:10000';
 (async()=>{
- const browser=await chromium.launch({executablePath:'/qa/browser/chrome-linux/headless_shell',args:['--disable-dev-shm-usage']});
+ const browser=await chromium.launch({executablePath:process.env.BROWSER_PATH||(process.env.PLAYWRIGHT_BROWSERS_PATH?undefined:'/qa/browser/chrome-linux/headless_shell'),args:['--disable-dev-shm-usage']});
  try{
   for (const [width,kind] of [[1360,'ligand'],[390,'protein']]) {
    const p=await browser.newPage({viewport:{width,height:920},colorScheme:width===390?'dark':'light'});
@@ -22,9 +22,15 @@ const host='http://127.0.0.1:10000';
    const button=name=>p.getByRole('button',{name,exact:true}).first();
    const section=p.locator('section.assays').filter({hasText:'Assay evidence'}).first();
    const open=async label=>{
+     const id=label==='ligand'?'abcdef01':'abcdef02';
      await p.getByText('History',{exact:true}).filter({visible:true}).first().click();
-     await p.locator('button:visible').filter({hasText:'Fixture '+label}).first().click();
-     await p.getByText('Evidence',{exact:true}).first().click();
+     await Promise.all([p.waitForResponse(r=>r.url()===host+'/api/search/'+id&&r.ok()),
+       p.locator('button:visible').filter({hasText:'Fixture '+label}).first().click()]);
+     await p.locator('#tab-evidence:visible').waitFor();
+     assert.equal(await p.locator('#tab-evidence').count(),1,'Prior run still mounted');
+     const [evidence]=await Promise.all([p.waitForResponse(r=>r.url().endsWith('/'+id+'/evidence')&&r.ok()),
+       p.locator('#tab-evidence:visible').click()]);
+     console.log('Opening',label,'persisted rows',(await evidence.json()).saved?.indices?.length||0);
      await section.getByText(/73 matching/).waitFor();
    };
    await open(kind);
@@ -109,7 +115,9 @@ const host='http://127.0.0.1:10000';
    await section.screenshot({path:'/out/evidence-'+width+'.png'});
    await button('Clear selection').click();
    await open(kind==='ligand'?'protein':'ligand');
-   await section.getByText(kind==='ligand'?/0 selected/:/65 selected/).waitFor();
+   const n=kind==='ligand'?0:65;
+   const summary=section.locator('p[aria-live="polite"]').first();
+   assert.ok((await summary.textContent()).includes('· '+n+' selected'),await summary.textContent());
    assert.deepEqual(errors,[]);
    console.log('PASS',kind,width,'bulk, hidden, sort, download, delayed save, reload, run change');
    await p.close();

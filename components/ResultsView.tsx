@@ -408,13 +408,15 @@ function familyLine(families: DecisionIntel['feasibility']['families']): string 
   if (!families) return null;
   const parts: string[] = [];
   if (families.binding?.n) {
-    parts.push(`Binding (Ki/Kd): ${families.binding.n}, median ${families.binding.median}`);
+    parts.push(`Binding: ${families.binding.n}, median ${families.binding.median}`);
   }
   if (families.functional?.n) {
     parts.push(
-      `Functional (IC50/EC50): ${families.functional.n}, median ${families.functional.median}`
+      `Functional: ${families.functional.n}, median ${families.functional.median}`
     );
   }
+  if(families['cell-based']?.n) parts.push('Cell-based responses: '+families['cell-based'].n);
+  if(families.other?.n) parts.push('Other or unspecified: '+families.other.n);
   return parts.length ? parts.join(' · ') : null;
 }
 
@@ -964,7 +966,7 @@ function Overview({
         <div className="rounded-lg border border-line bg-surface px-3.5 py-3">
           <p className="text-xs text-fg-muted">Compounds with numeric measurements</p>
           <p className="mt-1 text-2xl font-semibold">{intel.feasibility.scored_compounds}</p>
-          <p className="mt-2 text-xs text-fg-muted">Compare one target, organism, assay and endpoint in Evidence. Summary values can mix conditions.</p>
+          <p className="mt-2 text-xs text-fg-muted">Compare one target, organism, assay and endpoint in Evidence. Summary values can mix conditions. Older runs may infer assay type from the endpoint.</p>
         </div>
         <div className="rounded-lg border border-line bg-surface px-3.5 py-3">
           <p className="text-xs text-fg-muted">Patent documents in scope</p>
@@ -1035,7 +1037,7 @@ function Overview({
                 <span className="text-fg">{t.name}</span>
                 <span className="text-fg-subtle">
                   {' '}
-                  · {t.best.activity_type || 'binding'}
+                  · {t.best.activity_type || 'measurement'}
                   {t.best.family ? ` (${t.best.family})` : ''}
                   {t.best.value && t.best.units ? ` ${t.best.value} ${t.best.units}` : ''} ·{' '}
                   {t.count} record{t.count === 1 ? '' : 's'}

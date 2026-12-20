@@ -126,6 +126,10 @@ def test_measured_bounds(files,monkeypatch):
         edge = dict(base,pchembl_value="8",**change)
         assert decision._pchembl_value(edge) is None
         assert not ex._pchembl_for_export(edge)[2]
+    cell = dict(base,assay_type="B",assay_format="cell-based format")
+    assert ex._pchembl_for_export(cell)[1]=="cell-based"
+    assert decision.assay_family(cell)=="cell-based"
+    assert decision.assay_family(base)=="other"
     assert decision._pchembl_value(base)==8
     assert ex._pchembl_for_export(base)[0]==8
     s = dict(status="completed",export_dir=str(files),owner_user_id=1)

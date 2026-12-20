@@ -1,0 +1,6 @@
+-r requirements.txt
+# Verified together in the disposable Python 3.10 test image.
+pytest==9.2.0
+httpx==0.29.0
+fastapi==0.162.5
+starlette==1.7.0

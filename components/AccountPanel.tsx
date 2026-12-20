@@ -465,7 +465,7 @@ export default function AccountPanel({
       const verdict = await checkAcademicEligibility(email);
       setAcademicHint(
         verdict?.eligible
-          ? `${verdict?.domain || email} is a recognised academic domain. Select “Verify academic email” to confirm it and unlock payment.`
+          ? `${verdict?.domain || email} is a recognised academic domain. Select “Check academic domain” to confirm plan eligibility.`
           : `Please use your academic email id to proceed with payment. ${verdict?.reason || 'That address is not an academic one.'}`
       );
     } catch {
@@ -680,7 +680,7 @@ export default function AccountPanel({
   const titles: Record<View, string> = {
     account: 'Your account',
     plans: 'Plans and pricing',
-    academic: 'Academic verification',
+    academic: 'Academic domain eligibility',
   };
 
   const subtitles: Record<View, string> = {
@@ -762,7 +762,7 @@ export default function AccountPanel({
                             void startCheckout(plan,plan.id==='academic'?academicToken:null);
                           }}>
                           {free?'Create free account':locked?'Paid access active':unavailable?'Checkout unavailable':
-                            !signedIn?'Sign in to purchase':plan.id==='academic'&&!academicVerified?'Verify academic email':
+                            !signedIn?'Sign in to purchase':plan.id==='academic'&&!academicVerified?'Check academic domain':
                             'Pay ₹'+plan.price_inr.toLocaleString('en-IN')}
                         </button>}
                     </article>
@@ -779,8 +779,8 @@ export default function AccountPanel({
                 <div className={cx(note('warning'), 'space-y-2')}>
                   <p>{academicPlanNote}</p>
                   <p className="text-fg-muted">
-                    The Academic plan is reserved for verified institutional
-                    addresses. Choose Starter or Professional above to upgrade
+                    The Academic plan is available for eligible institutional
+                    domains. Choose Starter or Professional above to upgrade
                     now.{' '}
                     <button
                       type="button"
@@ -981,7 +981,7 @@ export default function AccountPanel({
               )}
 
               <button type="submit" disabled={academicBusy} className={cx(btnPrimary, 'w-full')}>
-                {academicBusy ? 'Checking…' : 'Verify academic email'}
+                {academicBusy ? 'Checking…' : 'Check academic domain'}
               </button>
 
               {academicVerified && (
@@ -1001,7 +1001,7 @@ export default function AccountPanel({
 
               <p className="text-[11px] leading-relaxed text-fg-subtle">
                 {academicVerified
-                  ? `Eligible domain for ${academic?.verified_email}. The verification is checked again on the server when the payment is made.`
+                  ? `Eligible domain for ${academic?.verified_email}. Checkout checks domain eligibility again. This does not verify the mailbox or affiliation.`
                   : academic?.mailbox_proof_required
                   ? 'We will email a confirmation link to the address you enter.'
                   : 'This checks domain eligibility only. Mailbox ownership and institutional affiliation remain unconfirmed.'}
