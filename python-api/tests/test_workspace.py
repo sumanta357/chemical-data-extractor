@@ -30,8 +30,8 @@ def client(monkeypatch, tmp_path):
     return TestClient(app.app)
 
 
-def access(monkeypatch, method="password", confirmed=True, uid=TEST_SUB):
-    data = dict(sub=uid, aud="authenticated", exp=time.time()+90,
+def access(monkeypatch, method="password", confirmed=True, uid=TEST_SUB, expires=90, aal="aal1"):
+    data = dict(sub=uid, aud="authenticated", exp=time.time()+expires, aal=aal,
                 iss="https://auth.test/auth/v1", amr=[dict(method=method)])
     encoded = base64.urlsafe_b64encode(json.dumps(data).encode()).decode()
     monkeypatch.setattr(supabase_auth,"verify_access_token",lambda token:dict(id=uid,confirmed_email=confirmed))
@@ -50,6 +50,11 @@ def test_owner_only(client, monkeypatch,route):
     assert call(access(monkeypatch,uid="22222222-2222-4333-8444-555555555555")).status_code==403
     assert call(access(monkeypatch,"recovery")).status_code==403
     assert call(access(monkeypatch,confirmed=False)).status_code==403
+    assert call(access(monkeypatch,expires=-1)).status_code==403
+    monkeypatch.setenv("ACADEMY_REQUIRE_MFA","1")
+    assert call(access(monkeypatch)).status_code==403
+    assert call(access(monkeypatch,aal="aal2")).status_code==200
+    monkeypatch.delenv("ACADEMY_REQUIRE_MFA")
     headers=access(monkeypatch)
     ok=call(headers)
     assert ok.status_code==200,ok.text
@@ -121,6 +126,7 @@ def test_cohort_and_coverage():
     wb=load_workbook(io.BytesIO(evidence.cohort_export(data,[0],"a").body))
     assert wb["Cohort"].max_row==2 and wb["Selection manifest"].max_row==4
     assert wb["Citations"]["B2"].value=="D"
+    assert [c.value for c in wb["Selection manifest"][2][-2:]]==["S","D"]
     assert len(evidence.coverage({"log":["searching [ChEMBL] Partial coverage", "[Source] X | timeout"]}))==2
 
 

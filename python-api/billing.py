@@ -142,7 +142,7 @@ PLANS: dict[str, dict] = {
             "300 searches per month",
             "All export formats + enriched Excel and structure images",
             "1,500 AI analyst messages",
-            "Batch queries and API access",
+            "Individual research searches",
         ],
     },
     "team": {
@@ -153,11 +153,11 @@ PLANS: dict[str, dict] = {
         "searches": 3000,
         "analyst_messages": 10000,
         "period_days": 30,
-        "tag": "Up to 10 seats",
+        "tag": "High volume",
         "features": [
-            "3,000 searches per month across 10 seats",
+            "3,000 searches per month",
             "Everything in Professional",
-            "Shared workspace and team billing",
+            "10,000 AI analyst messages",
         ],
     },
 }

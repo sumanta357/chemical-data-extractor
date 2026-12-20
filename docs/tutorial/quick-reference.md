@@ -1,6 +1,6 @@
 # Search and evidence checklist
 
-**First visit** — Expand Public example for the three cited Tubulin cell measurements. The sample Excel and the captioned video on Resources are public.
+**First visit** — Watch the public captioned video on Resources. Sign in to run a search.
 
 ## Start a run
 

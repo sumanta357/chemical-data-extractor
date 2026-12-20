@@ -341,18 +341,13 @@ export default function AccountPanel({
     setBusy(true);
     setError(null);
     try {
-      const { error: authError } = await supabase.auth.resetPasswordForEmail(email, {
-        // Supabase sends the link here; the recovery session is picked up by
-        // the client automatically when the user returns.
-        redirectTo: `${window.location.origin}/reset-password`,
+      await supabase.auth.resetPasswordForEmail(email, {
+        redirectTo: window.location.origin + '/reset-password/',
       });
-      // Always the same answer, so this cannot be used to discover accounts.
-      setNotice(
-        authError
-          ? 'If that address has an account, a reset link is on its way.'
-          : 'If that address has an account, a reset link is on its way.',
-      );
+    } catch {
+      // The same response also covers throttling and network errors.
     } finally {
+      setNotice('If that address has an account, check your inbox for a reset link. Use the latest link in this browser.');
       setBusy(false);
     }
   }
@@ -755,7 +750,7 @@ export default function AccountPanel({
               )}
 
                {plans.some(p=>p.id==='single')&&!plans.some(p=>p.id==='academic')&&
-                <p className="text-sm text-fg">Free · 3 searches per 30 days and the public tubulin example. Single Search includes one search without expiry.</p>}
+                <p className="text-sm text-fg">Free · 3 searches per 30 days. Single Search includes one search without expiry.</p>}
               {plans.filter((p) => p.price_inr > 0).length === 0 && (
                 <p className={note('warning')}>
                   Plans could not be loaded. Please close this and try again.

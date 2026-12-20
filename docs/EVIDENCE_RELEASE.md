@@ -12,7 +12,7 @@ At review start main was identical, so there are zero additional main commits. C
 |---|---|---|
 | Search, graph, filters | Multi-hop Python engine, graph and target/pChEMBL filters, activity and property tables | Distinct ChEMBL activity IDs retained per molecule. The upstream query, paging, entity resolution, graph pruning and source availability still limit coverage. No retrospective recovery of discarded assays. |
 | History and storage | SQLite SEARCH_DB, export directory, workspace, optional GCS, recent terminal jobs restored, owner lookup in billing store | One new SQLite table private_evidence created on first use with owner/run key. Signed-in saves replace that run’s snapshot. It contains notes and selected data beyond file expiry. Establish retention, deletion and backup access policy before collecting confidential data. Do not share this database between different account stores. |
-| Exports | CSV, graph and full enriched Excel, signed links, optional enrichment and image controls | Original file names, sheets and entitlement checks remain. Appended provenance columns to Activity Evidence. Shortlist and public example are independent downloads. No re-export of hidden full sheets. |
+| Exports | CSV, graph and full enriched Excel, signed links, optional enrichment and image controls | Original file names, sheets and entitlement checks remain. Activity Evidence keeps the original columns. Provenance is available in the separate evidence exports. No re-export of hidden full sheets. |
 | AI | Server-side analyst and provider-dependent quota | Unchanged. Provider, production quotas and credentials not tested. |
 | Auth and academic | Supabase session verification, academic verification and purchase gates | Same account backend. Search fails closed on account errors. Private views require a positive owner match. Custom HTTP export directories must be fresh direct children to avoid collisions. Legacy saved directories stay readable. |
 | Billing | Razorpay checkout, webhook, status/reconcile, six offers, SQLite or Postgres accounts | Optional storefront and cap fixed in each purchased pilot ID. No live payments. Legacy plans stay readable. No automated renewal for pilot. |
@@ -26,7 +26,7 @@ Choose a candidate by source ID and isomeric SMILES. Exact canonical structures 
 
 Use Assays to select compound, target with organism, and class. Compare matching protocols and endpoints only. Binding and functional use ChEMBL B and F, explicit cell formats take precedence. No inference from the endpoint alone. Preserve raw value, qualifier, unit and standard fields. For compatible concentrations multiply M, mM, µM, nM or pM by 1e9, 1e6, 1e3, 1 or 1e-3 respectively. Censored values remain bounds. Missing means unknown, including blank citations on old runs. One private selection per run, up to 500 measurements. The receipt records available parameters, run start, elapsed time, file observation time, counts and local SHA-256 hashes. A hash checks file integrity only.
 
-Sample attribution follows [Laisne, Michallet and Lafanechère, Cancers 2021, Fig. 3B](https://doi.org/10.3390/cancers13205226), selected facts reformatted with attribution for display and Excel under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). [4O2B](https://doi.org/10.2210/pdb4O2B/pdb) is a structural reference only, see [archive use policy](https://www.rcsb.org/pages/usage-policy). No figures, abstracts, structures or third-party datasets copied. Rights for broader commercial redistribution of each connected database still need separate review.
+The former cellular literature example was retired because it was not an exported Protein run. Rights for broader commercial redistribution of each connected database still need separate review.
 
 ## Manual deployment only
 
@@ -95,7 +95,7 @@ docker image inspect "$REPOSITORY@$DIGEST" --format '{{.Id}} {{.Architecture}} {
 5. Check the existing host mapping and /api/health, logs, CPU/RAM, disk, sign-in, history, existing downloads, new search, billing balances and default storefront. Confirm no pilot listing and no invitation endpoint before reopening writes.
 6. On failure freeze writes again and preserve a separate post-upgrade snapshot. Switch back to the recorded old image with the same current mounts if compatible. The added table can stay. If a pilot has sold, old code does not recognize its ID. Prefer storefront disablement or forward fix. If restoration is necessary, replay and reconcile newer owners, queries, notes, exports, orders, payments and webhooks by identifier from the post-upgrade snapshot before reopening. Never blindly replace current records with an older snapshot.
 
-Future work outside release scope includes batch searches, team workspaces, alerts, docking and MD.
+Future work outside release scope includes batch searches, team workspaces, and alerts.
 
 ## Optional pilot and local verification
 

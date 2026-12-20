@@ -831,8 +831,7 @@ def write_activity_sheet(wb, nodes, edges):
         "Compound UID", "Compound Name", "SMILES", "Target UID", "Target Name",
         "Relation Type", "Activity Type", "Family", "Activity Value", "Units",
         "pChEMBL", "Usable In Grade", "Assay ID", "Mechanism of Action",
-        "Confidence", "Source", "Standard qualifier", "Reported endpoint", "Reported value",
-        "Reported qualifier", "Reported units", "Activity ID", "Document", "Assay type", "Organism",
+        "Confidence", "Source",
     ]
     for col, h in enumerate(headers, 1):
         ws.cell(row=1, column=col, value=h)
@@ -875,13 +874,9 @@ def write_activity_sheet(wb, nodes, edges):
             e.get("mechanism_of_action", ""),
             e.get("confidence", ""),
             e.get("source", ""),
-            *(e.get(k, "") for k in ("standard_relation", "raw_type", "raw_value", "raw_relation",
-                                     "raw_units", "activity_id", "document", "assay_type", "organism")),
         ]
         for col, val in enumerate(values, 1):
-            cell = ws.cell(row=row, column=col, value=val)
-            if col > 16:
-                cell.data_type = "s"
+            ws.cell(row=row, column=col, value=val)
         row += 1
 
     style_data(ws, row - 2, len(headers))

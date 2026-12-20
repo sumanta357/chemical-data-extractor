@@ -13,9 +13,6 @@ from openpyxl import Workbook
 from discovery import records
 
 FACTORS = {"M":9,"mM":6,"µM":3,"μM":3,"uM":3,"nM":0,"pM":-3}
-CITATION = ("Laisne M-C, Michallet S, Lafanechère L. Cancers 2021 13, 5226. "
-            "https://doi.org/10.3390/cancers13205226 Fig 3B. Adapted numerical subset, "
-            "CC BY 4.0 https://creativecommons.org/licenses/by/4.0/")
 
 
 def measurement(edge, nodes, index):
@@ -129,20 +126,6 @@ def read(folder, run, state):
                 excluded=excluded,coverage=coverage(state))
 
 
-def demo():
-    rows = []
-    for compound, value, spread in [("Colchicine","786.67","81.72"),("Nocodazole","350.00","76.38"),
-                                    ("Combretastatin A-4","4.50","0.76")]:
-        rows.append({"Compound":compound,"Target":"Microtubule content · HeLa","Organism":"Human",
-                     "Class":"Cell-based","Assay":"Fig 3B · 30 min","Endpoint":"IC50","Value":value,
-                     "Qualifier":"","Unit":"nM","nM":value,"Caution":"Reported ± "+spread+" nM",
-                     "Source":"10.3390/cancers13205226","Citation":CITATION})
-    return dict(run="tubulin-example",rows=rows,receipt={"measurements":len(rows),"source":CITATION},
-                notes="Colchicine-site context · PDB 4O2B (https://doi.org/10.2210/pdb4O2B/pdb). "
-                "These cellular responses do not measure site occupancy or direct binding. "
-                "Three selected results only. No relation qualifiers or binding constants supplied here. "+CITATION)
-
-
 def database(path):
     db = sqlite3.connect(path,timeout=5)
     db.execute("""CREATE TABLE IF NOT EXISTS private_evidence(
@@ -234,13 +217,46 @@ def cohort_export(data, ids, fingerprint):
         raise HTTPException(422,"Select 1–500 measurements")
     if any(preview[i]["reason"] or preview[i]["key"]!=preview[ids[0]]["key"] for i in ids):
         raise HTTPException(422,"Choose eligible rows from one assay cohort")
-    manifest = [["Edge record","Decision","Reason","Repeated structure","Canonical isomeric SMILES"]]
+    manifest = [["Edge record","Decision","Reason","Repeated structure","Canonical isomeric SMILES","Source","Citation"]]
     for i,r in enumerate(data["rows"]):
         m = preview[i]
         manifest.append([r["Edge record"], "Included" if i in ids else "Excluded",
-                         m["reason"] or ("" if i in ids else "Not selected"),m["duplicate"],m["smiles"]])
+                         m["reason"] or ("" if i in ids else "Not selected"),m["duplicate"],m["smiles"],r.get("Source",""),r.get("Citation","")])
     return download(dict(data, rows=[data["rows"][i] for i in ids], manifest=manifest,
                          project="QSAR cohort v1", notes="Exact concentrations only. Repeated structures retained. Verify assay protocol and missing metadata."))
+
+
+def compound_workbook(rows):
+    from openpyxl.cell import WriteOnlyCell
+    wb = Workbook(write_only=True)
+    sheet = wb.create_sheet("Compound view")
+    sheet.freeze_panes = "A2"
+    sheet.append(["Compound", "Grade", "Median pChEMBL", "Range", "Measurements", "Targets",
+                  "MW (g/mol)", "XLogP3", "TPSA (Å²)", "H-bond donors", "H-bond acceptors",
+                  "Rot. bonds", "Lipinski"])
+
+    def literal(value):
+        if not isinstance(value, str):
+            return value
+        if len(value) > 32767:
+            raise HTTPException(422, "Value exceeds Excel cell limit")
+        cell = WriteOnlyCell(sheet, value=value)
+        cell.data_type = "s"
+        return cell
+
+    for row in rows:
+        lo, hi = row.get("low"), row.get("high")
+        props = row.get("physchem") or {}
+        values = [row["name"], row["grade"], row["potency_score"],
+                  f"{lo:.2f}–{hi:.2f}" if lo is not None and hi is not None else None,
+                  row["evidence_count"], row["target_count"], row.get("molecular_weight"),
+                  *(props.get(k) for k in ("xlogp","tpsa","hbd","hba","rotatable_bonds","lipinski_violations"))]
+        sheet.append([literal(value) for value in values])
+    buf = io.BytesIO()
+    wb.save(buf)
+    return Response(buf.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="compound-view.xlsx"',
+                             "Cache-Control": "private, no-store"})
 
 
 def download(data):

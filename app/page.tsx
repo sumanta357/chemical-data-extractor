@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import Walkthrough from '@/components/Walkthrough';
 import RunRecord from '@/components/RunRecord';
-import Evidence,{Projects} from '@/components/Evidence';
+import {Projects} from '@/components/Evidence';
 import './lab.css';
 import SearchForm from '@/components/SearchForm';
 import ProgressView from '@/components/ProgressView';
@@ -229,8 +229,14 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
     void poll();
   }, [stopPolling]);
 
+  type Identity = {id:string; kind:string; name:string; species?:string; smiles?:string; parent?:string};
+  const [choice, choose] = useState<{query:string; kind:string; hops:number; options:Identity[]; status:string} | null>(null);
+  const submitting = useRef(false);
   const handleSearch = useCallback(
-    async (query: string, queryType: string, hops: number) => {
+    async (query: string, queryType: string, hops: number, resolved=false) => {
+      if (submitting.current) return;
+      submitting.current = true;
+      choose(null);
       stopPolling();
       // This number makes the call stale if the user views another search or
       // starts another run before the engine answers.
@@ -244,6 +250,21 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
         // The engine meters this search to an account, so it must carry the
         // caller's Supabase access token.
         const auth = await authHeaders();
+        if (auth.Authorization && !resolved && ['ligand','protein','auto'].includes(queryType)
+            && !/^(CHEMBL[0-9]+|CID:[0-9]+|[A-Z][0-9][A-Z0-9]{3}[0-9]|[A-Z]{14}-[A-Z]{10}-[A-Z])$/i.test(query)) {
+          const check = await fetch('/api/identity-options', {
+            method:'POST', headers:{...auth,'Content-Type':'application/json'},
+            body:JSON.stringify({query,query_type:queryType}),
+          });
+          if (!check.ok) throw new Error('Identity check unavailable. Retry or use an exact identifier.');
+          const {options,status} = await check.json();
+          if (requestSeq !== requestSeqRef.current) return;
+          if (options.length > 1 || status.includes('unavailable')) {
+            choose({query,kind:queryType,hops,options,status});
+            setIsRunning(false);
+            return;
+          }
+        }
         const res = await fetch('/api/search', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...auth },
@@ -297,6 +318,8 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
           error: err.message,
         });
         setIsRunning(false);
+      } finally {
+        submitting.current = false;
       }
     },
     [startPolling, stopPolling]
@@ -310,6 +333,7 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
   }, [stopPolling]);
 
   const handleViewSearch = useCallback(async (searchId: string) => {
+    choose(null);
     // Keep the current poller alive until this load answers: if the network
     // fails, a running search must keep updating instead of freezing. The
     // request number makes this call stale if a new search starts, another
@@ -437,7 +461,7 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
 
       <main className="mx-auto w-full max-w-content flex-1 px-4 py-7 sm:px-6 sm:py-9">
         {owner&&<a href="/admin/academics/" className="mb-3 block text-sm text-accent underline">Academy Dashboard</a>}
-        <details className="mb-4 panel p-3"><summary className="cursor-pointer font-semibold">Public example · Tubulin colchicine site · View evidence and download Excel</summary><Evidence /></details>
+
         {viewer?.signed_in&&<Projects key={viewer.user_id} />}
         {activeTab==='search' && <header className="mt-6">
           <p className="eyebrow">Research workspace</p>
@@ -453,6 +477,18 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
             {/* Query + assistant column */}
             <div className="space-y-4 lg:col-span-4 lg:sticky lg:top-[4.5rem] 2xl:col-span-3">
               <SearchForm task={task} onSearch={handleSearch} isRunning={isRunning} />
+              {choice && <section className="panel p-4 space-y-3 break-words">
+                <h2 role="status" className="font-semibold">Confirm {choice.query} · {choice.hops} hops</h2>
+                <p className="text-sm">ChEMBL · {choice.status}. Exact names and synonyms from the first 25 candidates per type. Choose one to run one search. No credit used yet.</p>
+                {choice.options.map(o=><button key={o.kind+o.id} className="block w-full text-left text-sm text-accent underline"
+                  onClick={()=>handleSearch(o.id,o.kind,choice.hops,true)}>
+                  {o.kind} · {o.name} · {o.id} · {o.kind==='protein' ? o.species || 'Species unavailable' : o.smiles || 'Structure unavailable'}
+                  {o.parent && ' · Parent '+o.parent}
+                </button>)}
+                {choice.status.includes('unavailable') && <button className="block text-accent underline"
+                  onClick={()=>handleSearch(choice.query,choice.kind,choice.hops,true)}>Run original query without confirmation</button>}
+                <button className="block underline" onClick={()=>choose(null)}>Cancel</button>
+              </section>}
               <details className="panel p-3"><summary className="cursor-pointer text-sm font-semibold">AI analyst</summary><AIAssistant
                 searchId={search && search.search_id !== 'error' ? search.search_id : null}
                 query={search?.query ?? null}
@@ -471,7 +507,7 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
                 <p className="eyebrow">Getting started</p>
                 <h2 className="mt-2 text-xl font-semibold">{task}</h2>
                 <p className="my-3 text-sm leading-6 text-fg-muted">{task==='Find molecules'?'Enter a protein name or ChEMBL target ID. Check species and assay context before selecting evidence.':task==='Build QSAR dataset'?'Start from a compound or protein. Choose one assay and review exclusions in Evidence.':task==='Explore pathways'?'Enter an accession or Reactome ID. Inspect mapped records and direct neighbors. This is pathway lookup, not enrichment.':task==='Find patents'?'Enter a compound name or publication number. Check relevance at source.':'Search a compound, protein or identifier. One hop shows direct links. A second hop follows links from those neighbors.'}</p>
-                <p className="text-xs text-fg-muted">Coverage varies by source. Try a cited export with the public tubulin example above.</p>
+                <p className="text-xs text-fg-muted">Coverage varies by source.</p>
               <div className="mt-5 border-t border-line pt-4">
                 <h3 className="font-semibold">Watch a two-hop search</h3>
                 <p className="my-2 text-xs text-fg-muted">

@@ -733,7 +733,11 @@ const COMPOUND_COLUMNS: CompoundColumn[] = [
 ];
 
 /** Sortable table of every scored compound in scope, with its properties. */
-function CompoundTable({ compounds }: { compounds: VerdictCompound[] }) {
+function CompoundTable({ intel, loading }: { intel: DecisionIntel; loading: boolean }) {
+  const compounds = intel.feasibility.compounds;
+  const [limit, setLimit] = useState(100);
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState('');
   const [detail, inspect] = useState('');
   const [sortKey, setSortKey] = useState<CompoundSortKey>('name');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
@@ -754,6 +758,28 @@ function CompoundTable({ compounds }: { compounds: VerdictCompound[] }) {
     });
   }, [compounds, sortKey, sortDir]);
 
+  async function exportView() {
+    setSaving(true);
+    setMessage('');
+    try {
+      const response = await fetch('/api/search/' + encodeURIComponent(intel.search_id) + '/compound-view', {
+        method: 'POST',
+        headers: { ...await authHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...intel.filter, order: rows.map(row => row.uid) }),
+      });
+      if (!response.ok) throw new Error();
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(await response.blob());
+      link.download = 'compound-view.xlsx';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    } catch {
+      setMessage('Export unavailable. Check your sign-in and refresh this run.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
   function toggle(key: CompoundSortKey) {
     if (key === sortKey) {
       setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
@@ -767,6 +793,12 @@ function CompoundTable({ compounds }: { compounds: VerdictCompound[] }) {
 
   return (
     <>
+      <button type="button" className="text-sm font-semibold text-accent underline disabled:opacity-50"
+        disabled={loading || saving || !rows.length} onClick={exportView}>
+        {saving ? 'Preparing Excel…' : 'Export current view'} · {rows.length} rows
+      </button>
+      <span className="ml-2 text-xs text-fg-muted">Excel · all filtered table rows in current sort order</span>
+      {message && <p role="alert">{message}</p>}
       <div
         className="mt-2 overflow-x-auto rounded-lg border border-line bg-surface"
         tabIndex={0}
@@ -819,7 +851,7 @@ function CompoundTable({ compounds }: { compounds: VerdictCompound[] }) {
             </tr>
           </thead>
           <tbody>
-            {rows.map((c) => (
+            {rows.slice(0, limit).map((c) => (
               <tr key={c.uid} className="border-b border-line last:border-b-0">
                 {COMPOUND_COLUMNS.map((col) => {
                   const rightAligned = col.key !== 'name' && col.key !== 'grade';
@@ -843,6 +875,7 @@ function CompoundTable({ compounds }: { compounds: VerdictCompound[] }) {
           </tbody>
         </table>
       </div>
+      {rows.length > limit && <button className="text-sm text-accent underline" onClick={() => setLimit(limit + 100)}>Show more compounds ({limit} of {rows.length})</button>}
       {detail && compounds.some(c=>c.uid===detail) && <section aria-label="Compound details" className="mt-3">
         <button className="text-sm text-accent" onClick={()=>inspect('')}>Close compound details</button>
         <CompoundCards compounds={compounds.filter(c=>c.uid===detail)}/>
@@ -1018,12 +1051,12 @@ function Overview({
       <div className="rounded-lg border border-line bg-surface-2 p-3.5">
         <SectionHead
           title="Compounds in scope"
-          detail="One grade per compound and target: median pChEMBL, independent measurements, low–high range. Binding (Ki, Kd) and functional (IC50, EC50) measurements stay separate."
+          detail="One grade per compound and target: median pChEMBL, independent measurements, low–high range. Summary medians can mix assay contexts. Compare like assays in Evidence."
         />
         {intel.feasibility.compounds.length ? <>
           <p className="my-2 text-xs text-fg-muted">Select a name for structure and properties. Summary grades are descriptive. Check assay comparability in Evidence.</p>
-          <CompoundTable compounds={intel.feasibility.compounds} />
-        </> : <p className="text-sm">{intel.feasibility.note}</p>}
+          <CompoundTable intel={intel} loading={loading} />
+        </> : <p className="text-sm">0 matching scored compounds. {intel.feasibility.note}</p>}
       </div>
 
       {intel.feasibility.targets && intel.feasibility.targets.length > 0 && (
@@ -1510,7 +1543,7 @@ function SourceCoverage({id}:{id:string}){
   },[id]);
   const skipped = sources?.filter(x => x.endsWith('| not queried')) ?? [];
   const outcomes = sources?.filter(x => !x.endsWith('| not queried'));
-  const partial=sources?.some(x=>/partial|unavailable|timeout|failed|interrupted/i.test(x));
+  const partial=sources?.some(x=>/partial|incomplete|unavailable|timeout|failed|interrupted/i.test(x));
   return <details className="text-xs text-fg-muted"><summary className="cursor-pointer font-semibold">
     Source coverage · {sources===undefined?'Checking…':!sources.length?'Unknown':partial?'Partial · inspect warnings':'Inspect retrieved records'}</summary>
     <p>First-hop connector outcomes and available warnings. Missing statuses are unknown. No records returned does not establish absence.</p>

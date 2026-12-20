@@ -90,15 +90,15 @@ def test_private_and_workbooks(tmp_path,monkeypatch):
     original=file.read_bytes()
     full=load_workbook(file)
     assert full.sheetnames==["Summary","Compounds","Inhibitor Activities","Activity Evidence","Publications","PDB Structures","All Relations","Patents"]
+    assert full["Activity Evidence"].max_column==16
     assert [full[s].max_row for s in ("Compounds","Activity Evidence","All Relations")]==[2,3,3]
     monkeypatch.setitem(app.searches,"job",dict(owner_user_id=1,status="completed",export_dir=str(folder),query="test"))
     monkeypatch.setattr(app._billing.auth,"current_user_optional",lambda r:{"id":int(r.headers["actor"])} if "actor" in r.headers else None)
     client=TestClient(app.app)
     url="/api/search/job/"
     assert client.get(url+"evidence").status_code==401
-    assert client.get("/api/example/tubulin").status_code==200
-    example=load_workbook(BytesIO(client.get("/api/example/tubulin/excel").content))
-    assert example["Shortlist"].max_row==4
+    for retired in ("/api/example/tubulin","/api/example/tubulin/excel"):
+        assert client.get(retired).status_code==404
     assert not any("review" in r.path for r in app.app.routes if hasattr(r,"path"))
     client.headers["actor"]="1"
     data=client.get(url+"evidence").json()

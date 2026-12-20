@@ -5,7 +5,7 @@ import { ArrowRightIcon, DownloadIcon } from '@/components/icons';
 import { btnPrimary, btnSecondary } from '@/components/ui';
 
 const guides = [
-  ['User Tutorial', 'User-Tutorial', 'Start with a public example, choose a task and trace a measurement back to its source. Save notes and reopen a run from History.'],
+  ['User Tutorial', 'User-Tutorial', 'Choose a task and trace a measurement back to its source. Save notes and reopen a run from History.'],
   ['Quick Reference', 'Quick-Reference', 'Keep the search steps, comparison checks and recovery tips beside your results.'],
   ['Export Formats Reference', 'Export-Formats-Reference', 'Choose between the full workbook, private shortlist and QSAR cohort. Match CSV identifiers and check the run record.'],
 ];
@@ -40,18 +40,6 @@ export default function ResourcesPage() {
             </div>
           </div>
           <div className="min-w-0"><Walkthrough /></div>
-        </section>
-        <section className="mt-4 flex flex-col gap-4 rounded-xl border border-accent-line bg-accent-soft p-5 sm:flex-row sm:items-center" aria-labelledby="sample">
-          <div className="flex-1">
-            <h2 id="sample" className="font-semibold">Try the public Tubulin example</h2>
-            <p className="mt-1 text-sm leading-relaxed text-fg-muted">
-              Open Public example in the workspace or download the three cited HeLa cell measurements here.
-              They measure cellular response, not direct binding at the colchicine site. No sign-in required.
-            </p>
-          </div>
-          <a className={btnSecondary} href="/api/example/tubulin/excel" download>
-            <DownloadIcon className="h-4 w-4" />Download sample Excel
-          </a>
         </section>
         <h2 className="mb-3 mt-8 text-lg font-semibold">PDF guides</h2>
         <ul className="space-y-3">

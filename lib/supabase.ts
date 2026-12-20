@@ -40,7 +40,8 @@ export function getSupabase(url?: string | null, anonKey?: string | null): Supab
       // handles a password or a refresh token itself.
       persistSession: true,
       autoRefreshToken: true,
-      detectSessionInUrl: true,
+      // Recovery exchanges its own one-time code, never an existing session.
+      detectSessionInUrl: typeof window === 'undefined' || !/^\/reset-password\/?$/.test(window.location.pathname),
       flowType: 'pkce',
     },
   });

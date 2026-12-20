@@ -28,7 +28,7 @@ function targetLabel(row: Row) {
 }
 const fields=['Compound','Target','Organism','Class','Format','Assay organism','Assay','Endpoint','Value','Qualifier','Unit','nM','Basis','Caution','Source','Citation'];
 type Preview={reason:string;duplicate:boolean;key:string[];smiles:string};
-export default function Evidence({run,cohort=false}:{run?:string;cohort?:boolean}){
+export default function Evidence({run,cohort=false}:{run:string;cohort?:boolean}){
  const [preview,review]=useState<Preview[]>([]);
  const [format,chooseFormat]=useState('');
  const [data,set]=useState<Data>(),[msg,say]=useState(''),[chosen,pick]=useState<number[]>([]);
@@ -36,7 +36,7 @@ export default function Evidence({run,cohort=false}:{run?:string;cohort?:boolean
  const [assay,choose]=useState(''),[endpoint,measure]=useState(''),[only,subset]=useState(false);
  const [compound,focus]=useState(''),[target,aim]=useState(''),[kind,group]=useState(''),[limit,more]=useState(60);
  useEffect(()=>{let active=true;
- call(run?'search/'+run+'/evidence':'example/tubulin').then(r=>r.json()).then((d:Data)=>{
+ call('search/'+run+'/evidence').then(r=>r.json()).then((d:Data)=>{
   if(!active)return;set(d);
   if(d.saved?.fingerprint===d.fingerprint&&d.saved){mark(true);pick(d.saved.indices);name(d.saved.project);note(d.saved.notes)}
   else if(d.saved)say('Files changed. Download the previous snapshot from Private shortlists before saving again.');
@@ -55,13 +55,13 @@ export default function Evidence({run,cohort=false}:{run?:string;cohort?:boolean
  const matched=data.rows.map((r,i)=>({r,i})).filter(({r,i})=>(!compound||compound===r.Compound)&&(!target||target===targetLabel(r))&&(!kind||kind===r.Class)&&(!assay||assay===r.Assay)&&(!endpoint||endpoint===r.Endpoint)&&(!format||r.Format===format)&&(!only||chosen.includes(i)));
  const key=chosen.length&&preview[chosen[0]]?JSON.stringify(preview[chosen[0]].key):'';
  const mixed=chosen.some(i=>!preview[i]||preview[i].reason||JSON.stringify(preview[i].key)!==key);
- const columns=run?fields:fields.filter(k=>!['Format','Basis','Assay organism'].includes(k));
+ const columns=fields;
  function filter(label:string,value:string,update:(s:string)=>void,get:(r:Row)=>string){
   const options=Array.from(new Set(data!.rows.map(get))).filter(Boolean);
   return options.length>0&&new Set(data!.rows.map(get)).size>1&&<label>{label}<select value={value} onChange={e=>{update(e.target.value);more(60)}}><option value="">All · {options.length}</option>{options.map(v=><option key={v} value={v}>{v}</option>)}</select></label>
  }
  return <section className="assays">
- <h3>{run?'Assay evidence':'Tubulin · Colchicine site'}</h3>
+ <h3>Assay evidence</h3>
  {run&&new Set(data.rows.map(targetLabel)).size>1&&!target&&<p role="status">Multiple target identities. Choose the target and organism below before comparing measurements.</p>}
  {data.notes&&<p>{data.notes}</p>}
  {!!data.excluded&&<p className="contextInfo">{data.excluded} {data.excluded===1?'annotation':'annotations'} without a numeric compound–target measurement {data.excluded===1?'remains':'remain'} in the graph and full export.</p>}
@@ -88,7 +88,7 @@ export default function Evidence({run,cohort=false}:{run?:string;cohort?:boolean
  {cohort&&<td>{preview[i]&&<>{preview[i].reason||'Eligible'} {preview[i].duplicate?'· Repeated':''}<details><summary>Structure</summary><code>{preview[i].smiles||'Unavailable'}</code></details></>}</td>}
  {columns.map(k=><td key={k}>{k==='Compound'&&r[k].split(' · ').length>2?<details><summary>{r[k].split(' · ').slice(0,2).join(' · ')}</summary><code>{r[k]}</code></details>:k==='Citation'&&/^CHEMBL[0-9]+$/.test(r[k])?<a target="_blank" rel="noreferrer" href={'https://www.ebi.ac.uk/chembl/explore/document/'+r[k]}>{r[k]}</a>:r[k]||'—'}</td>)}</tr>)}</tbody></table></div>}
  {matched.length>limit&&<button onClick={()=>more(limit+60)}>Show more</button>}
- {run?<><label>Project<input value={project} maxLength={120} onChange={e=>{name(e.target.value);mark(false);say("")}}/></label>
+ <label>Project<input value={project} maxLength={120} onChange={e=>{name(e.target.value);mark(false);say("")}}/></label>
  <label>Private notes<textarea value={notes} maxLength={4000} onChange={e=>{note(e.target.value);mark(false);say("")}}/></label>
   {chosen.length>500&&<p role="alert">Remove {chosen.length-500} selections to save this project.</p>}
  <small>One saved selection per run, up to 500 rows. Saving replaces your previous selection for this run. The full workbook is unchanged.</small>
@@ -96,6 +96,6 @@ export default function Evidence({run,cohort=false}:{run?:string;cohort?:boolean
  try{await call('search/'+run+'/shortlist',{method:'PUT',body:JSON.stringify({rows:chosen,project,notes,fingerprint:data.fingerprint})});mark(true);say('Saved privately.')}
  catch(e){say(String(e))}
  }}>Save shortlist</button>
- {saved&&<button onClick={()=>excel(run).catch(e=>say(String(e)))}>Download saved shortlist · Excel</button>}</>:<a className="download" href="/api/example/tubulin/excel">Download complete example · Excel</a>}
+ {saved&&<button onClick={()=>excel(run).catch(e=>say(String(e)))}>Download saved shortlist · Excel</button>}
  <p role="status">{msg}</p></>} </section>
 }

@@ -1,0 +1,154 @@
+"""Offline release contract. Optionally put the original exporter on PYTHONPATH as legacy_export."""
+import asyncio
+from io import BytesIO
+from unittest.mock import AsyncMock, Mock, patch
+
+from fastapi.testclient import TestClient
+from openpyxl import load_workbook
+import pytest
+
+import app
+import enrich_exports
+import evidence
+import scigraph
+
+
+@pytest.fixture
+def run(tmp_path, monkeypatch):
+    folder = tmp_path / "fixture"
+    folder.mkdir()
+    monkeypatch.setattr(app, "EXPORTS_DIR", tmp_path)
+    monkeypatch.setattr(app, "SEARCH_DB", tmp_path / "search.db")
+    app._init_db()
+    monkeypatch.setattr(app._billing.auth, "current_user_optional",
+                        lambda r: {"id":int(r.headers["actor"])} if "actor" in r.headers else None)
+    nodes = ["uid:ID,name,:LABEL,smiles,molecular_weight", "TARGET:T,T,Target,,", "TARGET:X,X,Target,,"]
+    edges = [":START_ID,:END_ID,:TYPE,activity_type,activity_value,units,pchembl_value,document,standard_relation"]
+    for i in range(12):
+        name = "=1+2" if i == 2 else f"Compound {i:02}"
+        nodes.append(f"COMPOUND:{i},{name},Compound,CC,{100+i if i else ''}")
+        edges.append(f"COMPOUND:{i},TARGET:{'X' if i==11 else 'T'},BINDS,Ki,{i+1},nM,{9-i/10},DOC{i},=")
+    (folder/"nodes.csv").write_text("\n".join(nodes)+"\n")
+    (folder/"edges.csv").write_text("\n".join(edges)+"\n")
+    state = dict(owner_user_id=1,status="completed",export_dir=str(folder),query="fixture")
+    monkeypatch.setitem(app.searches, "fixture", state)
+    return TestClient(app.app, headers={"actor":"1"}), folder, state
+
+
+def generate(module, folder):
+    with patch.object(module, "enrich_compounds", lambda nodes, edges:
+                      {k:v for k,v in nodes.items() if k.startswith("COMPOUND:")}), \
+         patch.object(module, "enrich_publications", return_value={}):
+        module.run_enrichment(str(folder), skip_images=True)
+    return (folder/"enriched_data.xlsx").read_bytes()
+
+
+def test_original_schema(run):
+    legacy = pytest.importorskip("legacy_export")
+    client, folder, _ = run
+    old = generate(legacy, folder)
+    new = generate(enrich_exports, folder)
+    before, after = [load_workbook(BytesIO(blob)) for blob in (old,new)]
+    assert before.sheetnames == after.sheetnames
+    for sheet in before.sheetnames:
+        def cells(book):
+            return [[(c.value,c.data_type) for c in row] for row in book[sheet]]
+        assert cells(before)==cells(after), sheet
+    assert [after[s].max_row-1 for s in ("Compounds","Activity Evidence","All Relations")]==[12]*3
+    (folder/"enriched_data.xlsx").write_bytes(old)
+    exercise(client,old)
+
+
+@pytest.mark.parametrize("kind", ["ligand","protein"])
+def test_view(run,kind):
+    client, folder, state = run
+    state["query_type"]=kind
+    exercise(client,generate(enrich_exports,folder))
+
+
+def exercise(client,original):
+    path="/api/search/fixture/"
+    full="/api/exports/enriched_data.xlsx?search_id=fixture"
+    assert client.get(full).content==original
+    for filters, count in [({},12), ({"target":"TARGET:T"},11), ({"min_pchembl":8.5},6), ({"min_pchembl":12},0)]:
+        intel=client.get(path+"decision-intel",params=filters).json()
+        rows=intel["feasibility"]["compounds"]
+        assert len(rows)==count
+        for reverse in (False,True):
+            ordered=sorted(rows,key=lambda r:r["name"],reverse=reverse)
+            body=dict(filters,order=[r["uid"] for r in ordered])
+            response=client.post(path+"compound-view",json=body)
+            if not count:
+                assert response.status_code==422
+                continue
+            sheet=load_workbook(BytesIO(response.content)).active
+            assert sheet.max_row==count+1 and sheet.max_column==13
+            assert [c.value for c in sheet["A"][1:]]==[r["name"] for r in ordered]
+            assert all(c.data_type=="s" for c in sheet["A"])
+            assert next(r[6].value for r in list(sheet.rows)[1:] if r[0].value=="Compound 00") is None
+            assert client.post(path+"compound-view",json=dict(body,order=body["order"][:-1])).status_code==409
+    data=client.get(path+"evidence").json()
+    assert client.put(path+"shortlist",json=dict(project="P",notes="private",rows=[0],fingerprint=data["fingerprint"])).status_code==200
+    assert client.get(full).content==original
+    assert client.post(path+"compound-view",json={"order":["x"]},headers={"actor":"2"}).status_code==404
+    del client.headers["actor"]
+    assert client.post(path+"compound-view",json={"order":["x"]}).status_code==401
+
+
+def test_identity_lookup(run,monkeypatch):
+    client, _, _ = run
+    source=Mock()
+    monkeypatch.setattr(app._requests,"get",source)
+    def lookup(q,kind):
+        return client.post("/api/identity-options",json=dict(query=q,query_type=kind)).json()
+    assert lookup("CHEMBL203","protein")["options"]==[]
+    source.assert_not_called()
+    source.return_value.json.return_value={"targets":[
+        dict(target_chembl_id=f"CHEMBL{i}",synonyms=["ABC"],organism=species)
+        for i,species in enumerate(["Human","Mouse"])]}
+    assert [x["species"] for x in lookup("ABC","protein")["options"]]==["Human","Mouse"]
+    source.return_value.json.return_value={"molecules":[
+        dict(molecule_chembl_id=f"CHEMBL{i}",pref_name="X",molecule_structures={"canonical_smiles":s})
+        for i,s in enumerate(["C[C@H](O)Cl","C[C@@H](O)Cl"])]}
+    assert len(lookup("X","ligand")["options"])==2
+    assert lookup("Y","ligand")=={"options":[],"status":"checked"}
+    source.side_effect=app._requests.Timeout()
+    assert "unavailable" in lookup("X","ligand")["status"]
+
+
+def test_checked_zero_and_incomplete():
+    assert evidence.coverage({})==[]
+    for pages,expected in [([{"molecules":[]}],"checked"),([None],"unavailable"),
+                           ([{"molecules":[],"page_meta":{"next":"next"}}],"capped")]:
+        c=scigraph.ChEMBLConnector(None,None)
+        c._safe_get=AsyncMock(side_effect=pages)
+        asyncio.run(c.search(None,"X","ligand"))
+        assert expected in c.coverage_status
+    c=scigraph.ChEMBLConnector(None,None)
+    c._safe_get=AsyncMock(side_effect=[{"targets":[dict(target_chembl_id="CHEMBL203",pref_name="EGFR")]},
+        {"activities":[{"molecule_chembl_id":"CHEMBL1","standard_type":"Ki","standard_value":"2","standard_units":"nM"}],"page_meta":{"next":"next"}},None])
+    entities,relations=asyncio.run(c.search(None,"EGFR","protein"))
+    assert entities and relations and "partial" in c.coverage_status
+
+
+def test_pathway_ids_and_owner(run):
+    client, folder, _ = run
+    (folder/"nodes.csv").write_text("uid:ID,name,:LABEL,canonical_id,organism\n"
+        "PATHWAY:REACTOME:R-HSA-123,Fixture,Pathway,R-HSA-123,Homo sapiens\n"
+        "TARGET:T,T,Target,T,Homo sapiens\n")
+    (folder/"edges.csv").write_text(":START_ID,:END_ID,:TYPE\nTARGET:T,PATHWAY:REACTOME:R-HSA-123,IN_PATHWAY\n")
+    uri="/api/search/fixture/pathways"
+    row,=client.get(uri).json()["rows"]
+    assert (row["mapped"],row["accession"],row["species"])==("TARGET:T","R-HSA-123","Homo sapiens")
+    assert client.get(uri,headers={"actor":"2"}).status_code==404
+
+
+def test_driver_override_and_no_fallback(monkeypatch):
+    import subprocess, sys
+    monkeypatch.setenv("DATABASE_URL","postgresql://127.0.0.1:1/fixture")
+    monkeypatch.setenv("BILLING_DRIVER","sqlite")
+    subprocess.run([sys.executable,"-c","import db; assert not db.USE_POSTGRES"],check=True)
+    monkeypatch.setenv("BILLING_DRIVER","auto")
+    subprocess.run([sys.executable,"-c",
+        "import db, billing_store as b; assert db.USE_POSTGRES; assert not b.ensure_schema(); assert db.USE_POSTGRES"],
+        check=True,capture_output=True,timeout=25)

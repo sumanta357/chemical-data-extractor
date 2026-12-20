@@ -94,6 +94,10 @@ Open **Files** to check which exports this run provides. A view can display a su
 | vector_index_metadata.json | Inspect indexing metadata. This file alone is not a trained model. |
 | search_library.json | Review available search context. Live retrieval can change. |
 
+## Export current view
+
+In Overview, sort the Compound table. Export current view saves every filtered scored compound in that order, including rows below Show more. Blank properties remain blank. This separate workbook excludes private notes and does not change the original file.
+
 ## Open a network outside the workspace
 
 Use **Copy Cytoscape link** when available, then import a network from a URL in Cytoscape. A signed link grants access to its file until expiry. Keep it private and obtain a fresh link if it expires. For longer-term use, save the network file locally.

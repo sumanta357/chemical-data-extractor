@@ -4,9 +4,7 @@ Open **Search**. The workspace uses one query and a set of task presets. Switch 
 
 ## Explore without signing in
 
-Expand **Public example**. Compare colchicine, nocodazole and combretastatin A-4. Open the cited paper and locate Figure 3B. The endpoint is microtubule content in HeLa cells. These three cellular measurements cannot establish direct occupancy of the colchicine site.
-
-Select **Download complete example · Excel** to keep the sample. The same workbook is available from Resources. It is separate from your own searches.
+Watch the captioned walkthrough in Resources. It shows Aspirin and Tubulin searches and a separate EGFR comparison. A completed search is required for your own workbook.
 
 ## Choose a starting point
 

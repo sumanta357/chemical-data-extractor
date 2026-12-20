@@ -593,7 +593,7 @@ JOBS = [
         "source": "user-tutorial.md",
         "output": "Chemical-Data-Extractor-User-Tutorial.pdf",
         "title": "User Tutorial",
-        "subtitle": "From a public example to a private, cited shortlist",
+        "subtitle": "From a search to a private, cited shortlist",
         "meta": [
             "Research workspace edition",
             "Aspirin, Tubulin and human EGFR worked examples",

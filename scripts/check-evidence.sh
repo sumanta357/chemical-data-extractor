@@ -34,7 +34,7 @@ for guide in ("User-Tutorial", "Quick-Reference", "Export-Formats-Reference"):
     assert path in page, path
     pdf = urlopen(base + path, timeout=10).read()
     assert pdf.startswith(b"%PDF-") and pdf.rstrip().endswith(b"%%EOF"), path
-for path in ("/api/example/tubulin/excel", "/walkthrough/research.mp4",
+for path in ("/walkthrough/research.mp4",
              "/walkthrough/research.webm", "/walkthrough/research.vtt",
              "/walkthrough/transcript.txt", "/walkthrough/poster.jpg"):
     assert path in page, path
@@ -42,14 +42,15 @@ print("PASS Resources links and three PDF downloads")
 CHECK
 curl -fsS "$base/walkthrough/research.vtt" | grep -q '^WEBVTT'
 curl -fsS "$base/walkthrough/research.mp4" | python3 -c 'import sys; assert sys.stdin.buffer.read()[4:8] == b"ftyp"'
-curl -fsS "$base/api/example/tubulin/excel" | python3 -c 'import sys,zipfile,io; assert zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())).testzip() is None'
+test "$(curl -s -o /dev/null -w '%{http_code}' "$base/api/example/tubulin/excel")" = 404
 code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"query":"aspirin","query_type":"auto","hops":1}' "$base/api/search")
 test "$code" = 401
 docker exec -i "$container" python - <<'PY'
 import sqlite3,pathlib,shutil,urllib.request
 d=pathlib.Path('/test/exports/abcde123')
 d.mkdir()
-urllib.request.urlretrieve('http://127.0.0.1:10000/api/example/tubulin/excel',d/'enriched_data.xlsx')
+from openpyxl import Workbook
+Workbook().save(d/'enriched_data.xlsx')
 with sqlite3.connect('/test/search.db') as db:
  db.execute("INSERT INTO searches(search_id,query,status,created_at,export_dir) VALUES('abcde123','tubulin','completed',datetime('now'),?)",(str(d),))
 with sqlite3.connect('/test/search.db') as db,sqlite3.connect('/test/backup.db') as copy:
@@ -63,4 +64,4 @@ start
 curl -fsS "$base/api/search/abcde123" | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["status"]=="completed" and r["query"]=="tubulin" and r["export_files"]'
 curl -fsS "$base/api/exports/enriched_data.xlsx?search_id=abcde123" | python3 -c 'import sys,zipfile,io; assert zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())).testzip() is None'
 docker stats --no-stream "$container"
-echo "PASS health, demo, guest denial, copied SQLite run and workbook after replacement"
+echo "PASS health, resources, guest denial, copied SQLite run and workbook after replacement"

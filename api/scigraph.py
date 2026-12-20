@@ -3737,6 +3737,8 @@ class ChEMBLConnector(BaseConnector):
     async def search(self, session: aiohttp.ClientSession, query: str, query_type: str = "auto") -> Tuple[List[Entity], List[Relation]]:
         entities, relations = [], []
         
+        self.coverage_status = None
+        issues = []
         # Use a shorter internal deadline than the graph worker. Keep finished
         # pages if another target or page stalls. Never swallow cancellation.
         deadline = time.monotonic() + self.TIMEOUT - 5
@@ -3757,11 +3759,17 @@ class ChEMBLConnector(BaseConnector):
         if do_compound_search:
             if re.match(r"^CHEMBL\d+$", query, re.I):
                 mol_url = f"https://www.ebi.ac.uk/chembl/api/data/molecule/{query.upper()}.json"
-                m_data = await self._safe_get(session, mol_url)
+                m_data = await fetch(mol_url)
+                if not m_data or not m_data.get("molecule_chembl_id"):
+                    issues.append("molecule lookup unavailable")
                 mol_list = [m_data] if m_data and "molecule_chembl_id" in m_data else []
             else:
                 mol_url = f"https://www.ebi.ac.uk/chembl/api/data/molecule/search.json?q={quote(query)}&limit=5"
-                mol_data = await self._safe_get(session, mol_url)
+                mol_data = await fetch(mol_url)
+                if not mol_data or not isinstance(mol_data.get("molecules"), list):
+                    issues.append("molecule lookup unavailable")
+                elif (mol_data.get("page_meta") or {}).get("next"):
+                    issues.append("molecule list capped")
                 mol_list = mol_data.get("molecules", []) if mol_data else []
 
             if mol_list:
@@ -3796,7 +3804,10 @@ class ChEMBLConnector(BaseConnector):
                 target_data = {"targets":[target]} if target and target.get("target_chembl_id") == query.upper() else None
             else:
                 target_data = await fetch(target_url)
-            if not target_data:
+            if target_data and (target_data.get("page_meta") or {}).get("next"):
+                issues.append("target list capped")
+            if not target_data or not isinstance(target_data.get("targets"), list):
+                issues.append("target lookup unavailable")
                 print("[ChEMBL] Target lookup unavailable. Coverage is incomplete.",flush=True)
             if target_data and target_data.get("targets") == []:
                 print("[ChEMBL] Target lookup checked · zero targets", flush=True)
@@ -3836,6 +3847,7 @@ class ChEMBLConnector(BaseConnector):
                 scored_targets = [st for st in scored_targets if st[0] >= min_confidence]
                 
                 if not scored_targets:
+                    issues.append("no qualifying target among candidates")
                     print("[ChEMBL] No matching target found in the returned candidates.",flush=True)
                 pending = []
                 for score, t in scored_targets:
@@ -3943,8 +3955,13 @@ class ChEMBLConnector(BaseConnector):
                             complete = True
                             break
                     if not complete:
+                        issues.append("activity page incomplete")
                         print(f"[ChEMBL] {target_chembl_id} · Partial coverage after {offset} activity records. Page limit, timeout or source error.",flush=True)
 
+        if issues:
+            self.coverage_status = ("partial · " if entities else "incomplete · ") + ", ".join(dict.fromkeys(issues))
+        elif not entities and (do_compound_search or do_target_search):
+            self.coverage_status = "checked · no matches"
         return entities, relations
 
 
@@ -4722,7 +4739,8 @@ class RecursiveGraphExpander:
             limit = timeout if timeout is not None else getattr(c, "TIMEOUT", 25.0)
             try:
                 result = await asyncio.wait_for(c.search(sess, q, qt), timeout=limit)
-                status = "records returned" if any(result) else "no records returned · completeness unknown"
+                status = getattr(c,"coverage_status",None) or (
+                    "records returned" if any(result) else "no records returned · completeness unknown")
                 return result
             except asyncio.TimeoutError:
                 status = "timeout"

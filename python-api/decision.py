@@ -527,7 +527,7 @@ def feasibility_verdict(
             }
         )
     compounds.sort(key=lambda c: (-c["potency_score"], c["name"]))
-    compound_list = compounds[:MAX_COMPOUND_VERDICTS]
+
 
     # ── Target summaries ────────────────────────────────────────────────
     target_summaries: List[Dict[str, Any]] = []
@@ -568,7 +568,7 @@ def feasibility_verdict(
         "high": round(max(all_values), 2),
         "families": _family_stats(records),
         "method": "pchembl_median_per_target",
-        "compounds": compound_list,
+        "compounds": compounds,
         "targets": target_summaries,
         "note": (
             "Grade is the median pChEMBL (-log10 molar) across the affinity "

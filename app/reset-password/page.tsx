@@ -9,7 +9,7 @@
  */
 
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import { SiteFooter, SiteHeader } from '@/components/SiteChrome';
 import { AlertIcon, CheckIcon, SpinnerIcon } from '@/components/icons';
 import { btnPrimary, btnSecondary, note } from '@/components/ui';
@@ -24,29 +24,36 @@ export default function ResetPasswordPage() {
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
 
+  const started = useRef(false);
+  const [valid, setValid] = useState(false);
   useEffect(() => {
-    let cancelled = false;
+    if (started.current) return;
+    started.current = true;
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('code');
+    window.history.replaceState(null, '', window.location.pathname);
     (async () => {
-      try {
-        const supabase = getSupabase();
-        if (!supabase) {
-          // The client is configured from the API, so fall back to the config
-          // endpoint before deciding a recovery session cannot exist. A failed
-          // or non-JSON answer must not leave the page on "Checking…" forever.
-          const res = await fetch('/api/billing/config');
-          if (res.ok) {
-            const cfg = await res.json();
-            getSupabase(cfg?.supabase?.url, cfg?.supabase?.anon_key);
-          }
-        }
-      } catch {
-        // The form still renders; submit explains that sign-in is unavailable.
+      if (!code) return;
+      let client = getSupabase();
+      if (!client) {
+        const res = await fetch('/api/billing/config');
+        if (!res.ok) return;
+        const cfg = await res.json();
+        client = getSupabase(cfg?.supabase?.url, cfg?.supabase?.anon_key);
       }
-      if (!cancelled) setReady(true);
-    })();
-    return () => {
-      cancelled = true;
-    };
+      if (!client) return;
+      let recovery = false;
+      const {data: {subscription}} = client.auth.onAuthStateChange(event => {
+        if (event === 'PASSWORD_RECOVERY') recovery = true;
+      });
+      try {
+        const flowId = params.get('flow_id');
+        const {data, error} = await client.auth.exchangeCodeForSession(code, flowId ? {flowId} : undefined);
+        if (!error && recovery && data.session) setValid(true);
+      } finally {
+        subscription.unsubscribe();
+      }
+    })().catch(() => setValid(false)).finally(() => setReady(true));
   }, []);
 
   async function submit(event: React.FormEvent) {
@@ -65,6 +72,8 @@ export default function ResetPasswordPage() {
     try {
       const { error: updateError } = await supabase.auth.updateUser({ password });
       if (updateError) throw updateError;
+      const { error: signOutError } = await supabase.auth.signOut({ scope: 'local' });
+      if (signOutError) throw signOutError;
       setDone(true);
     } catch (err: any) {
       setError(authErrorMessage(err));
@@ -101,6 +110,8 @@ export default function ResetPasswordPage() {
               <SpinnerIcon className="h-4 w-4 animate-spin-slow" />
               Checking your reset link…
             </p>
+          ) : !valid ? (
+            <p role="alert" className="mt-4">This link is invalid or expired. Request another from <Link className="underline" href="/">Sign in → Forgot password?</Link> and open the latest email in the same browser.</p>
           ) : (
             <form onSubmit={submit} className="panel mt-4 space-y-4 p-5">
               <p className="text-sm leading-relaxed text-fg-muted">

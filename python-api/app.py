@@ -1208,6 +1208,51 @@ async def data_sources():
     return status
 
 
+@app.post("/api/identity-options")
+def identity_options(body: SearchRequest, request: Request):
+    """Bounded ChEMBL name lookup only. No job, metering or saved query."""
+    _private_user(request)
+    import scigraph
+    query = body.query.strip()
+    kinds = {"ligand":"molecule", "protein":"target"}
+    if not query or len(query) > 160 or re.fullmatch(r"CHEMBL[0-9]+",query,re.I):
+        return {"options":[], "status":"not queried"}
+    options = {}
+    warnings = []
+    for kind, resource in kinds.items():
+        if body.query_type not in (kind, "auto"):
+            continue
+        try:
+            response = _requests.get(f"https://www.ebi.ac.uk/chembl/api/data/{resource}/search.json",
+                                     params={"q":query,"limit":25}, timeout=(2,4))
+            response.raise_for_status()
+            payload = response.json()
+            records = payload[resource+"s"]
+            if not isinstance(records,list):
+                raise ValueError()
+            if (payload.get("page_meta") or {}).get("next") or len(records) >= 25:
+                warnings.append(resource+" list may be partial")
+            for record in records:
+                uid = record.get(resource+"_chembl_id","")
+                if not re.fullmatch(r"CHEMBL[0-9]+",uid):
+                    continue
+                name = record.get("pref_name") or ""
+                term = query.casefold()
+                matches = name.casefold() == term
+                if kind == "protein":
+                    matches |= bool(scigraph.ChEMBLConnector._symbol_score(record,term))
+                else:
+                    matches |= any((s.get("molecule_synonym") or s.get("synonyms") or "").casefold()==term
+                                   for s in record.get("molecule_synonyms") or [])
+                if matches:
+                    options[kind,uid] = dict(id=uid, kind=kind, name=name, species=record.get("organism"),
+                        smiles=(record.get("molecule_structures") or {}).get("canonical_smiles"),
+                        parent=(record.get("molecule_hierarchy") or {}).get("parent_chembl_id"))
+        except (_requests.RequestException, ValueError, KeyError, TypeError, AttributeError):
+            warnings.append(resource+" lookup unavailable")
+    return {"options":list(options.values()), "status":", ".join(warnings) or "checked"}
+
+
 @app.post("/api/search", response_model=SearchStatus)
 async def start_search(request: SearchRequest, background_tasks: BackgroundTasks,
                         http_request: Request = None):
@@ -1461,20 +1506,6 @@ def private_excel(search_id: str, request: Request):
     if not saved:
         raise HTTPException(404, "No saved selection")
     return evidence.download(saved)
-
-
-@app.get("/api/example/tubulin")
-def public_example():
-    import evidence
-    return evidence.demo()
-
-
-@app.get("/api/example/tubulin/excel")
-def public_example_excel():
-    import evidence
-    return evidence.download(evidence.demo())
-
-
 
 
 @app.get("/api/search/{search_id}/discovery")
@@ -1745,6 +1776,28 @@ async def search_decision_intel(
         )
     intel["search_id"] = search_id
     return intel
+
+
+class CompoundView(BaseModel):
+    target: Optional[str] = None
+    min_pchembl: Optional[float] = None
+    order: list[str] = Field(min_length=1, max_length=1048575)
+
+
+@app.post("/api/search/{search_id}/compound-view")
+def compound_view(search_id: str, view: CompoundView, request: Request):
+    state = _owned_run(search_id, request)
+    folder = state.get("export_dir")
+    if state.get("status") != "completed" or not folder or not _export_dir_is_safe(folder):
+        raise HTTPException(404, "Completed run unavailable")
+    result = _decision.decision_intel(folder, state.get("query", ""),
+                                      target=view.target or None, min_pchembl=view.min_pchembl)
+    rows = result["feasibility"]["compounds"] if result else []
+    by_id = {row["uid"]: row for row in rows}
+    if len(view.order) != len(rows) or len(rows) != len(by_id) or set(view.order) != by_id.keys():
+        raise HTTPException(409, "Table changed. Refresh the run.")
+    import evidence
+    return evidence.compound_workbook(by_id[uid] for uid in view.order)
 
 
 @app.get("/api/search/{search_id}/cloud-link")
@@ -2275,6 +2328,8 @@ if (STATIC_DIR / "_next").is_dir():
 async def spa(full_path: str):
     """Serve the exported UI: real files when they exist, index.html for
     client-side routes. API routes above match first."""
+    if full_path.startswith("api/"):
+        raise HTTPException(404, "Unknown API route")
     if full_path:
         candidate = (STATIC_DIR / full_path).resolve()
         try:

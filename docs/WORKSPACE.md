@@ -1,6 +1,6 @@
 # Research workspace upgrade
 
-This branch follows the owner-confirmed 10eb1a5 production source through the reviewed d96988e PR #3 code. No merge of PR #2. Compare all three heads before release. Reuse the existing single-process Docker service and mounts. Leave PILOT_STOREFRONT disabled and the pilot allowance blank. The existing public example accepts no private query. Never enable guest labs or review rooms.
+This branch follows the owner-confirmed 10eb1a5 production source through the reviewed d96988e PR #3 code. No merge of PR #2. Compare all three heads before release. Reuse the existing single-process Docker service and mounts. Leave PILOT_STOREFRONT disabled and the pilot allowance blank. The public walkthrough uses recorded public searches. Never enable guest labs or review rooms.
 
 ## Research use
 

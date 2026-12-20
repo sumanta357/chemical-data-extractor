@@ -40,7 +40,7 @@ was modified.
 | Academic | ₹1,999 | 30 / month | 100 / month |
 | Starter | ₹3,999 | 50 / month | 250 / month |
 | Professional | ₹7,999 | 300 / month | 1,500 / month |
-| Team | ₹9,999 | 3,000 / month across 10 seats | 10,000 / month |
+| Team | ₹9,999 | 3,000 / month | 10,000 / month |
 
 Prices live in `PLANS` in `python-api/billing.py` and are the **only** source of
 truth — the browser can never send an amount.
