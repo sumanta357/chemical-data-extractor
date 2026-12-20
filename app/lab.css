@@ -69,8 +69,16 @@
 [role=tabpanel],.assays,.assayScroll,.labPanel,main>div>*{min-width:0;max-width:100%}
 [role=tabpanel]{overflow-wrap:anywhere}
 .assayScroll{max-height:55vh;overflow:auto}
-.assayScroll thead th{position:sticky;top:0;background:rgb(var(--surface-2));z-index:3}
+.assayScroll thead th{position:sticky;top:0;background:#edf5f4;color:#143842;z-index:3}
 .assays .assayScroll td{font-size:.81rem;max-width:18rem}
 .assays code{overflow-wrap:anywhere;white-space:normal}
-.assays .cohortBox{margin:1rem 0;background:rgb(var(--surface-2))}
+.assays .cohortBox{margin:1rem 0;background:#eff9f7}
 @media(max-width:640px){.taskBar{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.taskBar button:first-child{grid-column:1/-1}.taskBar button{padding:.5rem;font-size:.8rem}.assays select{max-width:100%}}
+
+.assays .assayScroll button.sortEvidence{background:transparent;color:inherit;padding:4px 0;border:0;white-space:nowrap;font:inherit}
+.assays button:focus-visible,.assays input:focus-visible{outline:3px solid rgb(var(--accent));outline-offset:2px}
+.assays .evidenceActions{display:flex;flex-wrap:wrap;gap:.5rem}
+.assays button:disabled{cursor:not-allowed;opacity:.65}
+.assays>label{display:block;margin-top:.75rem}
+.assays>label input,.assays>label textarea{display:block;margin:5px 0}
+.assayScroll th:first-child{min-width:74px;white-space:nowrap}

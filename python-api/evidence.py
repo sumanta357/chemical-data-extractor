@@ -3,6 +3,8 @@ import hashlib
 import io
 import json
 import sqlite3
+import re
+from functools import lru_cache
 from contextlib import closing
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -13,6 +15,41 @@ from openpyxl import Workbook
 from discovery import records
 
 FACTORS = {"M":9,"mM":6,"µM":3,"μM":3,"uM":3,"nM":0,"pM":-3}
+
+
+@lru_cache(maxsize=2048)
+def structure(smiles):
+    """Parse only the recorded structure. Never search by name or strip a salt."""
+    if not smiles:
+        return "", "Missing"
+    from rdkit import Chem, rdBase
+    try:
+        with rdBase.BlockLogs():
+            params = Chem.SmilesParserParams()
+            params.parseName = False
+            mol = Chem.MolFromSmiles(smiles, params)
+            if mol and mol.GetNumAtoms():
+                return Chem.MolToSmiles(mol, isomericSmiles=True), "Valid"
+    except (ValueError, RuntimeError):
+        pass
+    return "", "Invalid"
+
+
+def molecular_fields(row):
+    if "Compound ID" in row:
+        return row
+    # Legacy snapshots stored label, graph ID and optional structure together.
+    # Only split an unambiguous ID token, never consult a newer run.
+    result = dict(row)
+    for label, pattern in (("Compound",r"COMPOUND:\S+"),("Target",r"(?:TARGET|PROTEIN|GENE):\S+")):
+        parts = row.get(label,"").split(" · ")
+        matches = [i for i,v in enumerate(parts) if re.fullmatch(pattern,v)]
+        i = matches[0] if len(matches)==1 else None
+        result[label+" Name"] = " · ".join(parts[:i]) if i is not None else ""
+        result[label+" ID"] = parts[i] if i is not None else ""
+        if label=="Compound":
+            result["SMILES"] = parts[-1] if i is not None and i==len(parts)-2 else ""
+    return result
 
 
 def measurement(edge, nodes, index):
@@ -65,7 +102,10 @@ def measurement(edge, nodes, index):
             "Basis":"Reported" if raw else "Standardized or legacy fields only",
             "Edge record":str(index),"Text value":clean("raw_text_value"),
             "Standard endpoint":clean("activity_type"),"Standard value":clean("activity_value"),
-            "Standard unit":clean("units"),"Standard relation":clean("standard_relation")}
+            "Standard unit":clean("units"),"Standard relation":clean("standard_relation"),
+            "Compound Name":nodes.get(a,{}).get("name") or "", "Compound ID":a,
+            "SMILES":(nodes.get(a,{}).get("smiles") or "").strip(),
+            "Target Name":nodes.get(b,{}).get("name") or "", "Target ID":b}
 
 
 def coverage(state):
@@ -134,18 +174,37 @@ def database(path):
     return db
 
 
+def revision(saved):
+    return hashlib.sha256(json.dumps(saved,sort_keys=True).encode()).hexdigest() if saved else None
+
+
+def chosen_rows(data, ids, fingerprint):
+    if data["fingerprint"] != fingerprint:
+        raise HTTPException(409,"Run changed. Reopen it before continuing.")
+    if not ids or len(set(ids))!=len(ids) or min(ids)<0 or max(ids)>=len(data["rows"]):
+        raise HTTPException(422,"Choose distinct measurements from this run.")
+    return [data["rows"][i] for i in ids]
+
+
 def save(path, owner, run, data, selection):
-    ids = list(dict.fromkeys(selection.rows))
-    if not selection.project.strip() or not ids or min(ids)<0 or max(ids)>=len(data["rows"]):
-        raise HTTPException(422,"Select valid measurements and name the project")
-    if data["fingerprint"]!=selection.fingerprint:
-        raise HTTPException(409,"Run changed. Reload before saving.")
-    payload = dict(data,indices=ids,rows=[data["rows"][i] for i in ids],
+    ids = selection.rows
+    if not selection.project.strip() or len(ids)>500:
+        raise HTTPException(422,"Name the project and select 1–500 measurements.")
+    rows = chosen_rows(data, ids, selection.fingerprint)
+    payload = dict(data,indices=ids,rows=rows,
                    notes=selection.notes,project=selection.project)
     with closing(database(path)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        old = db.execute("SELECT payload FROM private_evidence WHERE owner=? AND run=?",
+                         (owner,run)).fetchone()
+        previous = json.loads(old[0]) if old else None
+        if revision(previous) != selection.previous_revision:
+            raise HTTPException(409,"Another save changed this shortlist. Reopen the run before replacing it.")
+        if previous and restore_selection(data,previous)["fingerprint"] != data["fingerprint"]:
+            raise HTTPException(409,"Source records changed. The previous snapshot is protected. Use Download selected rows.")
         db.execute("INSERT OR REPLACE INTO private_evidence VALUES(?,?,?)",
                    (owner,run,json.dumps(payload)))
-    return {"selected":len(ids)}
+    return {"selected":len(ids),"revision":revision(payload)}
 
 
 def snapshot(path, owner, run):
@@ -164,7 +223,7 @@ def restore_selection(data, saved):
             return saved
     lookup = {row["Edge record"]: i for i, row in enumerate(data["rows"])}
     ids = [lookup.get(row.get("Edge record")) for row in saved["rows"]]
-    if ids and all(i is not None and data["rows"][i] == row for i, row in zip(ids, saved["rows"])):
+    if ids and all(i is not None and all(data["rows"][i].get(k)==v for k,v in row.items()) for i, row in zip(ids, saved["rows"])):
         return dict(saved, indices=ids, fingerprint=data["fingerprint"])
     return saved
 
@@ -180,25 +239,20 @@ COHORT = ("Target", "Organism", "Class", "Assay", "Endpoint", "Format", "Assay o
 
 def cohort_preview(rows):
     from collections import Counter
-    from rdkit import Chem
-    structures = []
-    for row in rows:
-        parts = row["Compound"].split(" · ")
-        mol = Chem.MolFromSmiles(parts[-1]) if len(parts) >= 3 else None
-        structures.append(Chem.MolToSmiles(mol, isomericSmiles=True) if mol else "")
+    structures = [structure(molecular_fields(row).get("SMILES",""))[0] for row in rows]
     counts = Counter(structures)
     result = []
     for i, row in enumerate(rows):
         reason = []
         if not structures[i]:
-            reason.append("missing or invalid structure")
+            reason.append("missing structure" if not molecular_fields(row).get("SMILES") else "invalid structure")
         if not row["nM"]:
             reason.append("incompatible concentration")
         if row["Qualifier"] != "=":
             reason.append("censored or unknown relation")
         if any(not row.get(k) or row[k].lower() in ("unknown","unclassified","—") for k in COHORT[:5]):
             reason.append("incomplete assay context")
-        if not row.get("Format"):
+        if not row.get("Format") or row["Format"].lower() in ("unknown","unclassified","—"):
             reason.append("missing assay format")
         if not row.get("Citation"):
             reason.append("missing citation")
@@ -211,7 +265,7 @@ def cohort_preview(rows):
 def cohort_export(data, ids, fingerprint):
     if data["fingerprint"] != fingerprint:
         raise HTTPException(409,"Run changed. Reload the evidence.")
-    ids = list(dict.fromkeys(ids))
+    chosen_rows(data,ids,fingerprint)
     preview = cohort_preview(data["rows"])
     if not ids or min(ids)<0 or max(ids)>=len(preview) or len(ids)>500:
         raise HTTPException(422,"Select 1–500 measurements")
@@ -221,8 +275,11 @@ def cohort_export(data, ids, fingerprint):
     for i,r in enumerate(data["rows"]):
         m = preview[i]
         manifest.append([r["Edge record"], "Included" if i in ids else "Excluded",
-                         m["reason"] or ("" if i in ids else "Not selected"),m["duplicate"],m["smiles"],r.get("Source",""),r.get("Citation","")])
-    return download(dict(data, rows=[data["rows"][i] for i in ids], manifest=manifest,
+                         m["reason"] or ("" if i in ids else "Different assay cohort" if m["key"]!=preview[ids[0]]["key"] else "Not selected"),m["duplicate"],m["smiles"],r.get("Source",""),r.get("Citation","")])
+    selected = [dict(molecular_fields(data["rows"][i]), **{
+        "Canonical isomeric SMILES":preview[i]["smiles"],
+        "Repeated structure":preview[i]["duplicate"]}) for i in ids]
+    return download(dict(data, rows=selected, manifest=manifest,
                          project="QSAR cohort v1", notes="Exact concentrations only. Repeated structures retained. Verify assay protocol and missing metadata."))
 
 
@@ -231,9 +288,9 @@ def compound_workbook(rows):
     wb = Workbook(write_only=True)
     sheet = wb.create_sheet("Compound view")
     sheet.freeze_panes = "A2"
-    sheet.append(["Compound", "Grade", "Median pChEMBL", "Range", "Measurements", "Targets",
+    sheet.append(["Compound Name", "Grade", "Median pChEMBL", "Range", "Measurements", "Targets",
                   "MW (g/mol)", "XLogP3", "TPSA (Å²)", "H-bond donors", "H-bond acceptors",
-                  "Rot. bonds", "Lipinski"])
+                  "Rot. bonds", "Lipinski", "Compound ID", "SMILES", "Structure status"])
 
     def literal(value):
         if not isinstance(value, str):
@@ -250,7 +307,8 @@ def compound_workbook(rows):
         values = [row["name"], row["grade"], row["potency_score"],
                   f"{lo:.2f}–{hi:.2f}" if lo is not None and hi is not None else None,
                   row["evidence_count"], row["target_count"], row.get("molecular_weight"),
-                  *(props.get(k) for k in ("xlogp","tpsa","hbd","hba","rotatable_bonds","lipinski_violations"))]
+                  *(props.get(k) for k in ("xlogp","tpsa","hbd","hba","rotatable_bonds","lipinski_violations")),
+                  row["uid"],row.get("smiles"),structure(row.get("smiles") or "")[1]]
         sheet.append([literal(value) for value in values])
     buf = io.BytesIO()
     wb.save(buf)
@@ -259,28 +317,54 @@ def compound_workbook(rows):
                              "Cache-Control": "private, no-store"})
 
 
-def download(data):
-    wb = Workbook()
-    wb.remove(wb.active)
-    def sheet(name, rows):
+def download(data, title="Shortlist"):
+    from openpyxl.cell import WriteOnlyCell
+    from openpyxl.utils import get_column_letter
+    from itertools import chain
+    wb = Workbook(write_only=True)
+
+    def sheet(name, headers, records, numeric=()):
         ws = wb.create_sheet(name)
-        for row in rows:
-            ws.append([str(v) if v is not None else "" for v in row])
-            for cell in ws[ws.max_row]:
-                cell.data_type = "s"  # Treat notes, qualifiers and source strings as literal text.
         ws.freeze_panes = "A2"
-        ws.auto_filter.ref = ws.dimensions
-        for column in ws.columns:
-            ws.column_dimensions[column[0].column_letter].width = min(55,max(len(c.value) for c in column)+4)
+        for i,key in enumerate(headers,1):
+            ws.column_dimensions[get_column_letter(i)].width = 38 if key in ("SMILES","Citation","Source","Notes","Value","Canonical isomeric SMILES") else max(17,len(key)+4)
+        ws.append(headers)
+        count = 1
+        for values in records:
+            count += 1
+            cells = []
+            for key,v in zip(headers,values):
+                if key in numeric and v not in ("",None):
+                    cells.append(float(v))
+                else:
+                    cell = WriteOnlyCell(ws,value=str(v) if v is not None else "")
+                    cell.data_type = "s"
+                    cells.append(cell)
+            ws.append(cells)
+        ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{count}"
+
     rows = data["rows"]
-    columns = list(rows[0])
-    if "manifest" in data:
-        sheet("Selection manifest",data["manifest"])
-    sheet("Cohort" if "manifest" in data else "Shortlist",[columns]+[[r[k] for k in columns] for r in rows])
-    sheet("Citations",[["Source","Citation"]]+[[r["Source"],r["Citation"]] for r in rows])
-    sheet("Project",[["Run","Project","Notes"],[data["run"],data.get("project"),data["notes"]]])
-    sheet("Receipt",[["Field","Value"],["Selected",len(rows)],*data["receipt"].items()])
+    manifest = data.get("manifest")
+    if max(len(rows)+1,len(manifest or [])) > 1048576:
+        raise HTTPException(422,"Too many rows for one Excel sheet. Narrow your selection.")
+    # Check before openpyxl can truncate a value.
+    for values in chain((r.values() for r in rows),manifest or [],[data["receipt"].values()]):
+        if any(isinstance(v,str) and len(v)>32767 for v in values):
+            raise HTTPException(422,"A value exceeds the Excel cell limit.")
+    def exported(row):
+        r = molecular_fields(row)
+        return dict(r, **{"Structure status":structure(r.get("SMILES",""))[1]})
+    columns = list(exported(rows[0]))
+    if manifest:
+        sheet("Selection manifest",manifest[0],iter(manifest[1:]))
+        title = "Cohort"
+    sheet(title,columns,([row.get(k,"") for k in columns] for row in map(exported,rows)),("nM",))
+    sheet("Citations",["Source","Citation"],([r["Source"],r["Citation"]] for r in rows))
+    if title in ("Shortlist","Cohort"):
+        sheet("Project",["Run","Project","Notes"],[[data["run"],data.get("project"),data.get("notes")]])
+    sheet("Receipt",["Field","Value"],[["Run",data["run"]],["Selected",len(rows)],
+          ["Missing fields","Blank cells indicate unavailable metadata."],*data["receipt"].items()])
     out = io.BytesIO()
     wb.save(out)
     return Response(out.getvalue(),media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    headers={"Cache-Control":"private, no-store","Content-Disposition":'attachment; filename="shortlist.xlsx"'})
+                    headers={"Cache-Control":"private, no-store","Content-Disposition":f'attachment; filename="{title.lower().replace(" ","-")}.xlsx"' })

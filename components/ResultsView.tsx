@@ -769,10 +769,10 @@ function CompoundTable({ intel, loading }: { intel: DecisionIntel; loading: bool
   return (
     <>
       <button type="button" className="text-sm font-semibold text-accent underline disabled:opacity-50"
-        disabled={loading || saving || !rows.length} onClick={exportView}>
-        {saving ? 'Preparing Excel…' : 'Export current view'} · {rows.length} rows
+        disabled={loading || saving || !rows.length || rows.length>1048575} onClick={exportView}>
+        {saving ? 'Preparing Excel…' : 'Download filtered results (.xlsx)'} · {rows.length} rows
       </button>
-      <span className="ml-2 text-xs text-fg-muted">Excel · all filtered table rows in current sort order</span>
+      <span className="ml-2 text-xs text-fg-muted">Overview only · all scored rows matching target and minimum pChEMBL, in table order</span>
       {message && <p role="alert">{message}</p>}
       <div
         className="mt-2 overflow-x-auto rounded-lg border border-line bg-surface"
@@ -1006,7 +1006,7 @@ function Overview({
         {intel.feasibility.compounds.length ? <>
           <p className="my-2 text-xs text-fg-muted">Select a name for structure and properties. Summary grades are descriptive. Check assay comparability in Evidence.</p>
           <CompoundTable intel={intel} loading={loading} />
-        </> : <p className="text-sm">0 matching scored compounds. {intel.feasibility.note}</p>}
+        </> : <><button disabled>Download filtered results (.xlsx) · 0 rows</button><p className="text-sm">0 matching scored compounds. {intel.feasibility.note}</p></>}
       </div>
 
       {intel.feasibility.targets && intel.feasibility.targets.length > 0 && (
@@ -1496,7 +1496,7 @@ function SourceCoverage({id}:{id:string}){
   const partial=sources?.some(x=>/partial|incomplete|unavailable|timeout|failed|interrupted/i.test(x));
   return <details className="text-xs text-fg-muted"><summary className="cursor-pointer font-semibold">
     Source coverage · {sources===undefined?'Checking…':!sources.length?'Unknown':partial?'Partial · inspect warnings':'Inspect retrieved records'}</summary>
-    <p>First-hop connector outcomes and available warnings. Missing statuses are unknown. For partial results, inspect Run details and save your receipt. Check the source directly or retry with an exact ID. A new search uses a credit.</p>
+    <p>Connector outcomes by hop when recorded. Multiple queries can give different outcomes for one source. Missing statuses are unknown. For partial results, inspect Run details and save your receipt. Check the source directly or retry with an exact ID. A new search uses a credit.</p>
     <ul className="my-2 space-y-1">{outcomes?.map(x => <li key={x}>{x}</li>)}</ul>
     {skipped.length > 0 && (
       <details>

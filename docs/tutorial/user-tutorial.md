@@ -43,7 +43,7 @@ Select **Protein**, enter **Tubulin** and choose two hops. Open **Evidence** and
 
 ## Read coverage before drawing conclusions
 
-Use **Export current view** in Overview for all filtered scored compounds in table order. The full workbook remains separate.
+Use **Download filtered results (.xlsx)** in Overview for all filtered scored compounds in table order. The full workbook remains separate.
 
 Expand **Source coverage** for first-hop connector outcomes and available warnings. A returned record does not establish complete retrieval. Distinguish an explicit zero result from a timeout, unavailable service, skipped connector or unknown status. A connector can also return no rows without confirming whether its upstream lookup succeeded.
 
@@ -66,8 +66,8 @@ In a Protein search for **CHEMBL203**, check that the returned target is human e
 
 ## Save a private shortlist
 
-1. Tick the desired rows. Select **Selected only** to review the selection across filters.
-2. Enter a project label and optional private notes. Select **Save shortlist**. A new save replaces the previous selection for that run. Save a local copy first if you need both versions.
+1. Tick individual measurements or use **Select all matching** across every page. **Download selected rows (.xlsx)** includes hidden checks without saving. **Download filtered results (.xlsx)** follows the current Evidence filters and sort, even in Selected only. Select **Selected only** to review the selection across filters.
+2. Select up to 500 rows for a saved shortlist or cohort. Enter a project label and optional private notes. Select **Save shortlist**. A new save replaces the previous selection for that run. Save a local copy first if you need both versions.
 3. Select **Download saved shortlist · Excel**. Check Shortlist and Citations against the chosen source records. Inspect Project and Receipt before sharing the file.
 
 # 4. Build a dataset or inspect the graph

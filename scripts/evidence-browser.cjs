@@ -1,0 +1,85 @@
+// Use only with fixture-evidence.py in the same isolated network namespace.
+const assert=require('node:assert/strict');
+const {chromium}=require('./core');
+const host='http://127.0.0.1:10000';
+(async()=>{
+ const browser=await chromium.launch({executablePath:'/qa/browser/chrome-linux/headless_shell',args:['--disable-dev-shm-usage']});
+ try{
+  for (const [width,kind] of [[1360,'ligand'],[390,'protein']]) {
+   const p=await browser.newPage({viewport:{width,height:920},colorScheme:width===390?'dark':'light'});
+   p.setDefaultTimeout(9000);
+   const errors=[];
+   p.on('pageerror',e=>errors.push(e.name));
+   await p.route('**/*',r=>r.request().url().startsWith(host+'/')?r.continue():r.abort());
+   await p.goto(host+'/');
+   const button=name=>p.getByRole('button',{name,exact:true}).first();
+   const section=p.locator('section.assays').filter({hasText:'Assay evidence'}).first();
+   const open=async label=>{
+     await p.getByText('History',{exact:true}).filter({visible:true}).first().click();
+     await p.locator('button:visible').filter({hasText:'Fixture '+label}).first().click();
+     await p.getByText('Evidence',{exact:true}).first().click();
+     await section.getByText(/73 matching/).waitFor();
+   };
+   await open(kind);
+   const select=section.locator('select').first();
+   const rowcount=async n=>assert.equal(await section.locator('tbody tr').count(),n);
+   await rowcount(60);
+   await select.selectOption({index:1});
+   await button('Select all matching').click();
+   await section.getByText(/65 matching.*65 selected/).waitFor();
+   await select.selectOption({index:2});
+   await rowcount(8);
+   await section.getByRole('checkbox').first().check();
+   await button('Selected only').click();
+   await section.getByText(/8 matching.*66 selected/).waitFor();
+   await button('Show more').click();
+   await rowcount(66);
+   const sort=section.locator('th button').filter({hasText:/^Value /});
+   await sort.click();
+   assert.equal(await section.getByRole('checkbox').first().getAttribute('aria-label'),'Select measurement 1');
+   await sort.click();
+   assert.equal(await section.getByRole('checkbox').first().getAttribute('aria-label'),'Select measurement 66');
+   async function download(text,file){
+     const [dl]=await Promise.all([p.waitForEvent('download'),section.getByRole('button',{name:text}).first().click()]);
+     await dl.saveAs('/out/qa-'+kind+'-'+file+'.xlsx');
+   }
+   await download(/Download selected rows/,'selected');
+   await download(/Download filtered results/,'filtered');
+   await section.getByLabel('Project',{exact:true}).fill('Test project');
+   let resume,seen;
+   const gate=new Promise(r=>resume=r), started=new Promise(r=>seen=r);
+   await p.route('**/shortlist',async r=>{
+     const result=await r.fetch();
+     seen();await gate;
+     await r.fulfill({response:result});
+   });
+   await button('Save shortlist').click();await Promise.race([started,p.waitForTimeout(8000).then(()=>{throw Error('missing save')})]);
+   await section.getByLabel('Private notes').fill('Edited during save');
+   await section.getByRole('checkbox').first().press('Space');
+   resume();
+   await section.getByText(/newer edits are unsaved/).waitFor();
+   await download(/Download saved shortlist/,'saved');
+   await button('Replace saved shortlist').click();
+   await section.getByText('Saved privately.',{exact:true}).waitFor();
+   await download(/Download saved shortlist/,'updated');
+   await button('Clear selection').click();
+   await rowcount(0);
+   assert.ok(await section.getByRole('button',{name:/Download selected rows/}).isDisabled());
+   await button('All records').click();
+   await rowcount(8);
+   await p.reload();
+   await open(kind);
+   await section.getByText(/65 selected/).waitFor();
+   assert.equal(await section.getByLabel('Private notes').inputValue(),'Edited during save');
+   await section.scrollIntoViewIfNeeded();
+   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+   await section.screenshot({path:'/out/evidence-'+width+'.png'});
+   await button('Clear selection').click();
+   await open(kind==='ligand'?'protein':'ligand');
+   await section.getByText(kind==='ligand'?/0 selected/:/65 selected/).waitFor();
+   assert.deepEqual(errors,[]);
+   console.log('PASS',kind,width,'bulk, hidden, sort, download, delayed save, reload, run change');
+   await p.close();
+  }
+ }finally{await browser.close()}
+})().catch(e=>{console.error(e.message.slice(0,900));process.exitCode=1});

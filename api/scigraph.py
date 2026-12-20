@@ -4698,6 +4698,7 @@ def _select_frontier(frontier: Dict[str, float], limit: int) -> List[str]:
 
 
 class RecursiveGraphExpander:
+    QUERY_TIMEOUT = 60.0
     """Recursively traverses multi-hop cross-references to build dense knowledge subgraphs."""
 
     def __init__(self, connectors: List[BaseConnector], resolver: EntityResolver, max_hops: int = 4, max_entities_per_hop: int = 10, query_type: str = "auto"):
@@ -4756,42 +4757,56 @@ class RecursiveGraphExpander:
         q_active = [self.connectors[n] for n in target_names if n in self.connectors]
         if not q_active: q_active = list(self.connectors.values())[:3]
         print(f"    Searching '{q}' via {len(q_active)} connectors...", flush=True)
-        if hop == 0:
-            for name in self.connectors:
-                if self.connectors[name] not in q_active:
-                    print(f"[Source] {name} | not queried", flush=True)
+        self._query_number = getattr(self, "_query_number", 0) + 1
+        prefix = f"Hop {hop+1} · query {self._query_number}"
+        for name, connector in self.connectors.items():
+            if connector not in q_active:
+                print(f"[Source] {prefix} · {name} | not queried", flush=True)
 
-        async def _search_with_connector_timeout(c, sess, q, qt, timeout=None):
-            # Each connector declares its own budget; 25s is the default so a
-            # slow source cannot hold up the whole hop.
-            limit = timeout if timeout is not None else getattr(c, "TIMEOUT", 25.0)
+        async def search_one(c):
             try:
-                result = await asyncio.wait_for(c.search(sess, q, qt), timeout=limit)
-                status = getattr(c,"coverage_status",None) or (
-                    "records returned" if any(result) else "no records returned · completeness unknown")
-                return result
+                if hasattr(c,"coverage_status"):
+                    c.coverage_status = None
+                result = await asyncio.wait_for(c.search(session,q,qt),getattr(c,"TIMEOUT",25.0))
+                entities, relations = result
+                status = getattr(c,"coverage_status",None)
+                if not status:
+                    status = "records returned" if entities or relations else "unknown · no confirmed outcome"
+                elif status.startswith("checked") and (entities or relations):
+                    status = "partial · link or metadata only" if not relations else "records returned"
+                return result,status
             except asyncio.TimeoutError:
-                status = "timeout"
-                return [], []
-            except asyncio.CancelledError:
-                status = "interrupted"
-                raise
+                return ([],[]),"timeout"
             except Exception:
-                status = "failed"
-                return [], []
-            finally:
-                if hop == 0:
-                    print(f"[Source] {getattr(c, 'NAME', type(c).__name__)} | {status}", flush=True)
+                return ([],[]),"failed"
 
-        tasks = [_search_with_connector_timeout(c, session, q, qt) for c in q_active]
-        try:
-            results = await asyncio.wait_for(
-                asyncio.gather(*tasks, return_exceptions=True), timeout=60
-            )
-        except asyncio.TimeoutError:
-            logger.warning(f"[GraphExpander] Hop {hop+1} timed out globally for '{q}'")
-            print(f"\u23f1 {time.time()-q_start:.1f}s \u26a0\ufe0f timed out")
+        # Freeze the completed set at the deadline. A late exit during cancellation
+        # must never be counted as a result. Keep routing order for the resolver.
+        tasks = [asyncio.create_task(search_one(c)) for c in q_active]
+        if not tasks:
             return False
+        try:
+            done, pending = await asyncio.wait(tasks,timeout=self.QUERY_TIMEOUT)
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks,return_exceptions=True)
+        results = []
+        partial = bool(pending)
+        for c,task in zip(q_active,tasks):
+            if task in pending:
+                status = "timeout · hop deadline"
+            elif task.cancelled():
+                status = "failed · interrupted"
+            else:
+                result,status = task.result()
+                results.append(result)
+            if any(reason in status.lower() for reason in ("timeout","failed","incomplete","partial","unavailable")):
+                partial = True
+            print(f"[Source] {prefix} · {c.NAME} | {status}",flush=True)
+        if partial:
+            print(f"[Source] {prefix} | Partial",flush=True)
 
         q_elapsed = time.time() - q_start
         n_ents = sum(len(r[0]) for r in results if isinstance(r, tuple)) if isinstance(results, list) else 0

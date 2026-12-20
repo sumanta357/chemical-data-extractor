@@ -1240,6 +1240,9 @@ def identity_options(body: SearchRequest, request: Request):
                     break
             else:
                 warnings.append(resource+" list may be partial")
+            # Offer source-linked forms of a named parent, never substitute it for a specific salt.
+            named_parents = {r.get("molecule_chembl_id") for r in records
+                             if kind=="ligand" and (r.get("pref_name") or "").casefold()==query.casefold()}
             for record in records:
                 uid = record.get(resource+"_chembl_id","")
                 if not re.fullmatch(r"CHEMBL[0-9]+",uid):
@@ -1252,6 +1255,9 @@ def identity_options(body: SearchRequest, request: Request):
                     # Keep species-specific family names (e.g. tubulin alpha and beta) distinct.
                     matches |= len(term) >= 4 and term in re.findall(r"[a-z0-9]+",name.casefold())
                 else:
+                    parent = (record.get("molecule_hierarchy") or {}).get("parent_chembl_id")
+                    matches |= bool(parent and parent in named_parents)
+                    matches |= re.sub(r"^\((?:r|s|rs|\+|-|±)\)\s*-\s*", "", name.casefold())==term
                     matches |= any(term in ((s.get("molecule_synonym") or "").strip().casefold(),
                                              (s.get("synonyms") or "").strip().casefold())
                                    for s in record.get("molecule_synonyms") or [])
@@ -1422,6 +1428,7 @@ def save_annotation(search_id: str, request: Request, data: Annotation):
 
 
 class Selection(BaseModel):
+    previous_revision: Optional[str] = Field(default=None,max_length=64)
     rows: list[int] = Field(max_length=500)
     project: str = Field(max_length=120)
     notes: str = Field(max_length=4000)
@@ -1494,7 +1501,22 @@ def run_evidence(search_id: str, request: Request):
     data = _evidence(search_id, request)
     saved = evidence.snapshot(SEARCH_DB, _private_user(request), search_id)
     data["saved"] = evidence.restore_selection(data, saved)
+    data["revision"] = evidence.revision(saved)
     return JSONResponse(data, headers={"Cache-Control": "private, no-store"})
+
+
+class MeasurementExport(BaseModel):
+    rows: list[int] = Field(min_length=1,max_length=1048575)
+    fingerprint: str = Field(max_length=64)
+    scope: str = Field(pattern="^(selected|filtered)$")
+
+
+@app.post("/api/search/{search_id}/measurements.xlsx")
+def measurement_export(search_id: str, request: Request, selection: MeasurementExport):
+    import evidence
+    data = _evidence(search_id, request)
+    rows = evidence.chosen_rows(data,selection.rows,selection.fingerprint)
+    return evidence.download(dict(data,rows=rows),selection.scope.title()+" evidence")
 
 
 @app.put("/api/search/{search_id}/shortlist")
@@ -1809,7 +1831,10 @@ def compound_view(search_id: str, view: CompoundView, request: Request):
     if len(view.order) != len(rows) or len(rows) != len(by_id) or set(view.order) != by_id.keys():
         raise HTTPException(409, "Table changed. Refresh the run.")
     import evidence
-    return evidence.compound_workbook(by_id[uid] for uid in view.order)
+    # Derived enrichment may use name lookups. Only export structures recorded for this exact graph ID.
+    structures = {r["uid:ID"]:(r.get("smiles") or "").strip()
+                  for r in evidence.records(Path(folder),"nodes.csv") if r["uid:ID"] in by_id}
+    return evidence.compound_workbook(dict(by_id[uid],smiles=structures.get(uid,"")) for uid in view.order)
 
 
 @app.get("/api/search/{search_id}/cloud-link")

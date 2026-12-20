@@ -1,5 +1,7 @@
 # Evidence release and owner-run Oracle upgrade
 
+For the current workflow see [Evidence selection, local verification and release checks](EVIDENCE_SELECTION.md), [billing changes](BILLING.md) and [owner access](ACADEMY_OWNER.md). The original inventory below is historical.
+
 ## Provenance and review boundary
 
 The owner confirmed a clean manual Docker build of the 18 December main revision 10eb1a5bfc7d3f481d28c859ae7bb091d895e84d. The saved PR base and GitHub history agree. This is operator provenance. No Oracle inspection, registry attestation, deployment, release or source tag was available. No Oracle credentials are required. The server has one CPU, 2 GB RAM, swap and 50 GB disk per owner. Architecture, available disk, actual mounts, environment file, supervisor, container name, network, restart policy and registry are unknown.

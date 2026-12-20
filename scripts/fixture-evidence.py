@@ -1,0 +1,26 @@
+"""Disposable offline browser fixture. Run only inside an isolated, network-none container."""
+from pathlib import Path
+import os
+import time
+
+if __name__ == "__main__":
+    if (os.getenv("BILLING_DRIVER")!="sqlite" or os.getenv("BILLING_DB")!="/tmp/browser-billing.db"
+            or os.getenv("SEARCH_DB")!="/tmp/browser-runs.db" or os.getenv("DATABASE_URL")
+            or any(x.name!="lo" for x in Path("/sys/class/net").iterdir())):
+        raise SystemExit("Use a fresh network-none test container")
+    import app, billing_store, uvicorn
+    billing_store.init_db()
+    user=billing_store.create_supabase_user("fixture","fixture@example.invalid",email_verified=True)
+    app._billing.auth.current_user_optional=lambda request:user
+    for sid,kind in [("abcdef01","ligand"),("abcdef02","protein")]:
+        folder=app.EXPORTS_DIR/sid
+        folder.mkdir()
+        (folder/"nodes.csv").write_text("uid:ID,name,:LABEL,smiles,organism\nTARGET:T,Fixture,Target,,Human\n"+
+            "COMPOUND:A,Alpha,Compound,CCO,\nCOMPOUND:B,Beta,Compound,CC.[Na+],\n")
+        (folder/"edges.csv").write_text(":START_ID,:END_ID,:TYPE,assay_id,assay_type,assay_organism,assay_format,activity_type,activity_value,units,standard_relation,document,activity_id\n"+
+            "".join(f"COMPOUND:{'A' if i<=65 else 'B'},TARGET:T,BINDS,A,B,Human,single protein,Ki,{i},nM,=,D{i},{i}\n"
+                    for i in range(1,74)))
+        app.searches[sid]=dict(search_id=sid,query="Fixture "+kind,query_type=kind,created_at="2026-01-01T00:00:00Z",
+            progress=100,status="completed",hops=2,owner_user_id=user["id"],export_dir=str(folder),log=[],elapsed_seconds=1,
+            export_files=app._list_export_files(str(folder),sid))
+    uvicorn.run(app.app,host="127.0.0.1",port=10000,log_level="error",access_log=False)

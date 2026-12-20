@@ -56,7 +56,14 @@ def test_original_schema(run):
         assert cells(before)==cells(after), sheet
     assert [after[s].max_row-1 for s in ("Compounds","Activity Evidence","All Relations")]==[12]*3
     (folder/"enriched_data.xlsx").write_bytes(old)
-    exercise(client,old)
+    (folder/"graph.graphml").write_text("<graphml/>")
+    frozen={f.name:f.read_bytes() for f in folder.iterdir() if f.suffix in {".csv",".graphml"}}
+    for phase in ("before","after"):
+        if phase=="after":
+            exercise(client,old)
+        for name,content in frozen.items():
+            response=client.get(f"/api/exports/{name}?search_id=fixture",headers={"actor":"1"})
+            assert response.status_code==200 and response.content==content
 
 
 @pytest.mark.parametrize("kind", ["ligand","protein"])
@@ -82,9 +89,11 @@ def exercise(client,original):
                 assert response.status_code==422
                 continue
             sheet=load_workbook(BytesIO(response.content)).active
-            assert sheet.max_row==count+1 and sheet.max_column==13
+            assert sheet.max_row==count+1 and sheet.max_column==16
             assert [c.value for c in sheet["A"][1:]]==[r["name"] for r in ordered]
             assert all(c.data_type=="s" for c in sheet["A"])
+            assert [r["Compound ID"] for r in records_in(sheet)]==[r["uid"] for r in ordered]
+            assert all(r["SMILES"]=="CC" and r["Structure status"]=="Valid" for r in records_in(sheet))
             assert next(r[6].value for r in list(sheet.rows)[1:] if r[0].value=="Compound 00") is None
             assert client.post(path+"compound-view",json=dict(body,order=body["order"][:-1])).status_code==409
     data=client.get(path+"evidence").json()
@@ -112,6 +121,13 @@ def test_identity_lookup(run,monkeypatch):
         for i,s in enumerate(["C[C@H](O)Cl","C[C@@H](O)Cl"])]}
     assert len(lookup("X","ligand")["options"])==2
     assert lookup("Y","ligand")=={"options":[],"status":"checked"}
+    source.return_value.json.return_value={"molecules":[
+        dict(molecule_chembl_id=f"CHEMBL{i}",pref_name=name,
+             molecule_hierarchy={"parent_chembl_id":parent})
+        for i,(name,parent) in enumerate([("Drug","CHEMBL0"),("Drug hydrochloride","CHEMBL0"),
+                                         ("(R)-Drug","CHEMBL2"),("Drug analog","CHEMBL3")])]}
+    assert [x["id"] for x in lookup("Drug","ligand")["options"]]==["CHEMBL0","CHEMBL1","CHEMBL2"]
+    assert [x["id"] for x in lookup("Drug hydrochloride","ligand")["options"]]==["CHEMBL1"]
     source.side_effect=app._requests.Timeout()
     assert "unavailable" in lookup("X","ligand")["status"]
 
@@ -184,3 +200,104 @@ def test_source_states(cls,query,kind,response,expected):
     assert expected in connector.coverage_status
     if query=="Tubulin":
         assert "/search?" in connector._safe_get.call_args.args[1]
+
+
+@pytest.mark.parametrize("hop",[0,1])
+def test_deadline_retains_completed_graph_and_coverage(monkeypatch,capsys,hop):
+    class Fast:
+        NAME="Fast"
+        async def search(self,*args):
+            nodes=[scigraph.Entity(uid=uid,entity_type=kind,preferred_name=uid,canonical_id=uid)
+                   for uid,kind in [("COMPOUND:A",scigraph.EntityType.COMPOUND),("TARGET:T",scigraph.EntityType.TARGET)]]
+            edge=scigraph.Relation(source_uid=nodes[0].uid,target_uid=nodes[1].uid,
+                                   relation_type=scigraph.RelationType.BINDS,evidence=[])
+            return nodes,[edge]
+    class Slow:
+        NAME="Slow"
+        async def search(self,*args):
+            await asyncio.Event().wait()
+    class Silent:
+        NAME="Silent"
+        async def search(self,*args):
+            return [],[]
+    class Skipped(Fast):
+        NAME="Skipped"
+    monkeypatch.setattr(scigraph.QueryRouter,"route",lambda q:["Fast","Slow","Silent"])
+    resolver=scigraph.EntityResolver(scigraph.UniversalIDTranslator())
+    engine=scigraph.RecursiveGraphExpander([Fast(),Slow(),Silent(),Skipped()],resolver)
+    engine.QUERY_TIMEOUT=0.1
+    asyncio.run(engine._expand_query("fixture",None,"protein",hop,{}))
+    assert set(resolver.entities)=={"COMPOUND:A","TARGET:T"}
+    assert len(resolver.relations)==1
+    outcomes=evidence.coverage(dict(log=capsys.readouterr().out.splitlines()))
+    assert len(outcomes)==5 and all(x.startswith(f"Hop {hop+1} ") for x in outcomes)
+    for label in ("Fast | records returned","Slow | timeout","Silent | unknown","Skipped | not queried","| Partial"):
+        assert any(label in line for line in outcomes)
+    assert not any("Slow | records" in line for line in outcomes)
+
+
+def records_in(sheet):
+    headers,*values = list(sheet.values)
+    return [dict(zip(headers,r)) for r in values]
+
+
+@pytest.mark.parametrize("kind", ["protein","ligand"])
+def test_measurements_and_snapshot_conflicts(run,kind):
+    client, folder, state = run
+    state["query_type"]=kind
+    base="/api/search/fixture/"
+    structures=["C[C@H](O)Cl","C[C@@H](O)Cl","CC.[Na+]","","bad!"]
+    (folder/"nodes.csv").write_text("uid:ID,name,:LABEL,smiles,organism\nTARGET:T,Exact,Target,,Human\n"+
+        "".join(f"COMPOUND:{i},Same name,Compound,{s},\n" for i,s in enumerate(structures)))
+    edges=folder/"edges.csv"
+    edges.write_text(":START_ID,:END_ID,:TYPE,assay_id,assay_type,assay_organism,assay_format,activity_type,activity_value,units,standard_relation,document,activity_id\n"+
+        "".join(f"COMPOUND:{i%5},TARGET:T,BINDS,A,B,Human,single protein,Ki,{i+1}.50,uM,{'<' if i==5 else '='},D{i},{i}\n" for i in range(73)))
+    data=client.get(base+"evidence").json()
+    assert len(data["rows"])==73
+    download=base+"measurements.xlsx"
+    def export(ids,scope):
+        return dict(rows=ids,scope=scope,fingerprint=data["fingerprint"])
+    for scope in ["selected","filtered"]:
+        for ids in [list(range(73)),list(reversed(range(73))),[72,5,0,4,3]]:
+            response=client.post(download,json=export(ids,scope))
+            wb=load_workbook(BytesIO(response.content))
+            assert "Project" not in wb.sheetnames
+            rows=records_in(wb.active)
+            assert [r["Edge record"] for r in rows]==[str(i+1) for i in ids]
+            for i,r in zip(ids,rows):
+                assert r["Compound ID"]==f"COMPOUND:{i%5}" and r["Compound Name"]=="Same name"
+                assert (r["SMILES"] or "")==structures[i%5]
+                assert r["Structure status"]==["Valid","Valid","Valid","Missing","Invalid"][i%5]
+                assert r["Target ID"]=="TARGET:T" and r["Target Name"]=="Exact" and r["Organism"]=="Human"
+                assert r["Value"]==f"{i+1}.50" and r["Qualifier"]==("<" if i==5 else "=")
+                assert r["Unit"]=="uM" and r["nM"]==(i+1.5)*1000 and r["Citation"]==f"D{i}"
+                assert r["Assay"]=="A" and r["Assay type"]=="B"
+    for ids in ([],[0,0],[-1],[73]):
+        assert client.post(download,json=export(ids,"selected")).status_code==422
+    assert client.post(download,json=export([0],"selected"),headers={"actor":"2"}).status_code==404
+    selection=dict(rows=[72,5,0],project="A",notes="=private",fingerprint=data["fingerprint"])
+    res=client.put(base+"shortlist",json=selection)
+    revision=res.json()["revision"]
+    assert client.put(base+"shortlist",json=selection).status_code==409
+    updated=dict(selection,rows=[1,0],previous_revision=revision)
+    assert client.put(base+"shortlist",json=updated).status_code==200
+    assert client.put(base+"shortlist",json=updated).status_code==409
+    saved=client.get(base+"evidence").json()
+    assert saved["saved"]["indices"]==[1,0]
+    cohort=dict(rows=[72,1,0],fingerprint=data["fingerprint"])
+    wb=load_workbook(BytesIO(client.post(base+"cohort",json=cohort).content))
+    included=records_in(wb["Cohort"])
+    assert [r["Compound ID"] for r in included]==["COMPOUND:2","COMPOUND:1","COMPOUND:0"]
+    assert [r["Canonical isomeric SMILES"] for r in included]==[structures[i] for i in [2,1,0]]
+    assert all(isinstance(r["nM"],(float,int)) and r["Source"] and r["Citation"] and r["Repeated structure"] for r in included)
+    manifest=records_in(wb["Selection manifest"])
+    assert len(manifest)==73 and "structure" in manifest[3]["Reason"] and "censored" in manifest[5]["Reason"]
+    for i in (3,4,5):
+        assert client.post(base+"cohort",json=dict(cohort,rows=[i])).status_code==422
+    edges.write_text(edges.read_text().replace("1.50,uM","2.50,uM"))
+    fresh=client.get(base+"evidence").json()
+    assert client.post(download,json=export([0],"selected")).status_code==409
+    assert client.put(base+"shortlist",json=dict(updated,previous_revision=fresh["revision"],fingerprint=fresh["fingerprint"])).status_code==409
+    previous=load_workbook(BytesIO(client.get("/api/shortlists/fixture/excel").content))
+    assert [r["Value"] for r in records_in(previous["Shortlist"])]==["2.50","1.50"]
+    assert previous["Project"]["C2"].data_type=="s"
