@@ -23,6 +23,7 @@ from collections import defaultdict
 from typing import Optional
 
 import openpyxl
+from measurement_score import activity_label
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 
@@ -500,13 +501,8 @@ def enrich_compounds(nodes, edges):
                 enriched += 1
             continue
 
-        if not name:
-            continue
-
-        result = pubchem_smiles(name)
-        if result:
-            _apply_pubchem_props(node, result)
-            enriched += 1
+        # No name-only fallback. A missing structure is preferable to a namesake.
+        continue
 
     print(f"  Enriched {enriched} compounds with PubChem data")
     return compound_nodes
@@ -515,7 +511,7 @@ def enrich_compounds(nodes, edges):
 def _apply_pubchem_props(node: dict, result: dict) -> None:
     """Copy fetched PubChem properties onto a compound node."""
     for key, field in (
-        ("smiles", "_enriched_smiles"),
+        # Preserve the exact structure from the graph, including salt and stereochemistry.
         ("formula", "_enriched_formula"),
         ("mw", "_enriched_mw"),
         ("inchi", "_enriched_inchi"),
@@ -738,7 +734,7 @@ def write_inhibitors_sheet(wb, nodes, edges):
     row = 2
     for e in edges:
         rel_type = e.get(":TYPE", "")
-        if rel_type not in ("INHIBITS", "BINDS", "ACTIVE_AGAINST"):
+        if rel_type not in ("INHIBITS", "BINDS", "ACTIVE_AGAINST", "MEASURED_ACTIVITY"):
             continue
 
         src_id = e.get(":START_ID", "")
@@ -755,7 +751,7 @@ def write_inhibitors_sheet(wb, nodes, edges):
         ws.cell(row=row, column=3, value=tgt_name)
         ws.cell(row=row, column=4, value=tgt_id)
         ws.cell(row=row, column=5, value=e.get("activity_type", ""))
-        ws.cell(row=row, column=6, value=e.get("activity_value", ""))
+        ws.cell(row=row, column=6, value=activity_label(e))
         ws.cell(row=row, column=7, value=e.get("units", ""))
         ws.cell(row=row, column=8, value=e.get("pchembl_value", ""))
         ws.cell(row=row, column=9, value=e.get("mechanism_of_action", ""))
@@ -784,38 +780,14 @@ def _pchembl_for_export(edge: dict) -> tuple:
     numeric values with a known unit are converted. % inhibition and censored
     values (>, <) are not affinity values and are marked not usable.
     """
-    import math
-
-    kinds = ("IC50", "KI", "EC50", "POTENCY", "KD", "AC50")
-    units = {"M": 1.0, "MM": 1e-3, "UM": 1e-6, "NM": 1e-9, "PM": 1e-12, "FM": 1e-15}
+    from measurement_score import _pchembl_value, _AFFINITY_KINDS
     kind = (edge.get("activity_type") or "").strip().upper().replace(" ", "")
-    base = kind[1:] if kind.startswith("P") else kind
-    family = "binding" if base in ("KI", "KD") else "functional" if base in kinds else "other"
-
-    def valid(v):
-        return v if v is not None and 0.0 < v <= 14.0 else None
-
-    try:
-        recorded = valid(float(edge.get("pchembl_value") or ""))
-    except ValueError:
-        recorded = None
-    if recorded is not None:
-        return round(recorded, 2), family, family != "other"
-    try:
-        value = float(edge.get("activity_value") or "")
-    except ValueError:
-        return "", family, False
-    if kind.startswith("P") and base in kinds:
-        v = valid(value)
-        return (round(v, 2), family, True) if v is not None else ("", family, False)
-    if base not in kinds:
-        return "", family, False
-    unit = (edge.get("units") or "").strip().replace("µ", "u").replace("μ", "u").upper()
-    factor = units.get(unit)
-    if factor is None or value <= 0:
-        return "", family, False
-    v = valid(round(-math.log10(value * factor), 2))
-    return (v, family, True) if v is not None else ("", family, False)
+    base = kind[1:] if kind.startswith("P") and kind[1:] in _AFFINITY_KINDS else kind
+    family = "binding" if base in ("KI","KD") else "functional" if base in _AFFINITY_KINDS else "other"
+    if "cell-based" in (edge.get("assay_format") or "").lower().replace(" ","-"):
+        family = "cell-based"
+    score = _pchembl_value(edge)
+    return (round(score,2) if score is not None else "", family, score is not None and family!="other")
 
 
 def write_activity_sheet(wb, nodes, edges):
@@ -856,6 +828,7 @@ def write_activity_sheet(wb, nodes, edges):
         is_target = tgt_id.upper().startswith(("TARGET:", "PROTEIN:", "GENE:")) or "TARGET" in tgt_node.get(":LABEL", "").upper() or "PROTEIN" in tgt_node.get(":LABEL", "").upper()
         if not is_target and relation not in ("INHIBITS", "BINDS", "ACTIVE_AGAINST", "INTERACTS_PHYSICALLY_WITH"):
             continue
+        value = activity_label(e)
         pchembl, family, usable = _pchembl_for_export(e)
         values = [
             src_id,
@@ -1003,7 +976,7 @@ def write_relations_sheet(wb, nodes, edges):
         ws.cell(row=row, column=6, value=tgt_node.get(":LABEL", ""))
         ws.cell(row=row, column=7, value=e.get(":TYPE", ""))
         ws.cell(row=row, column=8, value=e.get("activity_type", ""))
-        ws.cell(row=row, column=9, value=e.get("activity_value", ""))
+        ws.cell(row=row, column=9, value=activity_label(e))
         ws.cell(row=row, column=10, value=e.get("units", ""))
         ws.cell(row=row, column=11, value=e.get("pchembl_value", ""))
         ws.cell(row=row, column=12, value=e.get("mechanism_of_action", ""))
@@ -1184,7 +1157,7 @@ def _run_pipeline(skip_images: bool = False):
     pub_enriched = sum(1 for n in pub_nodes.values() if n.get("_crossref_title"))
 
     # 5. Count inhibitors
-    inhibitor_edges = [e for e in edges if e.get(":TYPE", "") in ("INHIBITS", "BINDS", "ACTIVE_AGAINST")]
+    inhibitor_edges = [e for e in edges if e.get(":TYPE", "") in ("INHIBITS", "BINDS", "ACTIVE_AGAINST", "MEASURED_ACTIVITY")]
     pdb_edges = [e for e in edges if e.get(":TYPE", "") == "HAS_STRUCTURE"]
 
     # 6. Write Excel

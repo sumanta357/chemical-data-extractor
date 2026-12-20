@@ -9,7 +9,7 @@ import {
   Plan,
   createOrder,
   getConfig,
-  getMe,
+  getMe, getUsage, type UsageReport,
   getPlans,
   getProfile,
   loadCheckoutScript,
@@ -111,6 +111,15 @@ export default function AccountPanel({
   const [config, setConfig] = useState<BillingConfig | null>(null);
   const [plans, setPlans] = useState<Plan[]>([]);
   const [entitlement, setEntitlement] = useState<Entitlement | null>(null);
+  const [usage,setUsage]=useState<UsageReport|null>();
+  useEffect(()=>{
+    let live=true;
+    setUsage(undefined);
+    if(open&&entitlement?.signed_in) getUsage().then(result=>{
+      if(live&&result.entitlement.user_id===entitlement.user_id)setUsage(result)
+    }).catch(()=>{if(live)setUsage(null)});
+    return ()=>{live=false};
+  },[open,entitlement]);
   const [view, setView] = useState<View>(pricingPage ? 'plans' : 'account');
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -186,6 +195,12 @@ export default function AccountPanel({
       /* stay anonymous if the account service is unavailable */
     }
   }, [config, onChange, loadProfile]);
+
+  useEffect(()=>{
+    const reload=()=>{void refresh()};
+    window.addEventListener('usage-changed',reload);
+    return ()=>window.removeEventListener('usage-changed',reload);
+  },[refresh]);
 
   // Supabase owns sign-out; there is no server session to destroy.
   useEffect(() => {
@@ -986,10 +1001,10 @@ export default function AccountPanel({
 
               <p className="text-[11px] leading-relaxed text-fg-subtle">
                 {academicVerified
-                  ? `Verified as ${academic?.verified_email}. The verification is checked again on the server when the payment is made.`
+                  ? `Eligible domain for ${academic?.verified_email}. The verification is checked again on the server when the payment is made.`
                   : academic?.mailbox_proof_required
                   ? 'We will email a confirmation link to the address you enter.'
-                  : 'We currently confirm that the domain belongs to an academic institution.'}
+                  : 'This checks domain eligibility only. Mailbox ownership and institutional affiliation remain unconfirmed.'}
               </p>
             </form>
           )}
@@ -1158,7 +1173,7 @@ export default function AccountPanel({
                     {entitlement?.plan_name}
                   </dd>
                   <dd className="mt-1 text-xs text-fg-muted tabular-nums">
-                    {used} of {limit} searches used
+                    {used} of {limit} searches used or reserved
                   </dd>
                 </div>
                 <div className="rounded-lg border border-line bg-surface-2 px-4 py-3">
@@ -1181,6 +1196,20 @@ export default function AccountPanel({
                 </div>
               </dl>
 
+              <section className="rounded-lg border border-line p-4 text-sm" aria-label="Search credits and payments">
+                <h3 className="font-semibold">Search credits</h3>
+                <p className="my-2">{entitlement?.searches_completed??'—'} completed · {entitlement?.searches_reserved??'—'} reserved · {entitlement?.searches_remaining??'—'} remaining</p>
+                {usage&&<p className="text-xs text-fg-muted">{usage.released} released after failed or incomplete runs this period.</p>}
+                <details className="mt-3"><summary className="cursor-pointer font-semibold">Recent payments</summary>
+                 {usage===undefined?'Loading…':usage===null?'Payment history unavailable. Reopen Account to retry.':!usage.payments.length?'No payments recorded.':
+                  usage.payments.map((row,i)=><div key={i} className="mt-2 border-t border-line pt-2">
+                    <p>{row.plan_name||row.plan||'Plan unavailable'} · {row.amount_paise==null?'Amount unavailable':'₹'+(row.amount_paise/100).toFixed(2)} · {row.status}</p>
+                    <p className="text-xs text-fg-muted">{new Date(row.created_at).toLocaleDateString()} {row.searches!=null?' · '+row.searches+' searches':''}
+                      {row.access_status==='queued'?' · Queued after current access':''}
+                      {row.refunded_paise?' · Refund ₹'+(row.refunded_paise/100).toFixed(2)+(row.status==='refunded'?'':' · Review pending'):''}</p>
+                  </div>)}
+                </details>
+              </section>
               {entitlement?.email_verified === false && (
                 <p className={note('warning')}>
                   Your email address has not been confirmed yet. Check your inbox,

@@ -65,6 +65,10 @@ def measurement(edge, nodes, index):
     raw = any(clean("raw_"+key) for key in ("value","text_value","type","units","relation"))
     endpoint, value, qualifier, unit = map(clean, ("raw_type","raw_value","raw_relation","raw_units")
         if raw else ("activity_type","activity_value","standard_relation","units"))
+    fallback = bool(raw and (not value or not endpoint or not unit) and clean("activity_value")
+                    and clean("activity_type") and clean("units"))
+    if fallback:
+        endpoint,value,qualifier,unit = map(clean,("activity_type","activity_value","standard_relation","units"))
     # A bound can be embedded in a BindingDB value. Keep the untouched
     # activity_value in Standard value and expose the bound in its own field.
     if not raw and not qualifier and clean("source").startswith("BindingDB"):
@@ -80,6 +84,12 @@ def measurement(edge, nodes, index):
     caution = []
     if not all([assay,organism,endpoint,kind,fmt,a,b]) or category=="Unclassified":
         caution.append("Incomplete metadata")
+    from measurement_score import qualifier as bound_label
+    discrepancy = bound_label(edge)
+    if fallback:
+        caution.append("Incomplete reported fields · standardized value shown")
+    if discrepancy and discrepancy!="=" and discrepancy!=qualifier:
+        caution.append("Check conflicting qualifiers")
     if qualifier != "=":
         caution.append("Qualified result" if qualifier else "Missing qualifier")
     nm = ""
@@ -94,18 +104,19 @@ def measurement(edge, nodes, index):
     except InvalidOperation:
         caution.append("Missing or non-positive numeric value")
     source = "ChEMBL activity "+clean("activity_id") if clean("activity_id") else assay
+    extra = {"Reported "+k:clean("raw_"+k) for k in ("value","relation","type","units")} if fallback else {}
     return {"Compound":identity(a),"Target":identity(b),"Organism":organism,
             "Class":category,"Assay":assay,"Endpoint":endpoint,"Value":value or clean("raw_text_value"),
             "Qualifier":qualifier,"Unit":unit,"nM":nm,"Caution":" · ".join(caution),
             "Source":source or (clean("source")+" · " if clean("source") else "")+"edges.csv record "+str(index),"Citation":clean("document"),
             "Assay organism":clean("assay_organism"),"Assay type":kind,"Format":fmt,
-            "Basis":"Reported" if raw else "Standardized or legacy fields only",
+            "Basis":"Standardized fallback" if fallback else "Reported" if raw else "Standardized or legacy fields only",
             "Edge record":str(index),"Text value":clean("raw_text_value"),
             "Standard endpoint":clean("activity_type"),"Standard value":clean("activity_value"),
             "Standard unit":clean("units"),"Standard relation":clean("standard_relation"),
             "Compound Name":nodes.get(a,{}).get("name") or "", "Compound ID":a,
             "SMILES":(nodes.get(a,{}).get("smiles") or "").strip(),
-            "Target Name":nodes.get(b,{}).get("name") or "", "Target ID":b}
+            "Target Name":nodes.get(b,{}).get("name") or "", "Target ID":b, **extra}
 
 
 def coverage(state):
@@ -156,11 +167,8 @@ def read(folder, run, state):
     for name in ("nodes.csv","edges.csv","enriched_data.xlsx"):
         path = folder/name
         if path.is_file() and not path.is_symlink():
-            h = hashlib.sha256()
-            with path.open("rb") as f:
-                for chunk in iter(lambda:f.read(65536), b""):
-                    h.update(chunk)
-            receipt["SHA256 "+name] = h.hexdigest()
+            from research import file_digest
+            receipt["SHA256 "+name] = file_digest(path)
     fingerprint = hashlib.sha256(json.dumps(rows,sort_keys=True).encode()).hexdigest()
     return dict(run=run,rows=rows,receipt=receipt,fingerprint=fingerprint,
                 excluded=excluded,coverage=coverage(state))
@@ -248,6 +256,8 @@ def cohort_preview(rows):
             reason.append("missing structure" if not molecular_fields(row).get("SMILES") else "invalid structure")
         if not row["nM"]:
             reason.append("incompatible concentration")
+        if row.get("Basis")=="Standardized fallback" or "conflicting qualifiers" in row.get("Caution",""):
+            reason.append("verify incomplete or conflicting source fields")
         if row["Qualifier"] != "=":
             reason.append("censored or unknown relation")
         if any(not row.get(k) or row[k].lower() in ("unknown","unclassified","—") for k in COHORT[:5]):
@@ -355,6 +365,10 @@ def download(data, title="Shortlist"):
         r = molecular_fields(row)
         return dict(r, **{"Structure status":structure(r.get("SMILES",""))[1]})
     columns = list(exported(rows[0]))
+    for row in rows:
+        for key in row:
+            if key not in columns:
+                columns.append(key)
     if manifest:
         sheet("Selection manifest",manifest[0],iter(manifest[1:]))
         title = "Cohort"

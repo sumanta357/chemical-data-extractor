@@ -1514,6 +1514,24 @@ export default function ResultsView({ search, task, signed }: Props & {task:stri
     setTab(task==='Find patents'?'patents':task==='Explore pathways'&&signed?'pathways':task==='Build QSAR dataset'||task==='Find molecules'?'evidence':'overview');
   },[task,signed]);
   const [tab, setTab] = useState<TabId>('overview');
+  const [openedEvidence,openEvidence]=useState(false);
+  useEffect(()=>{if(tab==='evidence')openEvidence(true)},[tab]);
+  const [patentError,setPatentError]=useState('');
+  const [attempt,retryPatents]=useState(0);
+  const [recovering,busyRecovery]=useState(false);
+  const [recoveryError,setRecoveryError]=useState('');
+  const [restored,restore]=useState<SearchState['export_files']>();
+  async function retryWorkbook(){
+    busyRecovery(true);setRecoveryError('');
+    try{
+      const res=await fetch('/api/search/'+encodeURIComponent(search.search_id)+'/retry-workbook',
+         {method:'POST',headers:await authHeaders()});
+      const body=await res.json();
+      if(!res.ok)throw Error(body.detail||'Retry unavailable');
+      restore(body.files);
+    }catch(e){setRecoveryError(e instanceof Error?e.message:'Retry unavailable')}
+    finally{busyRecovery(false)}
+  }
   const [intel, setIntel] = useState<DecisionIntel | null>(null);
   const [intelError, setIntelError] = useState<string | null>(null);
   const [intelBusy, setIntelBusy] = useState(false);
@@ -1528,7 +1546,7 @@ export default function ResultsView({ search, task, signed }: Props & {task:stri
   // the old verdict under the new filter controls.
   const intelReqRef = useRef(0);
 
-  const files = search.export_files;
+  const files = restored ?? search.export_files;
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -1607,17 +1625,17 @@ export default function ResultsView({ search, task, signed }: Props & {task:stri
           `/api/search/${encodeURIComponent(search.search_id)}/patents`,
           { headers: await authHeaders() }
         );
-        if (!res.ok) return;
+        if (!res.ok) throw Error([404,410].includes(res.status)?'Patent files are unavailable or expired.':'Patent request failed. Check your connection and try again.');
         const body = (await res.json()) as SearchPatents;
         if (alive && body) setPatents(body);
-      } catch {
-        // Secondary information: a failed lookup must not break the page.
+      } catch (e) {
+        if(alive)setPatentError(e instanceof Error?e.message:'Patent request failed.');
       }
     })();
     return () => {
       alive = false;
     };
-  }, [search.search_id]);
+  }, [search.search_id,attempt]);
 
   const counts = useMemo(
     () => ({
@@ -1644,7 +1662,7 @@ export default function ResultsView({ search, task, signed }: Props & {task:stri
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1.5 rounded-md border border-success-line bg-success-soft px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-success">
                 <CheckIcon className="h-3 w-3" />
-                Completed
+                {!restored&&search.error?"Partial":"Completed"}
               </span>
               <h2 className="min-w-0 truncate text-base font-semibold text-fg" title={search.query}>
                 {search.query}
@@ -1680,6 +1698,14 @@ export default function ResultsView({ search, task, signed }: Props & {task:stri
 
         {files.some(f=>f.name==='enriched_data.xlsx')&&<div className="my-3 flex items-center gap-3"><span className="text-sm font-semibold">Full research workbook</span>
           <DownloadButton searchId={search.search_id} file={files.find(f=>f.name==='enriched_data.xlsx')!}/></div>}
+        {!files.some(f=>f.name==='enriched_data.xlsx')&&<div className="my-3 rounded-lg border border-line p-3 text-sm">
+          {files.some(f=>f.name==='nodes.csv')&&files.some(f=>f.name==='edges.csv')?
+           <>{search.error||'Full workbook unavailable. The graph is still available.'}
+           {signed&&<button disabled={recovering} className="ml-2 font-semibold text-accent underline" onClick={retryWorkbook}>
+             {recovering?'Preparing workbook…':'Retry Excel · no search charge'}</button>}</>:
+           <p>Local files unavailable or expired. Check Files for a saved archive and History for private shortlists.</p>}
+          {recoveryError&&<p role="alert">{recoveryError}</p>}
+        </div>}
         {signed && <SourceCoverage id={search.search_id}/>}
         {/* KPI strip */}
         <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
@@ -1865,7 +1891,7 @@ export default function ResultsView({ search, task, signed }: Props & {task:stri
 
         {tab === 'patents' && (
           <div role="tabpanel" id="panel-patents" aria-labelledby="tab-patents">
-            <Patents
+            {patentError?<div role="alert">{patentError} <button className="underline" onClick={()=>{setPatentError('');retryPatents(attempt+1)}}>Retry patent lookup</button></div>:<Patents
               patents={patents}
               search={search}
               scopeUids={
@@ -1873,13 +1899,13 @@ export default function ResultsView({ search, task, signed }: Props & {task:stri
                   ? new Set(intel.scope.patent_uids ?? [])
                   : null
               }
-            />
+            />}
           </div>
         )}
 
         {signed && tab==='structures' && <div role="tabpanel" id="panel-structures" aria-labelledby="tab-structures"><DiscoveryLab id={search.search_id} query={search.query}/></div>}
         {signed && tab==='pathways' && <div role="tabpanel" id="panel-pathways" aria-labelledby="tab-pathways"><Pathways id={search.search_id}/></div>}
-        {signed && <div hidden={tab!=='evidence'}><Assays run={search.search_id} cohort={task==='Build QSAR dataset'}/></div>}
+        {signed && openedEvidence && <div hidden={tab!=='evidence'}><Assays run={search.search_id} cohort={task==='Build QSAR dataset'}/></div>}
         {tab === 'evidence' && (
           <div role="tabpanel" id="panel-evidence" aria-labelledby="tab-evidence">
             <Evidence intel={intel} />
@@ -1888,7 +1914,7 @@ export default function ResultsView({ search, task, signed }: Props & {task:stri
 
         {tab === 'files' && (
           <div role="tabpanel" id="panel-files" aria-labelledby="tab-files">
-            <Files search={search} />
+            <Files search={{...search,export_files:files}} />
           </div>
         )}
       </div>

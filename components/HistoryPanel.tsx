@@ -80,6 +80,8 @@ function mergeSearches(server: SearchSummary[], local: SearchSummary[]): SearchS
 }
 
 export default function HistoryPanel({ onViewSearch }: Props) {
+  const [page,setPage]=useState(0);
+  const [hasNext,setHasNext]=useState(false);
   const [searches, setSearches] = useState<SearchSummary[]>([]);
   const [filter,setFilter] = useState('');
   const visible = searches.filter(s => [s.query,s.project,s.status,s.search_id].join(' ').toLowerCase().includes(filter.trim().toLowerCase()));
@@ -105,16 +107,17 @@ export default function HistoryPanel({ onViewSearch }: Props) {
       // The list is scoped to the caller's account, so it must carry their
       // token. Without it the engine answers [] and every signed-in user's
       // history is silently replaced by "No searches yet".
-      const res = await fetch('/api/searches?limit=20', { headers: await authHeaders() });
+      const res = await fetch('/api/searches?limit=21&offset='+page*20, { headers: await authHeaders() });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const rows: SearchSummary[] = await res.json();
       // A signed-out caller gets [] from the engine, because that list is
       // account-scoped. Add the rows this browser saved when those searches
       // started, so a guest can open a search again after a reload.
-      const local = await loadGuestSearches();
+      const local = page===0 ? await loadGuestSearches() : [];
       if (seq !== loadSeqRef.current) return;
       setHasLocal(local.length > 0);
-      setSearches(mergeSearches(rows, local));
+      setHasNext(rows.length>20);
+      setSearches(mergeSearches(rows.slice(0,20), local));
     } catch {
       if (seq !== loadSeqRef.current) return;
       if (!silent) setError('The server did not answer.');
@@ -124,7 +127,7 @@ export default function HistoryPanel({ onViewSearch }: Props) {
         if (!silent) setLoading(false);
       }
     }
-  }, []);
+  }, [page]);
 
   useEffect(() => {
     void load();
@@ -149,7 +152,7 @@ export default function HistoryPanel({ onViewSearch }: Props) {
           Search history
         </h2>
         <p className="text-xs text-fg-subtle">
-          Your 20 most recent searches, newest first
+          Page {page+1} · Newest first · Filters apply to this page
         </p>
       </div>
 
@@ -163,6 +166,10 @@ export default function HistoryPanel({ onViewSearch }: Props) {
         </div>
       )}
 
+      {(page>0||hasNext)&&<nav aria-label="History pages" className="mt-3 flex gap-2">
+        <button className={btnSecondary} disabled={!page||loading} onClick={()=>setPage(page-1)}>Previous</button>
+        <button className={btnSecondary} disabled={!hasNext||loading} onClick={()=>setPage(page+1)}>Next</button>
+      </nav>}
       {!loading && error && (
         <div className="panel mt-4 p-5" role="alert">
           <div className="flex items-start gap-2">
@@ -223,7 +230,7 @@ export default function HistoryPanel({ onViewSearch }: Props) {
                     </span>
                     <span className="mt-1 block truncate font-mono text-[11px] text-fg-subtle">
                       {s.search_id} · {s.file_count}{' '}
-                      {s.file_count === 1 ? 'file' : 'files'}
+                      {s.file_count === 1 ? 'file' : 'files'}{s.archived?' · Archive saved':s.status==='completed'&&!s.file_count?' · Local files unavailable':''}
                       {s.elapsed_seconds != null &&
                         ` · ${s.elapsed_seconds.toFixed(1)}s`}
                     </span>
@@ -241,9 +248,8 @@ export default function HistoryPanel({ onViewSearch }: Props) {
 
       {!loading && !error && searches.length > 0 && (
         <p className={cx(note('info'), 'mt-4')}>
-          Opening a past search re-loads its status and log. The export files
-          themselves are deleted from the server 24 hours after that search
-          finished.
+          Download local files promptly. Default retention is 24 hours. Storage pressure can shorten it.
+          Saved private shortlists are available separately.
           {hasLocal &&
             ' Searches you ran while signed out are listed from this browser only.'}
         </p>

@@ -192,7 +192,7 @@ class ChEMBLActivities(unittest.IsolatedAsyncioTestCase):
         """A relation without its IC50/pChEMBL is not evidence of anything."""
         _, rels = await self._search([[_activity("CHEMBL999", "42", "7.5")]])
         rel = next(r for r in rels if r.relation_type ==
-                   scigraph.RelationType.INHIBITS)
+                   scigraph.RelationType.MEASURED_ACTIVITY)
         self.assertEqual(rel.attributes["activity_value"], "42")
         self.assertEqual(rel.attributes["pchembl_value"], "7.5")
         self.assertEqual(rel.attributes["units"], "nM")

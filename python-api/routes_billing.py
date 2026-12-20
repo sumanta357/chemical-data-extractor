@@ -7,6 +7,7 @@ as API routes (never as the static index.html).
 """
 
 import json
+import asyncio
 import logging
 import os
 import secrets
@@ -143,7 +144,7 @@ async def me(request: Request):
     user = auth.current_user_optional(request)
     if user:
         try:
-            activated = billing.reconcile_latest_order(user)
+            activated = await asyncio.to_thread(billing.reconcile_latest_order, user)
             if activated:
                 user = activated
         except Exception as exc:  # never fail the session check over this
@@ -159,10 +160,20 @@ async def usage(request: Request):
     user = auth.current_user_optional(request)
     if not user:
         raise HTTPException(status_code=401, detail="Sign in to continue")
+    user = await asyncio.to_thread(billing_store.reset_period_if_due,user)
     ent = billing.entitlement_for(user)
+    payments = billing_store.recent_payments(user["id"])
+    for item in payments:
+        plan = billing.stored_plan(item["plan"])
+        if plan["id"]==item["plan"]:
+            item["searches"] = plan["searches"]
+            item["plan_name"] = plan["name"]
     return {
         "entitlement": ent,
-        "payments": billing_store.recent_payments(user["id"]),
+        "payments": payments,
+        "released":billing_store.db.query_one(
+            "SELECT COUNT(*) AS n FROM search_owners WHERE user_id=? AND counted=-1 AND created_at>=?",
+            (user["id"],user["period_start"]))["n"],
         "recent_searches": billing_store.recent_usage(user["id"], "search", 50),
     }
 
@@ -586,8 +597,7 @@ async def webhook(request: Request):
 
     elif event_type == "refund.processed":
         refund = (event.get("payload") or {}).get("refund", {}).get("entity", {})
-        payment_id = refund.get("payment_id")
-        if payment_id:
-            billing.downgrade_for_refund(payment_id)
+        if not billing_store.record_refund(refund):
+            raise HTTPException(400, "Incomplete refund event")
 
     return {"status": "ok"}

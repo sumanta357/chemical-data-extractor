@@ -433,6 +433,7 @@ class EntityType(str, Enum):
 class RelationType(str, Enum):
     """Controlled vocabulary of scientific relationship types."""
 
+    MEASURED_ACTIVITY = "measured_activity"
     BINDS = "binds"
     INHIBITS = "inhibits"
     ACTIVATES = "activates"
@@ -1187,11 +1188,12 @@ def repoint_relation_endpoints(entities: List[Entity], relations: List[Relation]
     dangling, and the count is reported.
     """
     known = {e.uid for e in entities}
-    aliases: Dict[str, str] = {}
+    aliases: Dict[str, Optional[str]] = {}
 
     def remember(key: str, uid: str) -> None:
         if key:
-            aliases.setdefault(key, uid)
+            if aliases.setdefault(key, uid) != uid:
+                aliases[key] = None
 
     for e in entities:
         if e.canonical_id:
@@ -1214,9 +1216,8 @@ def repoint_relation_endpoints(entities: List[Entity], relations: List[Relation]
     def match(uid: str, rel: Relation) -> Optional[str]:
         if uid in known:
             return uid
-        found = aliases.get(uid)
-        if found:
-            return found
+        if uid in aliases:
+            return aliases[uid]
         # "COMPOUND:ATRAZINE" -> try the bare id, the prefixed form, the name.
         for prefix in ("COMPOUND:", "PROTEIN:", "TARGET:"):
             if uid.upper().startswith(prefix):
@@ -3429,14 +3430,14 @@ class PubChemConnector(BaseConnector):
         
         if is_cid:
             # Direct CID lookup
-            url = f"https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/{q_clean}/property/CanonicalSMILES,InChIKey,IUPACName,MolecularWeight,MolecularFormula/JSON"
+            url = f"https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/{q_clean}/property/IsomericSMILES,CanonicalSMILES,InChIKey,IUPACName,MolecularWeight,MolecularFormula/JSON"
             data = await self._safe_get(session, url)
         elif is_smiles:
             # SMILES search - use POST for proper encoding
             try:
                 post_data = f"smiles={quote(q_clean)}"
                 async with session.post(
-                    "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/smiles/property/CanonicalSMILES,InChIKey,IUPACName,MolecularWeight,MolecularFormula/JSON",
+                    "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/smiles/property/IsomericSMILES,CanonicalSMILES,InChIKey,IUPACName,MolecularWeight,MolecularFormula/JSON",
                     data=post_data,
                     headers={"Content-Type": "application/x-www-form-urlencoded", "User-Agent": "Mozilla/5.0"},
                     timeout=aiohttp.ClientTimeout(total=15)
@@ -3452,7 +3453,7 @@ class PubChemConnector(BaseConnector):
         else:
             # Name search - try multiple approaches
             # Approach 1: Direct name to property
-            url = f"https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/{quote(q_clean)}/property/CanonicalSMILES,InChIKey,IUPACName,MolecularWeight,MolecularFormula/JSON"
+            url = f"https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/{quote(q_clean)}/property/IsomericSMILES,CanonicalSMILES,InChIKey,IUPACName,MolecularWeight,MolecularFormula/JSON"
             data = await self._safe_get(session, url)
             
             if not data:
@@ -3465,7 +3466,7 @@ class PubChemConnector(BaseConnector):
                         if info:
                             cid = info[0].get("CID")
                             if cid:
-                                url = f"https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/{cid}/property/CanonicalSMILES,InChIKey,IUPACName,MolecularWeight,MolecularFormula/JSON"
+                                url = f"https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/{cid}/property/IsomericSMILES,CanonicalSMILES,InChIKey,IUPACName,MolecularWeight,MolecularFormula/JSON"
                                 data = await self._safe_get(session, url)
                 except Exception:
                     pass
@@ -3874,7 +3875,7 @@ class ChEMBLConnector(BaseConnector):
                 min_confidence = 30 if query_type == "auto" else 20
                 scored_targets = [st for st in scored_targets if st[0] >= min_confidence]
                 
-                if not scored_targets:
+                if not scored_targets and target_data["targets"]:
                     issues.append("no qualifying target among candidates")
                     print("[ChEMBL] No matching target found in the returned candidates.",flush=True)
                 pending = []
@@ -3951,7 +3952,8 @@ class ChEMBLConnector(BaseConnector):
                             if first_seen:
                                 entities.append(inhibitor_ent)
 
-                            rel_pred = RelationType.INHIBITS if std_type in ["IC50", "Ki", "Kd", "Inhibition"] else RelationType.BINDS
+                            # A measured response alone cannot establish binding or inhibition.
+                            rel_pred = RelationType.MEASURED_ACTIVITY
                             rel = Relation(
                                 source_uid=inhibitor_ent.uid,
                                 target_uid=target_ent.uid,
@@ -3973,7 +3975,7 @@ class ChEMBLConnector(BaseConnector):
                                     **{f"raw_{k}": str(act[k]) if act.get(k) is not None else ""
                                        for k in ("value", "relation", "units", "type", "text_value")},
                                     "standard_relation": act.get("standard_relation") or "",
-                                    "mechanism_of_action": f"{std_type} {std_val} {std_units}"
+                                    "mechanism_of_action": "", "source": self.NAME
                                 }
                             )
                             relations.append(rel)
@@ -4731,7 +4733,7 @@ class RecursiveGraphExpander:
                 print(f"\n  \u2554\u2550\u2550 Hop {hop+1}/{self.max_hops} \u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2557")
                 print(f"  \u2551  Queries: {n_queries}  |  Active Connectors: {n_connectors}  |  \u23f1 {hop_elapsed:.0f}s elapsed  \u2551")
                 print(f"  \u255a\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u255d")
-                logger.info(f"[GraphExpander] Executing Hop {hop+1}/{self.max_hops} for queries: {current_queries[:5]}")
+                logger.info("Expanding hop %d of %d (%d terms)", hop+1, self.max_hops, n_queries)
 
                 next_queries: Dict[str, float] = {}
                 # Process queries in small batches so concurrent connector fan-out
@@ -5075,34 +5077,8 @@ class BioactivityRankingEngine:
 
 
 def clean_query_terms(query_str: str) -> List[str]:
-    noise_pattern = re.compile(
-        r"\b(inhibitor|inhibitors|inhibiting|agent|agents|compound|compounds|assay|assays|review|reviews|docking|pharmacophore|sar|qsar|structure-activity relationship|dynamics|targeting|disrupting|stabilizing|destabilizing|natural product|synthetic compound|analog|analogs|site|domain|complex|complexes)\b",
-        re.I
-    )
-    if "," not in query_str:
-        core = noise_pattern.sub("", query_str).strip()
-        core = re.sub(r"[\s\-\_]+", " ", core).strip()
-        terms = []
-        if core and len(core) >= 2: terms.append(core)
-        if query_str.strip().lower() not in [t.lower() for t in terms]: terms.append(query_str.strip())
-        return terms
-    
-    raw_terms = [t.strip() for t in query_str.split(",") if t.strip()]
-    cleaned = []
-    for term in raw_terms:
-        core = noise_pattern.sub("", term).strip()
-        core = re.sub(r"[\s\-\_]+", " ", core).strip()
-        if core and len(core) >= 2:
-            cleaned.append(core)
-        else:
-            cleaned.append(term)
-    seen = set()
-    result = []
-    for item in cleaned:
-        if item.lower() not in seen:
-            seen.add(item.lower())
-            result.append(item)
-    return result
+    """One input is one identity. Commas and hyphens are part of chemical names."""
+    return [query_str.strip()] if query_str.strip() else []
 
 
 def _run_cli_enrichment(export_dir: str) -> None:
@@ -5195,7 +5171,7 @@ def run_automated_search(query: str, workspace_dir: str = "./scigraph_data", exp
     # the point where the graph is complete.
     relations, dropped_relations = repoint_relation_endpoints(entities, relations)
     if dropped_relations:
-        print(f"  * Relations not exported (no matching node): {dropped_relations}")
+        print(f"[Source] Graph | Partial · {dropped_relations} unresolved, ambiguous or self links excluded")
 
     repo.save_entities_bulk(entities)
     if relations:

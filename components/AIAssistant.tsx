@@ -20,8 +20,8 @@ interface Turn {
  * Quick prompts tailored to the search context the user is looking at.
  */
 const QUICK_PROMPTS = [
-  'Summarize the key findings of this search',
-  'Which compounds have the strongest binding evidence?',
+  'How should I check the identity and species for this query?',
+  'How can I distinguish binding assays from cellular responses?',
   'Suggest follow-up queries worth running next',
 ];
 
@@ -68,6 +68,7 @@ export default function AIAssistant({ searchId, query }: Props) {
       const data = await res.json().catch(() => ({}));
 
       if (res.ok && data.analysis) {
+        window.dispatchEvent(new Event('usage-changed'));
         setTurns([...nextTurns, { role: 'assistant', text: data.analysis }]);
       } else {
         // The engine answers 401/402 with {message, code}; a bare string is
@@ -111,7 +112,7 @@ export default function AIAssistant({ searchId, query }: Props) {
         <div className="min-w-0">
           <h2 className="text-sm font-semibold text-fg">AI analyst</h2>
           <p className="mt-0.5 truncate text-xs text-fg-subtle">
-            {query ? `Context: ${query}` : 'Ask about your results'}
+            {query ? `Context: ${query}` : 'Methods and search guidance'}
           </p>
         </div>
         <span className="mt-0.5 flex shrink-0 items-center gap-1.5 text-[11px] text-fg-subtle">

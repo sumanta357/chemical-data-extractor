@@ -103,7 +103,7 @@ export default function DataSourcePanel() {
         </p>
       </div>
 
-      <p className="mt-1.5 text-xs leading-relaxed text-fg-muted">{summary}</p>
+      <p className="mt-1.5 text-xs leading-relaxed text-fg-muted">{summary} {data.generated_at && <>Last audit {data.generated_at.slice(0,10)}. See Source coverage for this run.</>}</p>
 
       {narrow.length > 0 && (
         <p className="mt-1.5 text-xs leading-relaxed text-fg-muted">

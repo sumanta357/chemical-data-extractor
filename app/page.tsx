@@ -59,6 +59,7 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
       .then(res=>{if(live)allow(res.ok)}).catch(()=>{if(live)allow(false)});
     return ()=>{live=false};
   },[viewer?.user_id,viewer?.signed_in]);
+  const [detailsFor, setDetailsFor] = useState('');
   const [task, setTask] = useState('Explore');
   useEffect(()=>{
     const pricingRedirect = () => {
@@ -210,9 +211,7 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
           setIsRunning(false);
           // Usage was counted server-side when the job completed — refresh the
           // header so the remaining-searches figure stays accurate.
-          if (status.status === 'completed') {
-            void getMe().then((r) => setEntitlement(r.entitlement)).catch(() => {});
-          }
+          window.dispatchEvent(new Event('usage-changed'));
           return;
         }
       } catch {
@@ -241,7 +240,7 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
   const [choice, choose] = useState<{query:string; kind:string; hops:number; options:Identity[]; status:string} | null>(null);
   const submitting = useRef(false);
   const handleSearch = useCallback(
-    async (query: string, queryType: string, hops: number, resolved=false) => {
+    async (query: string, queryType: string, hops: number, resolved=false, lookupOnly=false) => {
       if (submitting.current) return;
       submitting.current = true;
       choose(null);
@@ -267,12 +266,13 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
           if (!check.ok) throw new Error('Identity check unavailable. Retry or use an exact identifier.');
           const {options,status} = await check.json();
           if (requestSeq !== requestSeqRef.current) return;
-          if (options.length > 1 || status !== 'checked') {
+          if (lookupOnly || options.length > 1 || status !== 'checked') {
             choose({query,kind:queryType,hops,options,status});
             setIsRunning(false);
             return;
           }
         }
+        if (lookupOnly) throw new Error('Sign in again to check identities.');
         const res = await fetch('/api/search', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...auth },
@@ -427,8 +427,7 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
     </>
   );
 
-  const hasResults =
-    search?.status === 'completed' && (search.export_files?.length ?? 0) > 0;
+  const hasResults = search?.status === 'completed';
 
   // Placed after every hook so none can be skipped by the early return. The
   // panel bootstraps the Supabase client itself, which is what lets it read
@@ -480,7 +479,7 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
           </div>
         </header>}
 
-        {activeTab === 'search' && (
+        <div hidden={activeTab !== 'search'}>
           <div className="mt-6 grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
             {/* Query + assistant column */}
             <div className="space-y-4 lg:col-span-4 lg:sticky lg:top-[4.5rem] 2xl:col-span-3">
@@ -493,9 +492,9 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
                   {o.kind} · {o.name} · {o.id} · {o.kind==='protein' ? o.species || 'Species unavailable' : o.smiles || 'Structure unavailable'}
                   {o.parent && ' · Parent '+o.parent}{o.accessions?.length ? ' · '+o.accessions.join(', ') : ''}
                 </button>)}
-                {choice.status !== 'checked' && <button className="block text-accent underline"
+                {(choice.status !== 'checked'||!choice.options.length) && <button className="block text-accent underline"
                   onClick={()=>handleSearch(choice.query,choice.kind,choice.hops,true)}>Run broad query · identity unresolved</button>}
-                <button className="block underline" onClick={()=>handleSearch(choice.query,choice.kind,choice.hops)}>Check identities again · no credit</button>
+                <button className="block underline" onClick={()=>handleSearch(choice.query,choice.kind,choice.hops,false,true)}>Check identities again · no credit</button>
                 <button className="block underline" onClick={()=>choose(null)}>Cancel</button>
               </section>}
               <details className="panel p-3"><summary className="cursor-pointer text-sm font-semibold">AI analyst</summary><AIAssistant
@@ -506,10 +505,10 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
 
             {/* Output column */}
             <div className="min-w-0 space-y-4 lg:col-span-8 2xl:col-span-9">
-              {hasResults && <ResultsView key={search!.search_id} search={search!} task={task} signed={!!viewer?.signed_in} />}
-              {search && (hasResults ? <details className="panel p-4">
+              {hasResults && <ResultsView key={search!.search_id} search={{...search!,export_files:search!.export_files??[]}} task={task} signed={!!viewer?.signed_in} />}
+              {search && (hasResults ? <details key={search.search_id} onToggle={e=>{if(e.currentTarget.open)setDetailsFor(search.search_id)}} className="panel p-4">
                 <summary className="cursor-pointer text-sm font-semibold">Run details · notes, receipt and diagnostics</summary>
-                {viewer?.signed_in && <RunRecord key={search.search_id} id={search.search_id}/>}
+                {viewer?.signed_in && detailsFor===search.search_id && <RunRecord key={search.search_id} id={search.search_id}/>}
                 <ProgressView search={search} logLines={logLines} />
               </details> : <ProgressView search={search} logLines={logLines} />)}
               {!search && <section className="panel p-6">
@@ -529,7 +528,7 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
               </section>}
             </div>
           </div>
-        )}
+        </div>
 
         {activeTab === 'history' && (
           <div className="mt-7">

@@ -1,6 +1,7 @@
 """Small, account-scoped notebook and verifiable run receipts."""
 import csv
 import hashlib
+from functools import lru_cache
 from collections import Counter
 from math import isfinite
 from contextlib import closing, contextmanager
@@ -48,6 +49,26 @@ def finite(value):
         return False
 
 
+def file_digest(path):
+    return _digest(path, _version(path))
+
+
+def _version(path):
+    s = path.stat()
+    return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
+
+
+@lru_cache(maxsize=192)
+def _digest(path, version):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(65536), b""):
+            digest.update(block)
+    if _version(path) != version:
+        raise HTTPException(409, "Files changed. Refresh the run.")
+    return digest.hexdigest()
+
+
 def receipt(state, root):
     directory = Path(state.get("export_dir") or ".").resolve()
     if state.get("status") != "completed" or root.resolve() not in directory.parents:
@@ -61,10 +82,7 @@ def receipt(state, root):
         file = directory / name
         if not file.is_file() or file.is_symlink():
             raise HTTPException(410, "Graph files expired or unavailable")
-        digest = hashlib.sha256()
-        with file.open("rb") as stream:
-            for block in iter(lambda: stream.read(65536), b""):
-                digest.update(block)
+        digest = file_digest(file)
         count = 0
         with file.open(encoding="utf-8-sig", newline="") as stream:
             for row in csv.DictReader(stream):
@@ -79,7 +97,7 @@ def receipt(state, root):
                         groups[(endpoint, unit)] += 1
                     elif value:
                         incomplete += 1
-        files[name] = {"rows": count, "sha256": digest.hexdigest()}
+        files[name] = {"rows": count, "sha256": digest}
     result = {k:state.get(k) for k in ("search_id","created_at","query","query_type","hops","elapsed_seconds")}
     result.update(schema="chem.run/1", files=files,
                   method="Full exported graph, before display filters. Row counts exclude headers.",
@@ -95,9 +113,5 @@ def receipt(state, root):
     result["receipt_utc"] = datetime.now(timezone.utc).isoformat()
     book = directory / "enriched_data.xlsx"
     if book.is_file() and not book.is_symlink():
-        h = hashlib.sha256()
-        with book.open("rb") as stream:
-            for block in iter(lambda: stream.read(65536), b""):
-                h.update(block)
-        files[book.name] = {"sha256":h.hexdigest()}
+        files[book.name] = {"sha256":file_digest(book)}
     return result

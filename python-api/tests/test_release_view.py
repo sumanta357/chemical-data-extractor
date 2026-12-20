@@ -44,7 +44,11 @@ def generate(module, folder):
 
 
 def test_original_schema(run):
-    legacy = pytest.importorskip("legacy_export")
+    import os
+    if os.environ.get("REQUIRE_LEGACY_EXPORT")=="1":
+        import legacy_export as legacy
+    else:
+        legacy = pytest.importorskip("legacy_export")
     client, folder, _ = run
     old = generate(legacy, folder)
     new = generate(enrich_exports, folder)

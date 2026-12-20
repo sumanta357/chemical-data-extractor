@@ -367,6 +367,8 @@ def quota_snapshot(user, plan, inflight):
         "plan_status": user["plan_status"],
         "searches_limit": plan["searches"],
         "searches_used": searches_used,
+        "searches_completed": user["searches_used"],
+        "searches_reserved": inflight,
         "searches_remaining": max(0, plan["searches"] - searches_used),
         "analyst_limit": ai_limit,
         "analyst_used": user["analyst_used"],
@@ -440,11 +442,7 @@ def require_analyst_entitlement(request: Optional[Request]) -> Optional[dict]:
 def record_search_usage(search_id: str) -> None:
     """Count one search for the signed-in user who started it (best effort)."""
     try:
-        user_id = billing_store.claim_search_owner(search_id)
-        if user_id is None:
-            return
-        billing_store.increment_counters(user_id, searches=1)
-        billing_store.record_usage(user_id, "search", 1, ref=search_id)
+        billing_store.finalize_search(search_id, True)
     except Exception as exc:  # never fail a completed search over metering
         LOG.warning("Usage accounting failed for %s: %s", search_id, exc.__class__.__name__)
 
@@ -680,35 +678,24 @@ def reconcile_latest_order(user: Optional[dict], max_age_hours: int = 24) -> Opt
     if not BILLING_ENABLED or not user:
         return None
     try:
-        row = billing_store.latest_unconfirmed_order(user["id"])
-    except Exception as exc:
-        LOG.warning("Could not read pending orders: %s", exc)
+        rows = billing_store.db.query_all(
+            """SELECT order_id FROM orders WHERE user_id=? AND status='created'
+               AND created_at>=? ORDER BY created_at DESC LIMIT 5""",
+            (user["id"],(datetime.now(timezone.utc)-timedelta(hours=max_age_hours)).isoformat()))
+    except Exception:
+        LOG.warning("Pending payments unavailable")
         return None
-    if not row:
-        return None
-
-    try:
-        created = datetime.fromisoformat(row["created_at"])
-        if created.tzinfo is None:
-            created = created.replace(tzinfo=timezone.utc)
-        if datetime.now(timezone.utc) - created > timedelta(hours=max_age_hours):
-            return None
-    except (TypeError, ValueError):
-        return None
-
-    try:
-        order = rzp_request("GET", f"/orders/{row['order_id']}/payments")
-    except RazorpayError:
-        return None
-
-    for payment in (order or {}).get("items") or []:
-        if payment.get("order_id") != row["order_id"]:
+    updated = None
+    for row in reversed(rows):
+        try:
+            result = rzp_request("GET", f"/orders/{row['order_id']}/payments")
+        except RazorpayError:
             continue
-        if (payment.get("status") or "").lower() == "captured":
-            payload = dict(payment)
-            payload["order_id"] = row["order_id"]
-            return activate_for_payment(payload)
-    return None
+        for payment in (result or {}).get("items") or []:
+            if payment.get("order_id")==row["order_id"] and payment.get("status")=="captured":
+                updated = activate_for_payment(payment) or updated
+                break
+    return updated
 
 
 def downgrade_for_refund(payment_id: str) -> Optional[dict]:

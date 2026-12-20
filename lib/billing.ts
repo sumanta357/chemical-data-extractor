@@ -32,6 +32,8 @@ export interface Entitlement {
   plan_status?: string;
   searches_limit: number;
   searches_used: number;
+  searches_reserved?: number;
+  searches_completed?: number;
   searches_remaining: number;
   analyst_limit: number;
   analyst_used: number;
@@ -122,6 +124,14 @@ export const getConfig = () => api('/api/billing/config') as Promise<BillingConf
 export const getPlans = () => api('/api/billing/plans') as Promise<{ plans: Plan[] }>;
 export const getMe = () =>
   api('/api/account/me') as Promise<{ user: any | null; entitlement: Entitlement }>;
+
+export type UsageReport = {
+  entitlement: Entitlement;
+  released: number;
+  payments: {plan:string; plan_name?:string; amount_paise:number|null; status:string; created_at:string;
+    access_status:string|null; refunded_paise:number|null; searches?: number}[];
+};
+export const getUsage = () => api('/api/account/usage',{cache:'no-store'}) as Promise<UsageReport>;
 
 export const getProfile = () => api('/api/account/profile') as Promise<{ profile: AcademicProfile }>;
 

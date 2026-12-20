@@ -189,7 +189,7 @@ try:
     @app.exception_handler(_DatabaseUnavailable)
     async def _accounts_unavailable(request: Request, exc):
         """A database outage must degrade accounts, never the whole site."""
-        LOG.warning("Accounts store unavailable: %s", exc)
+        LOG.warning("Accounts store unavailable: %s", type(exc).__name__)
         return JSONResponse(
             status_code=503,
             content={"detail": {
@@ -308,6 +308,8 @@ def _init_db():
         # SQLite has no ADD COLUMN IF NOT EXISTS, so inspect first. Fresh
         # databases already have the column from the CREATE above.
         existing = {r[1] for r in conn.execute("PRAGMA table_info(searches)")}
+        if "charge_search" not in existing:
+            conn.execute("ALTER TABLE searches ADD COLUMN charge_search INTEGER")
         if "storage" not in existing:
             conn.execute("ALTER TABLE searches ADD COLUMN storage TEXT DEFAULT '{}'")
         # A process that was killed (OOM, redeploy, free-tier recycle) leaves
@@ -338,6 +340,29 @@ def _load_json_column(raw, default, text_as_list: bool = False):
         return [str(raw)] if text_as_list else default
 
 
+def _saved_run(row):
+    sid = row["search_id"]
+    return {
+        "search_id": sid, "query": row["query"], "query_type": row["query_type"],
+        "hops": row["hops"], "status": row["status"], "progress": row["progress"],
+        "log": _load_json_column(row["log"], [], text_as_list=True),
+        "export_files": _load_json_column(row["export_files"], []),
+        "export_dir": row["export_dir"], "created_at": row["created_at"],
+        "elapsed_seconds": row["elapsed_seconds"], "error": row["error"],
+        "storage": _load_json_column(row["storage"], {}),
+        "charge_search": row["charge_search"],
+    }
+
+
+def _lookup_run(sid):
+    if sid in searches:
+        return searches[sid]
+    with research.transaction(SEARCH_DB) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM searches WHERE search_id=? AND status IN ('completed','failed')",(sid,)).fetchone()
+    return _saved_run(row) if row else None
+
+
 # Load any completed searches from DB on startup
 def _restore_searches_from_db() -> None:
     """Fill the in-memory cache with finished searches from the database.
@@ -349,21 +374,15 @@ def _restore_searches_from_db() -> None:
         with closing(sqlite3.connect(str(SEARCH_DB))) as conn, conn:
             conn.row_factory = sqlite3.Row
             for row in conn.execute("SELECT * FROM searches WHERE status IN ('completed','failed') ORDER BY created_at DESC LIMIT 50"):
-                sid = row["search_id"]
-                searches[sid] = {
-                    "search_id": sid, "query": row["query"], "query_type": row["query_type"],
-                    "hops": row["hops"], "status": row["status"], "progress": row["progress"],
-                    "log": _load_json_column(row["log"], [], text_as_list=True),
-                    "export_files": _load_json_column(row["export_files"], []),
-                    "export_dir": row["export_dir"], "created_at": row["created_at"],
-                    "elapsed_seconds": row["elapsed_seconds"], "error": row["error"],
-                    "storage": _load_json_column(row["storage"], {}),
-                }
+                searches[row["search_id"]] = _saved_run(row)
     except Exception as exc:
         LOG.warning("Could not restore searches from the database: %s", exc)
 
 
 _restore_searches_from_db()
+
+_PARTIAL_BOOK = "Partial results. Workbook unavailable. Retry in Files without a search charge."
+
 
 def _save_search(state: dict, *, required=False):
     """Persist search state to SQLite."""
@@ -371,24 +390,30 @@ def _save_search(state: dict, *, required=False):
         with closing(sqlite3.connect(str(SEARCH_DB), timeout=10)) as conn, conn:
             conn.execute("""
                 INSERT INTO searches (search_id, query, query_type, hops, status, progress,
-                    log, export_files, export_dir, created_at, elapsed_seconds, error, storage)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    log, export_files, export_dir, created_at, elapsed_seconds, error, storage, charge_search)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(search_id) DO UPDATE SET
                     status=excluded.status, progress=excluded.progress, log=excluded.log,
                     export_files=excluded.export_files, elapsed_seconds=excluded.elapsed_seconds,
-                    error=excluded.error, storage=excluded.storage
+                    error=excluded.error, storage=excluded.storage,
+                    charge_search=COALESCE(searches.charge_search,excluded.charge_search)
             """, (
                 state["search_id"], state["query"], state.get("query_type","auto"),
                 state.get("hops",1), state["status"], state.get("progress",""),
                 _json.dumps(state.get("log",[])), _json.dumps(state.get("export_files",[])),
                 state.get("export_dir",""), state.get("created_at",""),
                 state.get("elapsed_seconds"), state.get("error"),
-                _json.dumps(state.get("storage", {})),
+                _json.dumps(state.get("storage", {})), state.get("charge_search"),
             ))
     except Exception as e:
         if required:
             raise HTTPException(503, "Cannot persist search") from e
         LOG.warning("Search persistence failed: %s", type(e).__name__)
+    if billing_store and (state.get("status")=="failed" or state.get("error")==_PARTIAL_BOOK):
+        try:
+            billing_store.finalize_search(state["search_id"],False)
+        except Exception:
+            LOG.warning("Reservation release deferred to recovery")
 
 _init_db()
 
@@ -575,7 +600,7 @@ def _contained_export_dir(search_id: str, clean_q: str, requested: Optional[str]
                 return str(candidate)
             except FileExistsError:
                 pass  # Never reuse a previous run's private directory.
-        LOG.warning("Ignored out-of-tree export_dir %r for search %s", requested, search_id)
+        LOG.warning("Ignored invalid export directory for search %s", search_id)
     return str(root / f"{search_id}_{clean_q}")
 
 
@@ -764,8 +789,14 @@ async def run_search_in_background(search_id: str, query: str, query_type: str, 
     # _search_slots). Past that they queue, and only then is it worth saying so.
     if _search_slots.locked():
         state["progress"] = "Waiting for another search to finish..."
-    async with _search_slots:
-        await _run_search_locked(search_id, query, query_type, hops, export_dir)
+    try:
+        async with _search_slots:
+            await _run_search_locked(search_id, query, query_type, hops, export_dir)
+    except asyncio.CancelledError:
+        if state["status"] in ("queued","running"):
+            state.update(status="failed",error=_INTERRUPTED_REASON,progress="Interrupted")
+            _save_search(state)
+        raise
 
 
 async def _run_search_locked(search_id: str, query: str, query_type: str, hops: int, export_dir: str):
@@ -805,7 +836,7 @@ async def _run_search_locked(search_id: str, query: str, query_type: str, hops: 
         # itself after the engine so it can parse progress lines — skip it here.
         "--no-enrich",
     ]
-    LOG.info("Launching scigraph search search_id=%s query=%r hops=%s", search_id, query, hops)
+    LOG.info("Launching scigraph search search_id=%s hops=%s", search_id, hops)
 
     # Free the parent's garbage before forking so the child gets maximum headroom.
     import gc
@@ -845,7 +876,7 @@ async def _run_search_locked(search_id: str, query: str, query_type: str, hops: 
                 output_generation += 1
                 line = raw_line.decode("utf-8", errors="replace").rstrip("\n\r")
                 if not log_filter.keep(line):
-                    LOG.warning("engine[%s] internal: %s", search_id, line)
+                    LOG.debug("engine[%s] internal diagnostic suppressed", search_id)
                     continue
                 state["log"].append(line)
                 _update_progress(state, line)
@@ -935,39 +966,13 @@ async def _run_search_locked(search_id: str, query: str, query_type: str, hops: 
             state["log"].append("═" * 60)
             state["log"].append("  Starting Enrichment Pipeline (PubChem SMILES / CrossRef metadata)")
             state["log"].append("═" * 60)
-            enrichment_start = time.time()
-            try:
-                enrich_cmd = _enrich_command(export_dir)
-                enrich_proc = await asyncio.create_subprocess_exec(
-                    *enrich_cmd,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.STDOUT,
-                    cwd=str(ENGINE_DIR),
-                )
-                assert enrich_proc.stdout is not None
-                enrich_filter = _UserLogFilter()
-                async for raw_line in enrich_proc.stdout:
-                    line = raw_line.decode("utf-8", errors="replace").rstrip("\n\r")
-                    if not enrich_filter.keep(line):
-                        LOG.warning("enrich[%s] internal: %s", search_id, line)
-                        continue
-                    state["log"].append(line)
-                    if "Enriching compounds" in line:
-                        state["progress"] = "🧪 " + line.strip()[:80]
-                    elif "Downloading 2D" in line:
-                        state["progress"] = "🖼️ " + line.strip()[:80]
-                    elif "Enriching publications" in line:
-                        state["progress"] = "📄 " + line.strip()[:80]
-                    elif "Writing Excel" in line:
-                        state["progress"] = "📊 " + line.strip()[:80]
-                    elif "Enriched Excel saved" in line:
-                        state["progress"] = "✅ Enrichment complete!"
-                await enrich_proc.wait()
-                enrich_elapsed = time.time() - enrichment_start
-                state["log"].append(f"  ✦ Enrichment pipeline completed in {enrich_elapsed:.1f}s")
-            except Exception as enrich_err:
-                LOG.warning("Enrichment step failed for search_id=%s: %s", search_id, enrich_err, exc_info=True)
-                state["log"].append(f"  Enrichment step error: {enrich_err}")
+            folder = Path(export_dir)
+            if not _usable_graph(folder):
+                raise ValueError("Missing graph output")
+            ready = await _build_workbook(folder)
+            if not ready:
+                state["log"].append("[Source] Workbook | Partial · Retry in Files. No search charged.")
+                state["error"] = _PARTIAL_BOOK
 
             # --- Finalize ---
             state["status"] = "completed"
@@ -986,12 +991,18 @@ async def _run_search_locked(search_id: str, query: str, query_type: str, hops: 
                 state["log"].append(
                     f"  ☁ Archived to Google Cloud Storage ({archived['size_display']})")
             enriched_exists = any(f["name"] == "enriched_data.xlsx" for f in state["export_files"])
-            if enriched_exists:
+            if not ready:
+                state["progress"] = _PARTIAL_BOOK
+            elif enriched_exists:
                 state["progress"] = f"✅ Completed in {state['elapsed_seconds']:.1f}s + enriched multi-sheet Excel"
             else:
                 state["progress"] = f"✅ Completed in {state['elapsed_seconds']:.1f}s"
-            _save_search(state)
-            _record_search_usage(search_id)
+            # Persist the initial delivery decision before settling the separate billing store.
+            # Recovery of a partial export is free, even after a billing outage.
+            state["charge_search"] = int(ready)
+            _save_search(state, required=True)
+            if ready:
+                _record_search_usage(search_id)
         else:
             state["status"] = "failed"
             state["error"] = (
@@ -1009,11 +1020,14 @@ async def _run_search_locked(search_id: str, query: str, query_type: str, hops: 
             _save_search(state)
 
     except Exception as e:
+        # A failed state write must not destroy an already delivered graph.
+        delivered = state.get("status")=="completed"
         state["status"] = "failed"
         state["error"] = "Search failed. Please try again."
         state["elapsed_seconds"] = time.time() - start_time
         _save_search(state)
-        _discard_failed_export(export_dir)
+        if not delivered:
+            _discard_failed_export(export_dir)
 
 
 class _UserLogFilter:
@@ -1078,6 +1092,125 @@ def _update_progress(state: dict, line: str):
         state["progress"] = f"⚠️ {line.strip()[:100]}"
 
 
+_rebuilding = set()
+_transfers = {}
+_storage_lock = threading.RLock()
+
+
+def _in_use(directory):
+    path = directory.resolve()
+    if path in _rebuilding or _transfers.get(path,0):
+        return True
+    return any(s.get("status") in ("queued","running") and
+               (path == (WORKSPACE_DIR / sid).resolve() or
+                path == Path(s.get("export_dir") or ".").resolve())
+               for sid,s in list(searches.items()))
+
+
+class _Download(FileResponse):
+    async def __call__(self, scope, receive, send):
+        folder = Path(self.path).parent.resolve()
+        with _storage_lock:
+            if not Path(self.path).is_file():
+                return await JSONResponse({"detail":"File expired"},status_code=410)(scope,receive,send)
+            _transfers[folder] = _transfers.get(folder,0)+1
+        try:
+            await super().__call__(scope,receive,send)
+        finally:
+            with _storage_lock:
+                _transfers[folder] -= 1
+                if not _transfers[folder]:
+                    del _transfers[folder]
+
+
+def _usable_graph(folder):
+    import csv
+    try:
+        for filename,keys in (("nodes.csv",{"uid:ID"}),("edges.csv",{":START_ID",":END_ID",":TYPE"})):
+            path = folder/filename
+            if path.is_symlink():
+                return False
+            with path.open(encoding="utf-8-sig",newline="") as f:
+                rows=csv.DictReader(f)
+                if not keys.issubset(rows.fieldnames or []):
+                    return False
+                if filename=="nodes.csv" and not any(row.get("uid:ID") for row in rows):
+                    return False
+        return True
+    except (OSError,ValueError,csv.Error):
+        return False
+
+
+def _valid_book(path):
+    from openpyxl import load_workbook
+    from zipfile import ZipFile
+    try:
+        with ZipFile(path) as archive:
+            if archive.testzip():
+                return False
+        with closing(load_workbook(path,read_only=True)) as wb:
+            return {"Compounds","All Relations","Activity Evidence"}.issubset(wb.sheetnames)
+    except Exception:
+        return False
+
+
+async def _build_workbook(folder):
+    """Publish only validated output. Never rewrite a historical workbook."""
+    import tempfile
+    dest = folder/"enriched_data.xlsx"
+    if dest.exists():
+        return await asyncio.to_thread(_valid_book,dest)
+    try:
+        with tempfile.TemporaryDirectory(dir=folder,prefix=".enrich-") as tmp:
+            staging = Path(tmp)
+            for name in ("nodes.csv","edges.csv"):
+                await asyncio.to_thread(shutil.copyfile,folder/name,staging/name)
+            proc = await asyncio.create_subprocess_exec(*_enrich_command(tmp),cwd=str(ENGINE_DIR),
+                stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.DEVNULL)
+            try:
+                code = await asyncio.wait_for(proc.wait(),timeout=max(1,int(os.getenv("ENRICH_TIMEOUT_SECONDS","1800"))))
+            finally:
+                if proc.returncode is None:
+                    proc.kill()
+                    await proc.wait()
+            book = staging/dest.name
+            if code or not await asyncio.to_thread(_valid_book,book):
+                return False
+            for item in staging.iterdir():
+                if item != book and not (folder/item.name).exists():
+                    item.replace(folder/item.name)
+            book.replace(dest)
+            return True
+    except Exception as exc:
+        LOG.warning("Workbook unavailable (%s)",type(exc).__name__)
+        return False
+
+
+@app.post("/api/search/{search_id}/retry-workbook")
+async def retry_workbook(search_id:str, request:Request):
+    state = await asyncio.to_thread(_owned_run,search_id,request)
+    folder = Path(state.get("export_dir") or ".").resolve()
+    if state.get("status")!="completed" or folder.parent!=EXPORTS_DIR.resolve():
+        raise HTTPException(409,"Completed run required")
+    with _storage_lock:
+        if folder in _rebuilding or _search_slots.locked():
+            raise HTTPException(409,"Export busy. Try again shortly.")
+        if not _usable_graph(folder):
+            raise HTTPException(410,"Graph files unavailable")
+        _rebuilding.add(folder)
+    try:
+        async with _search_slots:
+            if not await _build_workbook(folder):
+                raise HTTPException(503,"Workbook still unavailable. Your graph is unchanged.")
+            state["export_files"] = _list_export_files(str(folder),search_id)
+            if state.get("error")==_PARTIAL_BOOK:
+                state.update(error=None,progress="Workbook recovered")
+            _save_search(state,required=True)
+            return {"files":state["export_files"]}
+    finally:
+        _rebuilding.discard(folder)
+
+
 def _list_export_files(export_dir: str, search_id: str = "") -> list[dict]:
     """List files in the export directory. Directory missing means nothing to list.
 
@@ -1087,7 +1220,7 @@ def _list_export_files(export_dir: str, search_id: str = "") -> list[dict]:
     """
     files: list[dict] = []
     path = Path(export_dir)
-    if not path.exists():
+    if not export_dir or not path.is_dir() or not _export_dir_is_safe(export_dir):
         return files
     for f in sorted(path.iterdir()):
         if f.is_file() and not f.name.startswith("."):
@@ -1290,6 +1423,10 @@ async def start_search(request: SearchRequest, background_tasks: BackgroundTasks
     user, entitlement = _entitlement_for_request(http_request)
     if http_request is not None and _billing.REQUIRE_AUTH and not user:
         raise HTTPException(401, "Sign in required")
+    if _storage_full:
+        await asyncio.to_thread(_enforce_storage_limit)
+        if _storage_full:
+            raise HTTPException(503,"Export storage busy. Retry later.",headers={"Retry-After":"60"})
     active = sum(s.get("status") in ("queued", "running") for s in searches.values())
     if active >= max(1, int(os.environ.get("MAX_ACTIVE_JOBS", "6"))):
         raise HTTPException(429, "Search capacity reached. Try again shortly.", headers={"Retry-After":"60"})
@@ -1381,7 +1518,7 @@ def _private_user(request):
 
 def _owned_run(search_id, request):
     user_id = _private_user(request)
-    state = searches.get(search_id)
+    state = _lookup_run(search_id)
     if not state:
         raise HTTPException(404, "Search unavailable")
     owner = state.get("owner_user_id")
@@ -1577,15 +1714,14 @@ def literature(search_id: str, request: Request):
 @app.get("/api/search/{search_id}", response_model=SearchStatus)
 async def get_search_status(search_id: str, http_request: Request = None):
     """Get the status of a search."""
-    state = searches.get(search_id)
+    state = _lookup_run(search_id)
     if not state:
         raise HTTPException(status_code=404, detail="Search not found")
     _require_search_owner(search_id, state, http_request)
 
-    if state.get("status") == "completed" and not state.get("export_files"):
+    if state.get("status") == "completed" and state.get("export_dir"):
         state["export_files"] = _list_export_files(
             state.get("export_dir", ""), search_id)
-        _save_search(state)
 
     # Keep finished searches in memory even when they produced no export files.
     # Dropping them here made a failed run (or a completed run with no files)
@@ -1600,7 +1736,7 @@ async def get_search_status(search_id: str, http_request: Request = None):
 async def get_search_log(search_id: str, http_request: Request = None,
                          offset: int = Query(0, ge=0)):
     """Get incremental log output from a search."""
-    state = searches.get(search_id)
+    state = _lookup_run(search_id)
     if not state:
         raise HTTPException(status_code=404, detail="Search not found")
     _require_search_owner(search_id, state, http_request)
@@ -1622,7 +1758,7 @@ async def get_search_log(search_id: str, http_request: Request = None,
 async def get_search_graph(search_id: str, http_request: Request = None):
     """Return nodes and edges as Cytoscape.js-compatible JSON for interactive graph visualization."""
     import csv as _csv
-    state = searches.get(search_id)
+    state = _lookup_run(search_id)
     if not state:
         raise HTTPException(status_code=404, detail="Search not found")
     _require_search_owner(search_id, state, http_request)
@@ -1698,7 +1834,9 @@ async def get_search_graph(search_id: str, http_request: Request = None):
                     continue
                 rel = row.get(":TYPE", "interacts")
                 activity = row.get("activity_type", "")
-                value = row.get("activity_value", "")
+                from measurement_score import activity_label, _pchembl_value
+                value = activity_label(row)
+                score = _pchembl_value(row)
                 units = row.get("units", "")
                 edge_label = f"{activity} {value} {units}".strip() if value else rel
                 edges.append({
@@ -1707,7 +1845,7 @@ async def get_search_graph(search_id: str, http_request: Request = None):
                         "target": tgt,
                         "label": edge_label[:48],
                         "relation": rel,
-                        "pchembl": row.get("pchembl_value", "") or None,
+                        "pchembl": str(score) if score is not None else None,
                     }
                 })
     except OSError as e:
@@ -1739,7 +1877,7 @@ async def search_patents(search_id: str, http_request: Request = None):
     if _decision is None:
         raise HTTPException(status_code=501, detail="Patent register unavailable")
 
-    state = searches.get(search_id)
+    state = _lookup_run(search_id)
     if not state:
         raise HTTPException(status_code=404, detail="Search not found")
     _require_search_owner(search_id, state, http_request)
@@ -1784,7 +1922,7 @@ async def search_decision_intel(
     `target` restricts every block to one target node and its compounds;
     `min_pchembl` keeps only affinity measurements at or above that value.
     """
-    state = searches.get(search_id)
+    state = _lookup_run(search_id)
     if not state:
         raise HTTPException(status_code=404, detail="Search not found")
     _require_search_owner(search_id, state, http_request)
@@ -1795,7 +1933,7 @@ async def search_decision_intel(
             status_code=404, detail="Decision intelligence is not available for this search"
         )
     try:
-        intel = _decision.decision_intel(
+        intel = await asyncio.to_thread(_decision.decision_intel,
             export_dir,
             state.get("query", ""),
             target=target or None,
@@ -1845,7 +1983,7 @@ async def search_cloud_link(search_id: str, http_request: Request = None):
     the search ever losing the ability to produce a fresh one. Owner-scoped
     like every other search endpoint.
     """
-    state = searches.get(search_id)
+    state = _lookup_run(search_id)
     if not state:
         raise HTTPException(status_code=404, detail="Search not found")
     _require_search_owner(search_id, state, http_request)
@@ -1884,7 +2022,7 @@ async def search_export_link(
     owner asks this endpoint for a capability URL and pastes that into
     File -> Import -> Network from URL.
     """
-    state = searches.get(search_id)
+    state = _lookup_run(search_id)
     if not state:
         raise HTTPException(status_code=404, detail="Search not found")
     _require_search_owner(search_id, state, http_request)
@@ -1968,7 +2106,7 @@ async def download_export(
             detail="Use a signed export link, or sign in as the search's owner.",
         )
 
-    state = searches.get(search_id)
+    state = _lookup_run(search_id)
     if state is None:
         raise HTTPException(status_code=404, detail=f"File not found: {filename}")
 
@@ -1994,7 +2132,7 @@ async def download_export(
     if not file_path.exists() or not file_path.is_file():
         raise HTTPException(status_code=404, detail=f"File not found: {filename}")
 
-    return FileResponse(
+    return _Download(
         path=str(file_path),
         filename=filename,
         media_type=_guess_mime(filename),
@@ -2009,7 +2147,7 @@ async def download_export(
 
 
 @app.get("/api/searches")
-async def list_searches(limit: int = Query(20, ge=1, le=100),
+async def list_searches(limit: int = Query(20, ge=1, le=100), offset: int = 0,
                         http_request: Request = None):
     """List the caller's own recent searches.
 
@@ -2025,32 +2163,30 @@ async def list_searches(limit: int = Query(20, ge=1, le=100),
     if user is None:
         return []
 
-    rows = sorted(
-        searches.values(),
-        key=lambda s: s.get("created_at", "") or "",
-        reverse=True,
-    )
-    projects = research.projects(SEARCH_DB,user["id"])
+    uid = user["id"]
+    # Fetch ownership in one query. The two stores need not share a database.
+    owned = await asyncio.to_thread(billing_store.db.query_all,
+        "SELECT search_id FROM search_owners WHERE user_id=? ORDER BY created_at DESC",(uid,))
+    ids = {row["search_id"] for row in owned}
+    current = {key:s for key,s in list(searches.items()) if s.get("owner_user_id")==uid
+               or (s.get("owner_user_id") is None and key in ids)}
+    missing = list(ids-current.keys())
+    index = {key:s.get("created_at","") or "" for key,s in current.items()}
+    with research.transaction(SEARCH_DB) as conn:
+        for i in range(0,len(missing),500):
+            chunk = missing[i:i+500]
+            marks = ",".join("?" for _ in chunk)
+            index.update(conn.execute("SELECT search_id,created_at FROM searches WHERE status IN ('completed','failed') AND search_id IN ("+marks+")",chunk))
+    ordered = sorted(index,key=lambda k:(index[k],k),reverse=True)
+    projects = research.projects(SEARCH_DB,uid)
     mine = []
-    for s in rows:
-        if len(mine) >= limit:
-            break
-        owner_id = s.get("owner_user_id")
-        if owner_id is None and billing_store is not None:
-            # Rows reloaded from SQLite after a restart carry no in-memory owner.
-            try:
-                owner_id = billing_store.get_search_owner(s["search_id"])
-            except Exception as exc:
-                LOG.warning("Ownership lookup failed for %s: %s",
-                            s["search_id"], exc.__class__.__name__)
-                owner_id = None
-        if owner_id is None:
+    offset=max(0,offset)
+    for key in ordered[offset:offset+limit]:
+        s = current.get(key) or _lookup_run(key)
+        if not s:
             continue
-        try:
-            if int(owner_id) != int(user["id"]):
-                continue
-        except (TypeError, ValueError):
-            continue
+        if s.get("status")=="completed" and s.get("export_dir"):
+            s = dict(s,export_files=_list_export_files(s["export_dir"],key))
         mine.append({
             "project": projects.get(s["search_id"], ""),
             "search_id": s["search_id"],
@@ -2060,6 +2196,7 @@ async def list_searches(limit: int = Query(20, ge=1, le=100),
             "progress": s["progress"],
             "created_at": s["created_at"],
             "elapsed_seconds": s["elapsed_seconds"],
+            "archived": bool(s.get("storage")),
             "file_count": len(s.get("export_files", [])) if isinstance(s.get("export_files"), list) else 0,
         })
     return mine
@@ -3501,7 +3638,15 @@ def _discard_failed_export(export_dir: str) -> None:
         shutil.rmtree(export_dir, ignore_errors=True)
         LOG.info("Removed failed export dir %s", export_dir)
     except Exception as exc:
-        LOG.warning("Could not remove failed export dir %s: %s", export_dir, exc)
+        LOG.warning("Failed export cleanup deferred (%s)", type(exc).__name__)
+
+
+def _evict(directory):
+    with _storage_lock:
+        if _in_use(directory):
+            return False
+        shutil.rmtree(directory)
+        return True
 
 
 def _cleanup_old_exports():
@@ -3512,26 +3657,28 @@ def _cleanup_old_exports():
     for export_dir in EXPORTS_DIR.iterdir():
         if export_dir.is_dir() and export_dir.stat().st_mtime < cutoff:
             try:
-                shutil.rmtree(export_dir)
-                cleaned += 1
+                cleaned += int(_evict(export_dir))
             except OSError as e:
-                LOG.warning("Could not remove export dir %s: %s", export_dir.name, e)
+                LOG.warning("Export cleanup deferred (%s)", type(e).__name__)
     for ws_dir in WORKSPACE_DIR.iterdir():
         if ws_dir.is_dir() and ws_dir.stat().st_mtime < cutoff:
             try:
-                shutil.rmtree(ws_dir)
-                cleaned += 1
+                cleaned += int(_evict(ws_dir))
             except OSError as e:
                 LOG.warning("Could not remove workspace dir %s: %s", ws_dir.name, e)
     if cleaned:
         LOG.info("Cleaned %d old export/workspace directories", cleaned)
 
+_storage_full = False
+
+
 def _enforce_storage_limit():
     """Delete oldest exports if total storage exceeds MAX_STORAGE_MB."""
-    import shutil
+    global _storage_full
     max_bytes = MAX_STORAGE_MB * 1024 * 1024
     total = sum(f.stat().st_size for f in EXPORTS_DIR.rglob("*") if f.is_file())
     if total <= max_bytes:
+        _storage_full = False
         return
     dirs = sorted(EXPORTS_DIR.iterdir(), key=lambda d: d.stat().st_mtime)
     for d in dirs:
@@ -3540,10 +3687,11 @@ def _enforce_storage_limit():
         if d.is_dir():
             size = sum(f.stat().st_size for f in d.rglob("*") if f.is_file())
             try:
-                shutil.rmtree(d)
-                total -= size
+                if _evict(d):
+                    total -= size
             except OSError as e:
-                LOG.warning("Could not remove dir %s during storage enforcement: %s", d.name, e)
+                LOG.warning("Storage enforcement deferred (%s)", type(e).__name__)
+    _storage_full = total > max_bytes
     LOG.info("Storage enforced: %.1fMB used (limit: %sMB)", total / 1024 / 1024, MAX_STORAGE_MB)
 
 def _truncate_completed_logs():
@@ -3591,17 +3739,17 @@ async def startup():
         try:
             import billing_store as _billing_store
             info = _billing_store.storage_info()
-            LOG.info("   Accounts store: %s (%s)", info["driver"], info["location"])
+            LOG.info("   Accounts store: %s", info["driver"])
             if info["ephemeral"]:
                 LOG.warning(
-                    "   ⚠ ACCOUNTS ARE ON EPHEMERAL STORAGE (%s) — every deploy or container "
+                    "   ⚠ ACCOUNTS ARE ON EPHEMERAL STORAGE — every deploy or container "
                     "recycle deletes every account, plan and payment record. Set DATABASE_URL "
                     "(Postgres/Neon) or point BILLING_DB at a persistent disk.",
-                    info["location"],
                 )
             ready = _billing_store.ensure_schema()
             if ready:
                 LOG.info("   Accounts store ready")
+                _billing_store.reconcile_searches(SEARCH_DB)
             else:
                 LOG.warning("   Accounts store NOT reachable — accounts will retry later, "
                             "searches keep working")
@@ -3617,7 +3765,12 @@ async def startup():
             try:
                 await asyncio.wait_for(_shutdown.wait(), timeout=CLEANUP_INTERVAL_SECONDS)
             except asyncio.TimeoutError:
-                _run_storage_cleanup()
+                await asyncio.to_thread(_run_storage_cleanup)
+                if billing_store:
+                    try:
+                        await asyncio.to_thread(billing_store.reconcile_searches, SEARCH_DB)
+                    except Exception:
+                        LOG.warning("Settlement recovery deferred")
     asyncio.ensure_future(_periodic_cleanup())
 
 @app.on_event("shutdown")

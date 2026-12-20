@@ -132,6 +132,15 @@ CREATE TABLE IF NOT EXISTS search_owners (
     counted    INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS refund_events (
+    refund_id TEXT PRIMARY KEY,
+    payment_id TEXT NOT NULL,
+    amount_paise INTEGER NOT NULL,
+    currency TEXT NOT NULL,
+    received_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_refunds_payment ON refund_events(payment_id);
+
 CREATE TABLE IF NOT EXISTS webhook_events (
     event_id    TEXT PRIMARY KEY,
     event_type  TEXT,
@@ -653,6 +662,12 @@ def _transition(user_id, purchase=None, refunded=False):
                 sql("""INSERT INTO payments(payment_id,order_id,user_id,plan,amount_paise,status,method,captured_at,created_at)
                        VALUES(?,?,?,?,?,'captured',?,?,?)""",
                     (pid,oid,user_id,order["plan"],order["amount_paise"],payment.get("method"),stamp,stamp))
+            total = sql("SELECT SUM(amount_paise) AS total FROM refund_events WHERE payment_id=? AND currency='INR'",
+                        (pid,)).fetchone()["total"]
+            if total and total == order["amount_paise"]:
+                sql("UPDATE payments SET status='refunded' WHERE payment_id=?", (pid,))
+                sql("UPDATE orders SET status='refunded' WHERE order_id=?", (oid,))
+                return None
             sql("UPDATE orders SET status='paid' WHERE order_id=?", (oid,))
             sql("""INSERT INTO subscriptions(user_id,plan,status,razorpay_payment_id,amount_paise,started_at,created_at)
                    VALUES(?,?,'queued',?,?,?,?)""",
@@ -685,6 +700,30 @@ def _transition(user_id, purchase=None, refunded=False):
         return dict(sql("SELECT * FROM users WHERE id=?", (user_id,)).fetchone())
 
 
+def refund_totals(pid):
+    return db.query_one("""SELECT COALESCE(SUM(amount_paise),0) AS total FROM refund_events
+                           WHERE payment_id=? AND currency='INR'""",(pid,))["total"]
+
+
+def record_refund(refund):
+    """Persist before acknowledging, including events delivered before capture."""
+    rid, pid = refund.get("id"), refund.get("payment_id")
+    amount = refund.get("amount")
+    if not rid or not pid or type(amount) is not int or amount <= 0:
+        return False
+    db.execute("""INSERT INTO refund_events(refund_id,payment_id,amount_paise,currency,received_at)
+                  VALUES (?,?,?,?,?) ON CONFLICT(refund_id) DO NOTHING""",
+               (rid,pid,amount,refund.get("currency") or "INR",_iso()))
+    reconcile_refund(pid)
+    return True
+
+
+def reconcile_refund(pid):
+    payment = get_payment(pid)
+    if payment and payment["status"]=="captured" and payment["amount_paise"] and refund_totals(pid)==payment["amount_paise"]:
+        return refund_capture(payment["user_id"],pid)
+
+
 def refund_capture(uid, pid):
     """A delayed refund may refer to an older or still queued purchase."""
     with db.billing_transaction() as (sql,lock):
@@ -708,7 +747,12 @@ def refund_capture(uid, pid):
 
 
 def activate_capture(order, payment):
-    return _transition(order["user_id"], (order,payment))
+    # The same check after commit covers a refund arriving during capture.
+    pid = payment["id"]
+    result = _transition(order["user_id"], (order,payment))
+    if result:
+        return reconcile_refund(pid) or result
+    return result
 
 
 def reset_period_if_due(user):
@@ -741,19 +785,35 @@ def get_search_owner(search_id: str) -> Optional[int]:
     return int(row["user_id"]) if row else None
 
 
-def claim_search_owner(search_id: str) -> Optional[int]:
-    """Return the owning user_id exactly once (marks the search as counted).
+def finalize_search(search_id: str, completed: bool) -> None:
+    """Ownership survives settlement. Zero is reserved, one charged, minus one released."""
+    with db.billing_transaction() as (sql, lock):
+        owner = sql("SELECT user_id,created_at,counted FROM search_owners WHERE search_id=?" + lock,
+                    (search_id,)).fetchone()
+        if not owner or owner["counted"] != 0:
+            return
+        sql("UPDATE search_owners SET counted=? WHERE search_id=?", (1 if completed else -1,search_id))
+        if completed:
+            # A purchase or renewal may have opened another allowance while this ran.
+            sql("UPDATE users SET searches_used=searches_used+1 WHERE id=? AND period_start<=?",
+                (owner["user_id"],owner["created_at"]))
+            sql("INSERT INTO usage_events(user_id,kind,units,ref,created_at) VALUES (?,'search',1,?,?)",
+                (owner["user_id"],search_id,_iso()))
 
-    Uses a conditional UPDATE so concurrent completions of the same job cannot
-    both claim it."""
-    claimed = db.execute(
-        "UPDATE search_owners SET counted = 1 WHERE search_id = ? AND counted = 0",
-        (search_id,),
-    )
-    if not claimed:
-        return None
-    row = db.query_one("SELECT user_id FROM search_owners WHERE search_id = ?", (search_id,))
-    return int(row["user_id"]) if row else None
+
+def reconcile_searches(search_db):
+    """Only settle durable terminal jobs. Missing local history is not evidence of failure."""
+    from contextlib import closing
+    import sqlite3
+    with closing(sqlite3.connect(str(search_db))) as runs:
+        for record in db.query_all("SELECT search_id FROM search_owners WHERE counted=0"):
+            sid = record["search_id"]
+            row = runs.execute("SELECT status,charge_search FROM searches WHERE search_id=?", (sid,)).fetchone()
+            if row and row[0]=="failed":
+                finalize_search(sid, False)
+            elif row and row[0]=="completed" and row[1] is not None:
+                # Legacy completions have no durable billable outcome. Require manual review.
+                finalize_search(sid, bool(row[1]))
 
 
 def count_inflight_searches(user_id: int, since_iso: Optional[str] = None) -> int:
@@ -804,8 +864,11 @@ def claim_webhook_event(event_id: str, event_type: Optional[str] = None) -> bool
 
 def recent_payments(user_id: int, limit: int = 20) -> list[dict]:
     return db.query_all(
-        """SELECT payment_id, plan, amount_paise, status, method, captured_at, created_at
-             FROM payments WHERE user_id = ? ORDER BY created_at DESC LIMIT ?""",
+        """SELECT p.payment_id,p.plan,p.amount_paise,p.status,p.method,p.captured_at,p.created_at,
+                    (SELECT s.status FROM subscriptions s WHERE s.user_id=p.user_id AND s.razorpay_payment_id=p.payment_id
+                     ORDER BY s.id DESC LIMIT 1) AS access_status,
+                    (SELECT SUM(r.amount_paise) FROM refund_events r WHERE r.payment_id=p.payment_id) AS refunded_paise
+             FROM payments p WHERE p.user_id = ? ORDER BY p.created_at DESC LIMIT ?""",
         (user_id, limit),
     )
 
