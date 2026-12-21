@@ -440,6 +440,7 @@ function CompoundCards({
   compounds: DecisionIntel['feasibility']['compounds'];
 }) {
   const shown = compounds.slice(0, 6);
+  const [broken, setBroken] = useState<Set<string>>(new Set());
   return (
     <div className="mt-3">
       <ul className="space-y-2.5">
@@ -451,13 +452,14 @@ function CompoundCards({
             className="rounded-lg border border-line bg-surface p-3"
           >
             <div className="flex items-start gap-3">
-              {c.pubchem_image ? (
+              {c.pubchem_image && !broken.has(c.uid) ? (
                 // Structure image from PubChem; hidden if the browser cannot
                 // load it, so a blocked network never leaves a broken icon.
                 <img
                   src={c.pubchem_image}
                   alt={`2D structure of ${c.name}`}
                   loading="lazy"
+                  onError={() => setBroken((prev) => new Set(prev).add(c.uid))}
                   className="h-16 w-16 shrink-0 rounded border border-line bg-white object-contain"
                 />
               ) : null}
@@ -1290,7 +1292,7 @@ function Patents({
 
 /* ── Evidence ────────────────────────────────────────────────────────────── */
 
-function Evidence({ intel }: { intel: DecisionIntel | null }) {
+function SupportingEvidence({ intel }: { intel: DecisionIntel | null }) {
   if (!intel) {
     return <p className="py-8 text-xs text-fg-muted">Evidence is not available for this search.</p>;
   }
@@ -1518,6 +1520,8 @@ export default function ResultsView({ search, task, signed }: Props & {task:stri
   const [tab, setTab] = useState<TabId>('overview');
   const [openedEvidence,openEvidence]=useState(false);
   useEffect(()=>{if(tab==='evidence')openEvidence(true)},[tab]);
+  const [openedNetwork,openNetwork]=useState(false);
+  useEffect(()=>{if(tab==='network')openNetwork(true)},[tab]);
   const [patentError,setPatentError]=useState('');
   const [attempt,retryPatents]=useState(0);
   const [recovering,busyRecovery]=useState(false);
@@ -1555,9 +1559,8 @@ export default function ResultsView({ search, task, signed }: Props & {task:stri
     setTarget(params.get('target') || '');
     const rawMin = params.get('min_pchembl');
     const parsedMin = rawMin != null && rawMin !== '' ? Number(rawMin) : null;
-    setMinPchembl(
-      parsedMin != null && Number.isFinite(parsedMin) && parsedMin >= 0 ? parsedMin : null
-    );
+    const allowed = parsedMin != null && MIN_PCHEMBL_OPTIONS.some((o) => o.value === parsedMin);
+    setMinPchembl(allowed && parsedMin != null && parsedMin >= 0 ? parsedMin : null);
     setFiltersReady(true);
   }, []);
 
@@ -1880,8 +1883,8 @@ export default function ResultsView({ search, task, signed }: Props & {task:stri
           </div>
         )}
 
-        {tab === 'network' && (
-          <div role="tabpanel" id="panel-network" aria-labelledby="tab-network">
+        {openedNetwork && (
+          <div role="tabpanel" id="panel-network" aria-labelledby="tab-network" hidden={tab !== 'network'}>
             <CytoscapeNetwork
               search={search}
               files={files}
@@ -1910,7 +1913,7 @@ export default function ResultsView({ search, task, signed }: Props & {task:stri
         {signed && openedEvidence && <div hidden={tab!=='evidence'}><Assays run={search.search_id} cohort={task==='Build QSAR dataset'}/></div>}
         {tab === 'evidence' && (
           <div role="tabpanel" id="panel-evidence" aria-labelledby="tab-evidence">
-            <Evidence intel={intel} />
+            <SupportingEvidence intel={intel} />
           </div>
         )}
 

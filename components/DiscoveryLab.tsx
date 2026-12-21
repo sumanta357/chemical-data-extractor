@@ -38,7 +38,7 @@ function references(items:Paper[]){
 export default function DiscoveryLab({id,query}:{id:string;query:string}){
  const base='/api/search/'+encodeURIComponent(id);
  const [data,setData]=useState<Study>(),[err,error]=useState(''),[selection,select]=useState(0),[tab,show]=useState('Profile');
- const [geometry,setGeometry]=useState<Geometry>(),[spin,three]=useState(false),[svg,diagram]=useState(''),[geoErr,geoError]=useState('');
+ const [geometry,setGeometry]=useState<Geometry>(),[spin,three]=useState(false),[svg,diagram]=useState(''),[svgErr,diagramError]=useState(''),[geoErr,geoError]=useState('');
  const [papers,results]=useState<Paper[]>(),[loading,busy]=useState(false),[litError,issue]=useState(''),[term,filter]=useState('');
  const [threshold,setThreshold]=useState(0);
  useEffect(()=>{
@@ -53,10 +53,16 @@ export default function DiscoveryLab({id,query}:{id:string;query:string}){
  const c=data ? data.compounds[selection] : undefined;
  useEffect(()=>{
    if(!c)return;
-   let live=true;geoError('');setGeometry(undefined);diagram('');
+   let live=true;diagramError('');diagram('');
    const url=base+'/molecule/'+c.id+'/';
-   request(url+'svg').then(r=>r.text()).then(x=>{if(live)diagram(x)}).catch(e=>{if(live)geoError(String(e.message))});
-   if(spin)request(url+'3d').then(r=>r.json()).then(x=>{if(live)setGeometry(x)}).catch(e=>{if(live)geoError(String(e.message))});
+   request(url+'svg').then(r=>r.text()).then(x=>{if(live)diagram(x)}).catch(e=>{if(live)diagramError(String(e.message))});
+   return ()=>{live=false};
+ },[c,base]);
+ useEffect(()=>{
+   if(!c||!spin)return;
+   let live=true;geoError('');setGeometry(undefined);
+   const url=base+'/molecule/'+c.id+'/';
+   request(url+'3d').then(r=>r.json()).then(x=>{if(live)setGeometry(x)}).catch(e=>{if(live)geoError(String(e.message))});
    return ()=>{live=false};
  },[c,base,spin]);
  async function searchPapers(){
@@ -69,23 +75,25 @@ export default function DiscoveryLab({id,query}:{id:string;query:string}){
  const ranked=c?[...compounds].sort((a,b)=>c.similarities[b.id]-c.similarities[a.id]):[];
  const visible=c ? ranked.filter(row=>c.similarities[row.id]>=threshold) : [];
  const listed=papers?.filter(p=>[p.authors,p.journal,p.title,p.doi].join(' ').toLowerCase().includes(term.toLowerCase()))??[];
- const label=(n:number)=>[compounds[n].name,...compounds[n].sources,compounds[n].smiles].join(' · ');
+ const identity=(n:number)=>[compounds[n].name,...compounds[n].sources].join(' · ');
  const img=svg?<img className="molPlate" alt={c?.name+' 2D structure'} src={'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg)}/>:null;
  const table=c && <div className="labScroll"><table><thead><tr>{['Compound','Tanimoto','MW','cLogP','TPSA','HBD','HBA','Ro5 flags'].map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>
- {visible.map(row=><tr key={row.id}><td><button onClick={()=>{select(row.id);show('Profile')}}>{label(row.id)}</button></td><td>{c.similarities[row.id].toFixed(3)}</td><td>{row.mw}</td><td>{row.logp}</td><td>{row.psa}</td><td>{row.hbd}</td><td>{row.hba}</td><td>{row.eligible?row.flags.length:'—'}</td></tr>)}</tbody></table></div>;
+ {visible.map(row=>{const score=c.similarities[row.id];return <tr key={row.id}><td><button title={row.smiles} onClick={()=>{select(row.id);show('Profile')}}>{identity(row.id)}</button></td><td><span className="tanimoto"><span className="tanimotoTrack" aria-hidden="true"><span className="tanimotoFill" style={{width:(score*100).toFixed(0)+'%'}}/></span><span className="tabular-nums">{score.toFixed(3)}</span></span></td><td>{row.mw}</td><td>{row.logp}</td><td>{row.psa}</td><td>{row.hbd}</td><td>{row.hba}</td><td>{row.eligible?row.flags.length?row.flags.join('; '):'None':'—'}</td></tr>})}</tbody></table></div>;
  return <section id="discovery" className="labPanel">
   <header><div><div className="labKicker">Molecular workspace / {id}</div><h2>{query}</h2></div>
    <div className="labSummary"><span><b>{compounds.length}</b>Structures</span><span><b>{data.targets.length}</b>Linked targets</span><span><b>{data.capped}</b>rows over cap</span></div>
   </header>
   <nav aria-label="Scientific analysis">{tabs.map(k=><button key={k} aria-pressed={tab===k} onClick={()=>show(k)}>{k}</button>)}</nav>
   <div className="labBody">
-   <div className="labTools">{!!compounds.length&&<label>Reference structure<select value={selection} onChange={e=>{select(+e.target.value);three(false);setThreshold(0)}}><option value={-1}>Choose exact structure</option>{compounds.map(row=><option key={row.id} value={row.id}>{label(row.id)}</option>)}</select></label>}
+   <div className="labTools">{!!compounds.length&&<label>Reference structure<select value={selection} onChange={e=>{select(+e.target.value);three(false);setThreshold(0)}}><option value={-1}>Choose exact structure</option>{compounds.map(row=><option key={row.id} value={row.id}>{identity(row.id)}</option>)}</select></label>}
     <small>{data.warning} {data.capped>0&&"Partial coverage · "} {data.skipped} rows excluded · up to 40 canonical structures · confirm identity before interpretation</small></div>
    {!c&&!['Report','Literature','Targets'].includes(tab)&&<p>{compounds.length?'Select an identity before interpreting this result. See Evidence for all source records.':'No supported structures. See Evidence for measurements.'}</p>}
    {c&&(tab==='ADMET screen'||tab==='Profile')&&<div className="labGrid">
     <div className="plate"><div className="labTools">{['2D','3D'].map(k=><button key={k} aria-pressed={spin===(k==='3D')} onClick={()=>three(k==='3D')}>{k}</button>)}
      {svg&&<button onClick={()=>download(id+'-structure.svg',svg,'image/svg+xml')}>Save SVG</button>}</div>
-     {geoErr?<p role="alert">{geoErr}</p>:spin?geometry?<Molecule model={geometry}/>:<p>Generating coordinates…</p>:img}
+     {spin
+       ? geoErr?<p role="alert">{geoErr}</p>:geometry?<Molecule model={geometry}/>:<p>Generating coordinates…</p>
+       : svgErr?<p role="alert">{svgErr}</p>:(img||<p>Loading 2D structure…</p>)}
      <div className="molCaption">{spin&&"Generated conformer · not a docking pose · "}{c.formula} · {c.sources.join(' / ')} · {c.aliases.join(' · ')}</div>
     </div>
     {tab==='Profile'?<div><h3>{c.name}</h3><div className="labMetrics">{profile(c).map(([k,v])=><div key={k}><small>{k}</small><strong>{v}</strong></div>)}</div>

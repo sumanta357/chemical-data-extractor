@@ -1,5 +1,5 @@
 'use client';
-import {useState} from 'react';
+import {useRef,useState} from 'react';
 
 export type Geometry={atoms:[string,number,number,number][]; bonds:number[][]};
 const colors:Record<string,string>={H:'#f4f8fb',C:'#647889',N:'#4c87ff',O:'#f85562',F:'#84d780',Cl:'#32be83',S:'#ebbd47',P:'#f59440',Br:'#bf6b47'};
@@ -7,6 +7,7 @@ const colors:Record<string,string>={H:'#f4f8fb',C:'#647889',N:'#4c87ff',O:'#f855
 export default function Molecule({model}:{model:Geometry}){
   const [[ax,ay],turn]=useState([-.32,.45]);
   const [zoom,scale]=useState(1);
+  const drag=useRef<{x:number;y:number}|null>(null);
   const radius=Math.max(1,...model.atoms.map(([,x,y,z])=>Math.hypot(x,y,z)));
   const factor=125/radius*zoom;
   const atoms=model.atoms.map(([el,x,y,z],id)=>{
@@ -26,8 +27,16 @@ export default function Molecule({model}:{model:Geometry}){
     <circle cx={a.x} cy={a.y} r={a.r} fill="url(#shine)"/></g>});
   return <div>
     <svg className="molCanvas" viewBox="0 0 500 310" role="img" aria-label="Calculated conformer. Drag to rotate."
-      onPointerDown={e=>e.currentTarget.setPointerCapture(e.pointerId)}
-      onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))turn(([x,y])=>[x+e.movementY*.013,y+e.movementX*.013])}}>
+      onPointerDown={e=>{e.currentTarget.setPointerCapture(e.pointerId);drag.current={x:e.clientX,y:e.clientY}}}
+      onPointerMove={e=>{
+        if(!drag.current||!e.currentTarget.hasPointerCapture(e.pointerId))return;
+        const dx=e.clientX-drag.current.x,dy=e.clientY-drag.current.y;
+        drag.current={x:e.clientX,y:e.clientY};
+        if(dx||dy)turn(([x,y])=>[x+dy*.013,y+dx*.013]);
+      }}
+      onPointerUp={()=>{drag.current=null}}
+      onPointerCancel={()=>{drag.current=null}}
+      onLostPointerCapture={()=>{drag.current=null}}>
       <defs><radialGradient id="shine" cx=".32" cy=".25" r=".78"><stop stopColor="white" stopOpacity=".74"/><stop offset=".42" stopColor="white" stopOpacity="0"/><stop offset="1" stopColor="#061b28" stopOpacity=".6"/></radialGradient></defs>
       {layers.sort((a,b)=>a.z-b.z).map(l=>l.item)}
     </svg>

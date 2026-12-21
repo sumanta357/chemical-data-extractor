@@ -7,14 +7,13 @@ import type {
   SearchState,
   ExportFile,
   SearchGraph,
-  GraphNode,
-  GraphEdge,
   PatentRecord,
   SearchPatents,
   DecisionIntel,
 } from './types';
 
-// python-api lives next to the Next app; decision.py owns the verdict maths.
+// python-api lives next to the Next app; decision.py owns the verdict maths
+// and graph.py owns the network payload.
 const PY_API_DIR = path.join(process.cwd(), 'python-api');
 
 // ── In-memory search state ──────────────────────────────────────────────
@@ -218,6 +217,35 @@ export async function fetchJson(url: string, init?: RequestInit): Promise<any> {
     throw new Error(`Engine HTTP ${res.status}: ${text.slice(0, 300)}`);
   }
   return res.json();
+}
+
+/** Run a small Python module locally and parse its JSON stdout. */
+function runPythonJson(script: string, args: string[]): Promise<any> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('python3', ['-c', script, ...args], {
+      cwd: path.dirname(PY_API_DIR),
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString();
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString();
+    });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code !== 0) {
+        reject(new Error(stderr.slice(0, 300) || `python exited ${code}`));
+        return;
+      }
+      try {
+        resolve(JSON.parse(stdout));
+      } catch (err) {
+        reject(err);
+      }
+    });
+  });
 }
 
 /**
@@ -720,12 +748,7 @@ export async function getSearchLog(
   return { state };
 }
 
-// ── Graph reader (interactive network view) ─────────────────────────────
-
-/** Canvas budget: the CSV is relevance-ordered, so the first N are the useful
- *  ones. Everything else stays in the downloadable exports. */
-const GRAPH_NODE_LIMIT = 450;
-const GRAPH_EDGE_LIMIT = 1200;
+// ── CSV reader for local patent rows ────────────────────────────────────
 
 /** Split one CSV line, honouring quoted fields that contain commas. */
 function splitCsvLine(line: string): string[] {
@@ -781,34 +804,15 @@ function readCsvRecords(file: string): Record<string, string>[] {
   return rows;
 }
 
-const TYPE_COLOR: Record<string, string> = {
-  COMPOUND: '#3b82f6',
-  LIGAND: '#3b82f6',
-  PROTEIN: '#ef4444',
-  TARGET: '#ef4444',
-  STRUCTURE: '#22c55e',
-  PDB: '#22c55e',
-  ENZYME: '#f97316',
-  GENE: '#a855f7',
-  PATHWAY: '#eab308',
-  PATENT: '#f59e0b',
-  PUBLICATION: '#06b6d4',
-  DISEASE: '#ec4899',
-  // Every type the engine can emit needs a colour here and in GRAPH_TYPE_COLORS
-  // (python-api/app.py). A missing key draws the node as anonymous grey (#6b7280).
-  TOXICITY: '#14b8a6',
-  ONTOLOGYTERM: '#f43f5e',
-  REACTION: '#0ea5e9',
-  DRUG: '#8b5cf6',
-  ORGANISM: '#84cc16',
-};
+const graphCache = new Map<string, { stamp: string; graph: SearchGraph }>();
 
 /**
  * The graph behind a finished search, read from its own nodes.csv / edges.csv
  * (or proxied from the hosted engine when this app is only the UI).
  *
- * Returns null when the search has no graph yet — a running search has no CSV
- * to read, and that is not an error.
+ * The local path calls the same Python builder as the API, so labels,
+ * pChEMBL values and caps match the Docker endpoint. Returns null when the
+ * search has no graph yet — a running search has no CSV to read.
  */
 export async function getSearchGraph(
   searchId: string,
@@ -833,69 +837,30 @@ export async function getSearchGraph(
 
   const dir = state.export_dir;
   if (!dir) return null;
-  const nodeRows = readCsvRecords(path.join(dir, 'nodes.csv'));
-  const edgeRows = readCsvRecords(path.join(dir, 'edges.csv'));
-  if (nodeRows.length === 0 || edgeRows.length === 0) return null;
-
-  const nodes: GraphNode[] = [];
-  const kept = new Set<string>();
-  for (const row of nodeRows) {
-    const id = (row['uid:ID'] ?? '').trim();
-    if (!id) continue;
-    if (nodes.length >= GRAPH_NODE_LIMIT) break;
-    kept.add(id);
-    const rawLabel = (row[':LABEL'] ?? 'Other').trim();
-    const kind = rawLabel.split(';').pop() || 'Other';
-    const name = (row.name || id).trim();
-    nodes.push({
-      data: {
-        id,
-        label: name.slice(0, 48),
-        name,
-        type: kind,
-        color:
-          TYPE_COLOR[kind.toUpperCase().replace(/[\s_]/g, '')] ?? '#6b7280',
-        canonical_id: (row.canonical_id ?? '').trim(),
-        cross_references: (row.cross_references ?? '').trim(),
-        smiles: (row.smiles ?? '').trim(),
-        formula: (row.formula ?? '').trim(),
-        molecular_weight: (row.molecular_weight ?? '').trim(),
-        bioactivity_summary: (row.bioactivity_summary ?? '').trim().slice(0, 160),
-      },
-    });
+  let stamp: string;
+  try {
+    const nodes = fs.statSync(path.join(dir, 'nodes.csv'));
+    const edges = fs.statSync(path.join(dir, 'edges.csv'));
+    stamp = `${nodes.mtimeMs}:${nodes.size}|${edges.mtimeMs}:${edges.size}`;
+  } catch {
+    return null;
   }
+  const cached = graphCache.get(dir);
+  if (cached?.stamp === stamp) return cached.graph;
 
-  const edges: GraphEdge[] = [];
-  for (const row of edgeRows) {
-    const source = (row[':START_ID'] ?? '').trim();
-    const target = (row[':END_ID'] ?? '').trim();
-    if (!source || !target) continue;
-    if (!kept.has(source) || !kept.has(target)) continue;
-    if (edges.length >= GRAPH_EDGE_LIMIT) continue;
-    const relation = (row[':TYPE'] ?? 'interacts').trim();
-    const value = (row.activity_value ?? '').trim();
-    const units = (row.units ?? '').trim();
-    const activity = (row.activity_type ?? '').trim();
-    edges.push({
-      data: {
-        source,
-        target,
-        label: (value ? `${activity} ${value} ${units}`.trim() : relation).slice(0, 48),
-        relation,
-        pchembl: (row.pchembl_value ?? '').trim() || null,
-      },
-    });
+  const script = [
+    'import json, sys',
+    'sys.path.insert(0, sys.argv[1])',
+    'import graph',
+    'print(json.dumps(graph.build(sys.argv[2])))',
+  ].join('\n');
+  try {
+    const graph = (await runPythonJson(script, [PY_API_DIR, dir])) as SearchGraph;
+    graphCache.set(dir, { stamp, graph });
+    return graph;
+  } catch {
+    return null;
   }
-
-  return {
-    nodes,
-    edges,
-    node_count: nodes.length,
-    edge_count: edges.length,
-    node_total: nodeRows.length,
-    edge_total: edgeRows.length,
-    truncated: nodes.length < nodeRows.length || edges.length < edgeRows.length,
-  };
 }
 
 /**
@@ -1111,39 +1076,17 @@ export async function getDecisionIntel(
   ].join('\n');
 
   try {
-    const out = await new Promise<string>((resolve, reject) => {
-      // Pass this app's own exports root: decision.py otherwise validates
-      // against the FastAPI service's EXPORTS_DIR, which is a different
-      // directory in the two-process layout, so every verdict 404'd.
-      const child = spawn(
-        'python3',
-        [
-          '-c',
-          script,
-          PY_API_DIR,
-          dir,
-          state.query,
-          EXPORTS_DIR,
-          target,
-          minPchembl != null ? String(minPchembl) : '',
-        ],
-        { cwd: path.dirname(PY_API_DIR) }
-      );
-      let stdout = '';
-      let stderr = '';
-      child.stdout.on('data', (chunk) => {
-        stdout += chunk.toString();
-      });
-      child.stderr.on('data', (chunk) => {
-        stderr += chunk.toString();
-      });
-      child.on('error', reject);
-      child.on('close', (code) => {
-        if (code === 0) resolve(stdout);
-        else reject(new Error(stderr.slice(0, 300) || `decision.py exited ${code}`));
-      });
-    });
-    const parsed = JSON.parse(out);
+    // Pass this app's own exports root: decision.py otherwise validates
+    // against the FastAPI service's EXPORTS_DIR, which is a different
+    // directory in the two-process layout, so every verdict 404'd.
+    const parsed = await runPythonJson(script, [
+      PY_API_DIR,
+      dir,
+      state.query,
+      EXPORTS_DIR,
+      target,
+      minPchembl != null ? String(minPchembl) : '',
+    ]);
     return parsed ? ({ search_id: searchId, ...parsed } as DecisionIntel) : null;
   } catch {
     return null;

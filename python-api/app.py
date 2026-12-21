@@ -432,26 +432,6 @@ _shutdown = asyncio.Event()
 # (Starter, 1GB+) with MAX_CONCURRENT_SEARCHES; 1 restores the old queue.
 MAX_CONCURRENT_SEARCHES = max(1, int(os.environ.get("MAX_CONCURRENT_SEARCHES", "2")))
 
-# Colours for the network view, keyed by entity type in upper case. Kept
-# identical to TYPE_COLOR in lib/search-engine.ts: both paths serve the same
-# graph, and a type missing here reached the canvas as an anonymous grey dot.
-# The grey fallback is only for a type this map has never seen.
-GRAPH_TYPE_COLORS = {
-    "COMPOUND": "#3b82f6", "LIGAND": "#3b82f6",     # Blue
-    "PROTEIN": "#ef4444", "TARGET": "#ef4444",       # Red
-    "STRUCTURE": "#22c55e", "PDB": "#22c55e",         # Green
-    "ENZYME": "#f97316",                               # Orange
-    "GENE": "#a855f7",                                 # Purple
-    "PATHWAY": "#eab308",                              # Yellow
-    "PATENT": "#f59e0b",                               # Amber
-    "PUBLICATION": "#06b6d4",                          # Cyan
-    "DISEASE": "#ec4899",                              # Pink
-    "TOXICITY": "#14b8a6",                             # Teal
-    "ONTOLOGYTERM": "#f43f5e",                         # Rose
-    "REACTION": "#0ea5e9",                             # Sky
-    "DRUG": "#8b5cf6",                                 # Violet
-    "ORGANISM": "#84cc16",                             # Lime
-}
 _search_slots = asyncio.Semaphore(MAX_CONCURRENT_SEARCHES)
 
 def _parse_flag(raw: str) -> bool:
@@ -1785,7 +1765,6 @@ async def get_search_log(search_id: str, http_request: Request = None,
 @app.get("/api/search/{search_id}/graph")
 async def get_search_graph(search_id: str, http_request: Request = None):
     """Return nodes and edges as Cytoscape.js-compatible JSON for interactive graph visualization."""
-    import csv as _csv
     state = _lookup_run(search_id)
     if not state:
         raise HTTPException(status_code=404, detail="Search not found")
@@ -1796,99 +1775,21 @@ async def get_search_graph(search_id: str, http_request: Request = None):
         raise HTTPException(status_code=404, detail="Graph data not available yet")
     nodes_file = export_dir / "nodes.csv"
     edges_file = export_dir / "edges.csv"
-
     if not nodes_file.exists() or not edges_file.exists():
         raise HTTPException(status_code=404, detail="Graph data not available yet")
 
-    # A hop-4 graph can hold thousands of entities; a browser canvas cannot draw
-    # that usefully and nobody can read it. The CSV is already ordered by the
-    # engine's relevance score, so the first N are the ones worth showing — the
-    # rest stay in the downloadable exports, and the response says so.
-    node_limit, edge_limit = 450, 1200
-
-    nodes: list[dict] = []
-    node_total = 0
-    kept: set[str] = set()
+    import graph as graph_view
     try:
-        with open(nodes_file, "r", encoding="utf-8", newline="") as f:
-            for row in _csv.DictReader(f):
-                uid = row.get("uid:ID", "").strip()
-                if not uid:
-                    continue
-                node_total += 1
-                if len(nodes) >= node_limit:
-                    continue
-                kept.add(uid)
-                raw_label = (row.get(":LABEL") or "Other").strip()
-                # "Entity;Compound" -> "Compound": the useful half of the label.
-                kind = raw_label.split(";")[-1] or "Other"
-                name = (row.get("name") or uid).strip()
-                nodes.append({
-                    "data": {
-                        "id": uid,
-                        "label": name[:48],
-                        "name": name,
-                        "type": kind,
-                        "color": GRAPH_TYPE_COLORS.get(
-                            re.sub(r"[^A-Z0-9]", "", kind.upper()), "#6b7280"
-                        ),
-                        "canonical_id": (row.get("canonical_id") or "").strip(),
-                        "cross_references": (row.get("cross_references") or "").strip(),
-                        "smiles": (row.get("smiles") or "").strip(),
-                        "formula": (row.get("formula") or "").strip(),
-                        "molecular_weight": (row.get("molecular_weight") or "").strip(),
-                        "bioactivity_summary": (row.get("bioactivity_summary") or "").strip()[:160],
-                    }
-                })
+        return graph_view.cached(
+            str(export_dir),
+            nodes_file.stat().st_mtime_ns,
+            edges_file.stat().st_mtime_ns,
+        )
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Graph data not available yet")
     except OSError as e:
-        LOG.warning("Failed to read graph nodes for search_id=%s: %s", search_id, e)
-        raise HTTPException(status_code=500, detail="Graph node read error")
-
-    edges: list[dict] = []
-    edge_total = 0
-    try:
-        with open(edges_file, "r", encoding="utf-8", newline="") as f:
-            for row in _csv.DictReader(f):
-                src = row.get(":START_ID", "").strip()
-                tgt = row.get(":END_ID", "").strip()
-                if not src or not tgt:
-                    continue
-                edge_total += 1
-                # An edge to a node outside the window would draw a line to
-                # nowhere, so only edges between shown entities are returned.
-                if src not in kept or tgt not in kept:
-                    continue
-                if len(edges) >= edge_limit:
-                    continue
-                rel = row.get(":TYPE", "interacts")
-                activity = row.get("activity_type", "")
-                from measurement_score import activity_label, _pchembl_value
-                value = activity_label(row)
-                score = _pchembl_value(row)
-                units = row.get("units", "")
-                edge_label = f"{activity} {value} {units}".strip() if value else rel
-                edges.append({
-                    "data": {
-                        "source": src,
-                        "target": tgt,
-                        "label": edge_label[:48],
-                        "relation": rel,
-                        "pchembl": str(score) if score is not None else None,
-                    }
-                })
-    except OSError as e:
-        LOG.warning("Failed to read graph edges for search_id=%s: %s", search_id, e)
-        raise HTTPException(status_code=500, detail="Graph edge read error")
-
-    return {
-        "nodes": nodes,
-        "edges": edges,
-        "node_count": len(nodes),
-        "edge_count": len(edges),
-        "node_total": node_total,
-        "edge_total": edge_total,
-        "truncated": len(nodes) < node_total or len(edges) < edge_total,
-    }
+        LOG.warning("Failed to read graph for search_id=%s: %s", search_id, e)
+        raise HTTPException(status_code=500, detail="Graph read error")
 
 
 @app.get("/api/search/{search_id}/patents")

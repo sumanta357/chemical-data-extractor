@@ -1,84 +1,186 @@
-.labPanel{--jade:#087568;--ink:#112f39;--soft:#edf5f4;--muted:#49646b;color:var(--ink);background:#fff;border:1px solid #c7d9db;border-radius:18px;margin-top:20px;font-size:14px;line-height:1.55;overflow:hidden;box-shadow:0 12px 36px #0426230c}
-.labPanel header,.labSummary,.labTools,.labPanel nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.labPanel header{justify-content:space-between;padding:24px 28px;background:radial-gradient(ellipse at right bottom,#18645e,transparent 70%),#102e39;color:white}
-.labPanel h2{font:normal clamp(26px,3vw,42px)/1.2 Georgia,serif;overflow-wrap:anywhere}
-.labKicker{font:600 11px/2 monospace;color:#8fe3ce;letter-spacing:.14em;text-transform:uppercase}
-.labSummary span{padding:0 16px;border-left:1px solid #ffffff44;font-size:12px;color:#c9e3e0}
-.labSummary b{display:block;font-size:24px;color:white}
-.labPanel nav{gap:4px;padding:12px 20px;border-bottom:1px solid #dae6e5}
-.labPanel button{border-radius:8px;padding:8px 13px;font-weight:600;font-size:13px;color:var(--jade);background:var(--soft)}
-.labPanel nav button{background:white;color:#415d66}
-.labPanel button:hover,.labPanel button[aria-pressed=true],.labPanel .printBtn{background:var(--jade);color:white}
-.labPanel button:disabled{opacity:.5}
-.labBody{padding:20px 26px}
+/* Structures and Evidence panels use the app theme tokens, so both themes stay readable. */
+.labPanel {
+  --jade: rgb(var(--accent));
+  --ink: rgb(var(--fg));
+  --soft: rgb(var(--surface-2));
+  --muted: rgb(var(--fg-muted));
+  color: var(--ink);
+  background: rgb(var(--surface));
+  border: 1px solid rgb(var(--line));
+  border-radius: 18px;
+  margin-top: 20px;
+  font-size: 14px;
+  line-height: 1.55;
+  overflow: hidden;
+  box-shadow: var(--shadow-md);
+}
 
-.labBody summary{cursor:pointer;color:var(--jade);font-weight:600}
-.labPanel h3{font-size:20px;font-weight:650;letter-spacing:-.02em;overflow-wrap:anywhere}
-.labPanel small,.labPanel p{color:var(--muted);font-size:13px;overflow-wrap:anywhere}
-.labPanel p{margin:10px 0}
-.labTools{margin:10px 0 18px}
-.labTools label{font-size:12px;font-weight:600;max-width:100%}
-.labPanel select,.labPanel input{border:1px solid #a7c4c1;border-radius:8px;color:#173944;background:white;padding:8px 12px;max-width:100%;font-size:14px;color-scheme:light}
-.labPanel select{display:block;width:min(390px,72vw);margin-top:4px}
+.labPanel header, .labSummary, .labTools, .labPanel nav { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.labPanel header { justify-content: space-between; padding: 24px 28px; background: radial-gradient(ellipse at right bottom, #18645e, transparent 70%), #102e39; color: white; }
+.labPanel h2 { font: normal clamp(26px, 3vw, 42px)/1.2 Georgia, serif; overflow-wrap: anywhere; }
+.labKicker { font: 600 11px/2 monospace; color: #8fe3ce; letter-spacing: .14em; text-transform: uppercase; }
+.labSummary span { padding: 0 16px; border-left: 1px solid #ffffff44; font-size: 12px; color: #c9e3e0; }
+.labSummary b { display: block; font-size: 24px; color: white; }
+.labPanel nav { gap: 4px; padding: 12px 20px; border-bottom: 1px solid rgb(var(--line)); }
 
-.labGrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px;align-items:start}
-.plate{background:radial-gradient(#c3d9da .8px,transparent 1px) 0 0/16px 16px,#f2f8f8;border:1px solid #daebeb;border-radius:16px;padding:12px;min-width:0}
-.molPlate,.molCanvas{display:block;width:100%;height:clamp(200px,25vw,310px);object-fit:contain}
-.molCanvas{touch-action:none;background:#112d3d;border-radius:12px;cursor:grab}
-.molCaption{font:12px/1.6 monospace;overflow-wrap:anywhere;color:#375a60;background:#ffffffdc;padding:10px;border-radius:8px}
-.labMetrics{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0}
-.labMetrics div,.labEmpty{background:var(--soft);border-radius:10px;padding:14px}
-.labMetrics strong{display:block;font-size:21px;font-variant-numeric:tabular-nums}
-.labPanel details{margin:16px 0}.labPanel code,.roomBody{overflow-wrap:anywhere}
-.labPanel article,.signals>div,.roomBody blockquote{border-top:1px solid #d3e5e6;padding:13px 0;break-inside:avoid}
-.signals b{display:inline-block;min-width:120px;color:var(--jade)}.signals small,.labPanel article small{display:block}
-.labPanel a{color:var(--jade);font-weight:600;text-decoration:underline}
-.labScroll{overflow:auto}.labPanel table{width:100%;text-align:left;white-space:nowrap;font-size:13px}.labPanel td,.labPanel th{padding:10px;border-bottom:1px solid #d3e5e6}.labPanel th{background:var(--soft)}.labPanel td button{max-width:290px;white-space:normal;overflow-wrap:anywhere}
-.runPaper{overflow-wrap:anywhere}.runPaper .molPlate{height:200px}.printBtn{float:right}
-@media(max-width:760px){.labGrid{grid-template-columns:minmax(0,1fr)}.labBody,.labPanel header{padding:14px}.labPanel nav{padding:8px}.labSummary span{padding:0 6px}.labPanel button{padding:7px 9px}}
-@media print{body *:not(:has(.runPaper)):not(.runPaper):not(.runPaper *){display:none!important}body:has(.runPaper) *:has(.runPaper){display:block!important;overflow:visible!important;margin:0!important;padding:0!important;border:none!important;background:white!important;box-shadow:none!important;max-width:none!important}.runPaper .printBtn{display:none!important}.runPaper *{color:#111!important}.runPaper table{white-space:normal;font-size:9pt;table-layout:fixed}.runPaper td,.runPaper th,.runPaper td button{padding:2px;font-size:8pt}.runPaper tr{break-inside:avoid}.labScroll{overflow:visible}.runPaper h3{break-after:avoid}}
+.labPanel button { border-radius: 8px; padding: 8px 13px; font-weight: 600; font-size: 13px; color: var(--jade); background: var(--soft); }
+.labPanel nav button { background: rgb(var(--surface)); color: var(--muted); }
+.labPanel button:hover, .labPanel button[aria-pressed=true], .labPanel .printBtn { background: var(--jade); color: rgb(var(--accent-on-solid)); }
+.labPanel button:disabled { opacity: .5; }
 
-.assays{color:#133a42;background:white;padding:16px;border:1px solid #bedbd9;border-radius:14px;font-size:14px;overflow-wrap:anywhere}.assays table{width:100%;font-size:13px;text-align:left}.assays td,.assays th{padding:9px;border-bottom:1px solid #dae6e6;min-width:78px}.assays th{position:sticky;top:0;background:#edf5f4}.assays button,.assays .download{background:#07665e;color:white;border-radius:7px;padding:8px 12px;display:inline-block;margin:6px 4px}.assays input:not([type=checkbox]),.assays textarea,.assays select{padding:7px;border:1px solid #adcac9;border-radius:6px;max-width:100%;margin:5px}.assays textarea{display:block;width:95%}.assays h3{font-weight:650;font-size:18px}.assays button:disabled{opacity:.55}.assays small{display:block;color:#52696e}.labPanel select{max-width:min(70vw,580px)}.labPanel .labTools{min-width:0;overflow-wrap:anywhere}
+.labBody { padding: 20px 26px; }
+.labBody summary { cursor: pointer; color: var(--jade); font-weight: 600; }
+.labPanel h3 { font-size: 20px; font-weight: 650; letter-spacing: -.02em; overflow-wrap: anywhere; }
+.labPanel small, .labPanel p { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.labPanel p { margin: 10px 0; }
+.labPanel a { color: var(--jade); font-weight: 600; text-decoration: underline; }
 
-.assays{min-width:0;max-width:100%;color-scheme:light}
-.assays .contextInfo{border-left:3px solid #0f766e;background:#eff9f7;padding:12px;margin:12px 0}
-.assayFilters{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:10px;margin:16px 0}
-.assayFilters label{display:grid;min-width:0;font-size:12px;font-weight:600}
-.assayFilters label select{margin:4px 0;width:100%;min-width:0;background:white;color:#143842}
-.assayScroll{max-height:440px;overflow:auto;scroll-padding:54px 0 16px;margin:12px 0;border:1px solid #c6ddda;border-radius:10px}
-.assayScroll table{white-space:normal;border-collapse:separate;border-spacing:0}
-.assayScroll th{z-index:2}
-.assayScroll .pickCell,.assayScroll th:first-child{position:sticky;left:0;background:#edf5f4;min-width:54px;text-align:center}
-.assayScroll th:first-child{z-index:3}
-.assayScroll .pickCell{padding:0;z-index:1}
-.assayScroll .pickCell label{display:flex;justify-content:center;align-items:center;min-height:50px;cursor:pointer}
-.assayScroll input[type=checkbox]{appearance:auto;width:21px;height:21px;accent-color:#087568;cursor:pointer;scroll-margin:50px 0}
-.assayScroll .picked td{background:#d9f4e9}
-.assayScroll td{min-width:94px;max-width:260px;color:#143842}
-.assayScroll td:has(details),.assayScroll td:nth-child(3){min-width:178px}
-.assayScroll summary{cursor:pointer}
-.assayScroll code{white-space:normal}
-.assays .evidenceActions button{background:#ebf3f4;color:#124653;border:1px solid #bfdbdb}
-.assays .evidenceActions button[aria-pressed=true]{background:#0b665b;color:white}
-.assays input,.assays textarea{color:#123640;background-color:white}
+.labTools { margin: 10px 0 18px; }
+.labTools label { font-size: 12px; font-weight: 600; max-width: 100%; }
+.labPanel select, .labPanel input {
+  border: 1px solid rgb(var(--line-strong));
+  border-radius: 8px;
+  color: rgb(var(--fg));
+  background: rgb(var(--surface));
+  padding: 8px 12px;
+  max-width: 100%;
+  font-size: 14px;
+}
+.labPanel select { display: block; width: min(390px, 72vw); max-width: min(70vw, 580px); margin-top: 4px; }
+.labPanel .labTools { min-width: 0; overflow-wrap: anywhere; }
 
-.taskBar{display:flex;flex-wrap:wrap;gap:.45rem;margin-top:1rem}
-.taskBar button,.cohortBox{border:1px solid rgb(var(--line));border-radius:.65rem;background:rgb(var(--surface));padding:.65rem .85rem;font-size:.86rem}
-.taskBar button[aria-pressed=true]{background:rgb(var(--accent-soft));color:rgb(var(--accent));border-color:currentColor;font-weight:650}
-.taskBar button:focus-visible,.assayScroll:focus-visible,summary:focus-visible{outline:3px solid rgb(var(--accent));outline-offset:3px}
-[role=tabpanel],.assays,.assayScroll,.labPanel,main>div>*{min-width:0;max-width:100%}
-[role=tabpanel]{overflow-wrap:anywhere}
-.assayScroll{max-height:55vh;overflow:auto}
-.assayScroll thead th{position:sticky;top:0;background:#edf5f4;color:#143842;z-index:3}
-.assays .assayScroll td{font-size:.81rem;max-width:18rem}
-.assays code{overflow-wrap:anywhere;white-space:normal}
-.assays .cohortBox{margin:1rem 0;background:#eff9f7}
-@media(max-width:640px){.taskBar{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.taskBar button:first-child{grid-column:1/-1}.taskBar button{padding:.5rem;font-size:.8rem}.assays select{max-width:100%}}
+.labGrid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 28px; align-items: start; }
+.plate {
+  background: radial-gradient(rgb(var(--line-strong)) .8px, transparent 1px) 0 0/16px 16px, rgb(var(--surface-2));
+  border: 1px solid rgb(var(--line));
+  border-radius: 16px;
+  padding: 12px;
+  min-width: 0;
+}
+.molPlate, .molCanvas { display: block; width: 100%; height: clamp(200px, 25vw, 310px); object-fit: contain; }
+.molCanvas { touch-action: none; background: #112d3d; border-radius: 12px; cursor: grab; }
+.molCaption { font: 12px/1.6 monospace; overflow-wrap: anywhere; color: var(--muted); background: rgb(var(--surface) / .88); padding: 10px; border-radius: 8px; }
+.labMetrics { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 12px 0; }
+.labMetrics div, .labEmpty { background: var(--soft); border-radius: 10px; padding: 14px; }
+.labMetrics strong { display: block; font-size: 21px; font-variant-numeric: tabular-nums; }
 
-.assays .assayScroll button.sortEvidence{background:transparent;color:inherit;padding:4px 0;border:0;white-space:nowrap;font:inherit}
-.assays button:focus-visible,.assays input:focus-visible{outline:3px solid rgb(var(--accent));outline-offset:2px}
-.assays .evidenceActions{display:flex;flex-wrap:wrap;gap:.5rem}
-.assays button:disabled{cursor:not-allowed;opacity:.65}
-.assays>label{display:block;margin-top:.75rem}
-.assays>label input,.assays>label textarea{display:block;margin:5px 0}
-.assayScroll th:first-child{min-width:74px;white-space:nowrap}
+.labPanel details { margin: 16px 0; }
+.labPanel code, .roomBody { overflow-wrap: anywhere; }
+.labPanel article, .signals > div, .roomBody blockquote { border-top: 1px solid rgb(var(--line)); padding: 13px 0; break-inside: avoid; }
+.signals b { display: inline-block; min-width: 120px; color: var(--jade); }
+.signals small, .labPanel article small { display: block; }
+
+.labScroll { overflow: auto; }
+.labPanel table { width: 100%; text-align: left; white-space: nowrap; font-size: 13px; }
+.labPanel td, .labPanel th { padding: 10px; border-bottom: 1px solid rgb(var(--line)); }
+.labPanel th { background: var(--soft); }
+.labPanel td button { max-width: 290px; white-space: normal; overflow-wrap: anywhere; }
+
+.tanimoto { display: inline-flex; align-items: center; gap: 8px; min-width: 110px; }
+.tanimotoTrack { display: inline-block; width: 56px; height: 6px; border-radius: 999px; background: rgb(var(--line)); overflow: hidden; }
+.tanimotoFill { display: block; height: 100%; border-radius: 999px; background: rgb(var(--accent-solid)); }
+
+.runPaper { overflow-wrap: anywhere; }
+.runPaper .molPlate { height: 200px; }
+.printBtn { float: right; }
+
+/* Evidence table and controls. */
+.assays {
+  min-width: 0;
+  max-width: 100%;
+  color: rgb(var(--fg));
+  background: rgb(var(--surface));
+  padding: 16px;
+  border: 1px solid rgb(var(--line));
+  border-radius: 14px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.assays table { width: 100%; font-size: 13px; text-align: left; }
+.assays td, .assays th { padding: 9px; border-bottom: 1px solid rgb(var(--line)); min-width: 78px; }
+.assays th { position: sticky; top: 0; background: rgb(var(--surface-2)); }
+.assays button, .assays .download {
+  background: rgb(var(--accent-solid));
+  color: rgb(var(--accent-on-solid));
+  border-radius: 7px;
+  padding: 8px 12px;
+  display: inline-block;
+  margin: 6px 4px;
+}
+.assays button:disabled { cursor: not-allowed; opacity: .65; }
+.assays input:not([type=checkbox]), .assays textarea, .assays select {
+  padding: 7px;
+  border: 1px solid rgb(var(--line-strong));
+  border-radius: 6px;
+  max-width: 100%;
+  margin: 5px;
+  color: rgb(var(--fg));
+  background-color: rgb(var(--surface));
+}
+.assays textarea { display: block; width: 95%; }
+.assays h3 { font-weight: 650; font-size: 18px; }
+.assays small { display: block; color: rgb(var(--fg-muted)); }
+.assays code { overflow-wrap: anywhere; white-space: normal; }
+
+.assays .contextInfo { border-left: 3px solid rgb(var(--accent)); background: rgb(var(--accent-soft)); padding: 12px; margin: 12px 0; }
+.assayFilters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: 10px; margin: 16px 0; }
+.assayFilters label { display: grid; min-width: 0; font-size: 12px; font-weight: 600; }
+.assayFilters label select { margin: 4px 0; width: 100%; min-width: 0; background: rgb(var(--surface)); color: rgb(var(--fg)); }
+
+.assayScroll { max-height: 55vh; overflow: auto; scroll-padding: 54px 0 16px; margin: 12px 0; border: 1px solid rgb(var(--line)); border-radius: 10px; }
+.assayScroll table { white-space: normal; border-collapse: separate; border-spacing: 0; }
+.assayScroll thead th { position: sticky; top: 0; background: rgb(var(--surface-2)); color: rgb(var(--fg)); z-index: 3; }
+.assayScroll th { z-index: 2; }
+.assayScroll .pickCell, .assayScroll th:first-child { position: sticky; left: 0; background: rgb(var(--surface-2)); min-width: 54px; text-align: center; }
+.assayScroll th:first-child { z-index: 3; min-width: 74px; white-space: nowrap; }
+.assayScroll .pickCell { padding: 0; z-index: 1; }
+.assayScroll .pickCell label { display: flex; justify-content: center; align-items: center; min-height: 50px; cursor: pointer; }
+.assayScroll input[type=checkbox] { appearance: auto; width: 21px; height: 21px; accent-color: rgb(var(--accent-solid)); cursor: pointer; scroll-margin: 50px 0; }
+.assayScroll .picked td { background: rgb(var(--success-soft)); }
+.assayScroll td { min-width: 94px; max-width: 260px; color: rgb(var(--fg)); }
+.assayScroll td:has(details), .assayScroll td:nth-child(3) { min-width: 178px; }
+.assayScroll summary { cursor: pointer; }
+.assayScroll code { white-space: normal; }
+.assays .assayScroll td { font-size: .81rem; max-width: 18rem; }
+.assays .assayScroll button.sortEvidence { background: transparent; color: inherit; padding: 4px 0; border: 0; white-space: nowrap; font: inherit; }
+
+.assays .evidenceActions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.assays .evidenceActions button { background: rgb(var(--surface-2)); color: rgb(var(--fg)); border: 1px solid rgb(var(--line)); }
+.assays .evidenceActions button[aria-pressed=true] { background: rgb(var(--accent-solid)); color: rgb(var(--accent-on-solid)); }
+.assays > label { display: block; margin-top: .75rem; }
+.assays > label input, .assays > label textarea { display: block; margin: 5px 0; }
+
+.taskBar { display: flex; flex-wrap: wrap; gap: .45rem; margin-top: 1rem; }
+.taskBar button, .cohortBox { border: 1px solid rgb(var(--line)); border-radius: .65rem; background: rgb(var(--surface)); padding: .65rem .85rem; font-size: .86rem; }
+.taskBar button[aria-pressed=true] { background: rgb(var(--accent-soft)); color: rgb(var(--accent)); border-color: currentColor; font-weight: 650; }
+.assays .cohortBox { margin: 1rem 0; background: rgb(var(--surface-2)); }
+.taskBar button:focus-visible, .assayScroll:focus-visible, summary:focus-visible { outline: 3px solid rgb(var(--accent)); outline-offset: 3px; }
+.assays button:focus-visible, .assays input:focus-visible { outline: 3px solid rgb(var(--accent)); outline-offset: 2px; }
+
+[role=tabpanel], .assays, .assayScroll, .labPanel, main > div > * { min-width: 0; max-width: 100%; }
+[role=tabpanel] { overflow-wrap: anywhere; }
+
+@media(max-width: 760px) {
+  .labGrid { grid-template-columns: minmax(0, 1fr); }
+  .labBody, .labPanel header { padding: 14px; }
+  .labPanel nav { padding: 8px; }
+  .labSummary span { padding: 0 6px; }
+  .labPanel button { padding: 7px 9px; }
+}
+@media(max-width: 640px) {
+  .taskBar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .taskBar button:first-child { grid-column: 1/-1; }
+  .taskBar button { padding: .5rem; font-size: .8rem; }
+  .assays select { max-width: 100%; }
+}
+@media print {
+  body *:not(:has(.runPaper)):not(.runPaper):not(.runPaper *) { display: none !important; }
+  body:has(.runPaper) *:has(.runPaper) { display: block !important; overflow: visible !important; margin: 0 !important; padding: 0 !important; border: none !important; background: white !important; box-shadow: none !important; max-width: none !important; }
+  .runPaper .printBtn { display: none !important; }
+  .runPaper * { color: #111 !important; }
+  .runPaper table { white-space: normal; font-size: 9pt; table-layout: fixed; }
+  .runPaper td, .runPaper th, .runPaper td button { padding: 2px; font-size: 8pt; }
+  .runPaper tr { break-inside: avoid; }
+  .runPaper .labScroll { overflow: visible; }
+  .runPaper h3 { break-after: avoid; }
+}

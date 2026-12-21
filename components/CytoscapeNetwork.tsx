@@ -185,6 +185,109 @@ function layoutFor(name: LayoutId): cytoscape.LayoutOptions {
   }
 }
 
+/** Cytoscape styles read theme colours at call time, so a theme change can restyle live. */
+function networkStyle(): cytoscape.StylesheetStyle[] {
+  const muted = cssColor('--fg-subtle', '#8b99ab');
+  const line = cssColor('--line-strong', '#3f4a59');
+  const accent = cssColor('--accent', '#38cde2');
+  const fg = cssColor('--fg', '#e8edf3');
+  const canvas = cssColor('--bg-sunken', '#050609');
+
+  return [
+    {
+      selector: 'node',
+      style: {
+        'background-color': 'data(color)',
+        width: 'mapData(degree, 0, 30, 11, 34)',
+        height: 'mapData(degree, 0, 30, 11, 34)',
+        label: 'data(label)',
+        'font-size': 9,
+        'font-family': 'Inter, system-ui, sans-serif',
+        color: fg,
+        'text-outline-color': canvas,
+        'text-outline-width': 2.5,
+        'text-outline-opacity': 1,
+        'text-valign': 'top',
+        'text-halign': 'center',
+        'text-margin-y': -3,
+        'text-wrap': 'wrap',
+        'text-max-width': '96px',
+        'border-width': 1,
+        'border-color': canvas,
+        'overlay-opacity': 0,
+      },
+    },
+    {
+      selector: 'node:selected',
+      style: {
+        'border-width': 3,
+        'border-color': accent,
+        'text-outline-width': 3,
+      },
+    },
+    {
+      selector: 'node.hover',
+      style: { 'border-width': 2, 'border-color': accent },
+    },
+    {
+      selector: 'node.faded',
+      style: { opacity: 0.18 },
+    },
+    {
+      selector: 'edge',
+      style: {
+        width: 1,
+        'line-color': line,
+        'curve-style': 'unbundled-bezier',
+        'control-point-weights': 0.5,
+        'control-point-distances': 0,
+        'target-arrow-shape': 'triangle',
+        'target-arrow-color': line,
+        'arrow-scale': 0.7,
+        opacity: 0.55,
+        // Labels stay hidden until the reader points at a node or edge.
+        label: '',
+        'font-size': 7,
+        color: muted,
+        'text-outline-color': canvas,
+        'text-outline-width': 2,
+        'text-rotation': 'autorotate',
+        'overlay-opacity': 0,
+      },
+    },
+    {
+      selector: 'edge.highlight',
+      style: {
+        label: 'data(label)',
+        'font-size': 9,
+        'line-color': accent,
+        'target-arrow-color': accent,
+        width: 1.8,
+        opacity: 0.95,
+        'z-index': 20,
+      },
+    },
+    {
+      selector: 'edge.faded',
+      style: { opacity: 0.06 },
+    },
+  ];
+}
+
+/** Offset strokes of paths that share the same two endpoints. */
+function applyParallelOffsets(cy: CyCore) {
+  cy.batch(() => {
+    cy.edges().forEach((edge) => {
+      const index = Number(edge.data('parallel') || 0);
+      if (!index) return;
+      edge.style(
+        'control-point-distances',
+        18 * Math.ceil(index / 2) * (index % 2 ? 1 : -1)
+      );
+    });
+  });
+}
+
 export default function CytoscapeNetwork({
   search,
   files,
@@ -193,6 +296,7 @@ export default function CytoscapeNetwork({
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const cyRef = useRef<CyCore | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   const [rawGraph, setRawGraph] = useState<SearchGraph | null>(null);
   const [loading, setLoading] = useState(true);
@@ -202,6 +306,7 @@ export default function CytoscapeNetwork({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [linkState, setLinkState] = useState<'idle' | 'busy' | 'copied' | 'error'>('idle');
+  const [saveError, setSaveError] = useState(false);
   // Read by the (async) instance builder, which must not re-run on every
   // filter toggle just to pick the current filter set up.
   const hiddenRef = useRef<Set<string>>(new Set());
@@ -276,10 +381,27 @@ export default function CytoscapeNetwork({
     return map;
   }, [graph]);
 
+  // Hide the detail panel when its node type is switched off in the legend.
+  useEffect(() => {
+    if (!selectedId || !graph) return;
+    const chosen = graph.nodes.find((n) => n.data.id === selectedId);
+    if (chosen && hiddenTypes.has(chosen.data.type)) {
+      cyRef.current?.elements().unselect();
+      setSelectedId(null);
+    }
+  }, [graph, hiddenTypes, selectedId]);
+
   const selectedNode = useMemo(
     () => graph?.nodes.find((n) => n.data.id === selectedId)?.data ?? null,
     [graph, selectedId]
   );
+
+  const visibleNodes = useMemo(() => {
+    if (!graph) return [];
+    return graph.nodes
+      .filter((n) => !hiddenTypes.has(n.data.type))
+      .sort((a, b) => a.data.name.localeCompare(b.data.name));
+  }, [graph, hiddenTypes]);
 
   const neighbours = useMemo<Neighbour[]>(() => {
     if (!graph || !selectedId) return [];
@@ -303,12 +425,16 @@ export default function CytoscapeNetwork({
     if (!graph || !containerRef.current) return;
     let disposed = false;
 
+    let built: CyCore | null = null;
+    let themeObserver: MutationObserver | null = null;
+    let resizeObserver: ResizeObserver | null = null;
     (async () => {
-      const mod = await import('cytoscape');
-      const cytoscapeFn = (mod.default ?? mod) as typeof cytoscape;
-      if (disposed || !containerRef.current) return;
+      try {
+        const mod = await import('cytoscape');
+        const cytoscapeFn = (mod.default ?? mod) as typeof cytoscape;
+        if (disposed || !containerRef.current) return;
 
-      cyRef.current?.destroy();
+        cyRef.current?.destroy();
 
       const labelled = new Set(
         [...graph.nodes]
@@ -320,6 +446,7 @@ export default function CytoscapeNetwork({
           .map((n) => n.data.id)
       );
 
+      const parallelCounts = new Map<string, number>();
       const elements = [
         ...graph.nodes.map((node) => ({
           data: {
@@ -332,102 +459,27 @@ export default function CytoscapeNetwork({
             degree: degrees.get(node.data.id) ?? 0,
           },
         })),
-        ...graph.edges.map((edge, i) => ({
-          data: {
-            id: `e${i}`,
-            source: edge.data.source,
-            target: edge.data.target,
-            label: edge.data.label ?? '',
-            relation: edge.data.relation ?? '',
-          },
-        })),
-      ];
-
-      const muted = cssColor('--fg-subtle', '#8b99ab');
-      const line = cssColor('--line-strong', '#3f4a59');
-      const accent = cssColor('--accent', '#38cde2');
-      const fg = cssColor('--fg', '#e8edf3');
-      const canvas = cssColor('--bg-sunken', '#050609');
-
-      const style: cytoscape.StylesheetStyle[] = [
-        {
-          selector: 'node',
-          style: {
-            'background-color': 'data(color)',
-            width: 'mapData(degree, 0, 30, 11, 34)',
-            height: 'mapData(degree, 0, 30, 11, 34)',
-            label: 'data(label)',
-            'font-size': 9,
-            'font-family': 'Inter, system-ui, sans-serif',
-            color: fg,
-            'text-outline-color': canvas,
-            'text-outline-width': 2.5,
-            'text-outline-opacity': 1,
-            'text-valign': 'top',
-            'text-halign': 'center',
-            'text-margin-y': -3,
-            'text-wrap': 'wrap',
-            'text-max-width': '96px',
-            'border-width': 1,
-            'border-color': canvas,
-            'overlay-opacity': 0,
-          },
-        },
-        {
-          selector: 'node:selected',
-          style: {
-            'border-width': 3,
-            'border-color': accent,
-            'text-outline-width': 3,
-          },
-        },
-        {
-          selector: 'node.hover',
-          style: { 'border-width': 2, 'border-color': accent },
-        },
-        {
-          selector: 'node.faded',
-          style: { opacity: 0.18 },
-        },
-        {
-          selector: 'edge',
-          style: {
-            width: 1,
-            'line-color': line,
-            'curve-style': 'bezier',
-            'target-arrow-shape': 'triangle',
-            'target-arrow-color': line,
-            'arrow-scale': 0.7,
-            opacity: 0.55,
-            label: 'data(label)',
-            'font-size': 7,
-            color: muted,
-            'text-outline-color': canvas,
-            'text-outline-width': 2,
-            'text-rotation': 'autorotate',
-            'overlay-opacity': 0,
-          },
-        },
-        {
-          selector: 'edge.highlight',
-          style: {
-            'line-color': accent,
-            'target-arrow-color': accent,
-            width: 1.8,
-            opacity: 0.95,
-            'z-index': 20,
-          },
-        },
-        {
-          selector: 'edge.faded',
-          style: { opacity: 0.06 },
-        },
+        ...graph.edges.map((edge, i) => {
+          const pair = [edge.data.source, edge.data.target].sort().join('|');
+          const parallel = parallelCounts.get(pair) ?? 0;
+          parallelCounts.set(pair, parallel + 1);
+          return {
+            data: {
+              id: `e${i}`,
+              source: edge.data.source,
+              target: edge.data.target,
+              label: edge.data.label ?? '',
+              relation: edge.data.relation ?? '',
+              parallel,
+            },
+          };
+        }),
       ];
 
       const cy = cytoscapeFn({
         container: containerRef.current,
         elements,
-        style,
+        style: networkStyle(),
         layout: layoutFor(layout),
         minZoom: 0.15,
         maxZoom: 4,
@@ -437,6 +489,39 @@ export default function CytoscapeNetwork({
       });
 
       cyRef.current = cy;
+      built = cy;
+      applyParallelOffsets(cy);
+
+      // Theme classes can change without a reload; restyle in place.
+      themeObserver = new MutationObserver(() => {
+        if (disposed) return;
+        cy.style(networkStyle());
+        applyParallelOffsets(cy);
+        applyHiddenTypes(cy, hiddenRef.current);
+      });
+      themeObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['class', 'data-theme'],
+      });
+
+      let lastWidth = 0;
+      let lastHeight = 0;
+      resizeObserver = new ResizeObserver(() => {
+        if (disposed || !containerRef.current) return;
+        const width = containerRef.current.clientWidth;
+        const height = containerRef.current.clientHeight;
+        if (width <= 0 || height <= 0) {
+          lastWidth = 0;
+          lastHeight = 0;
+          return;
+        }
+        cy.resize();
+        // Show the graph again after its tab was hidden.
+        if (lastWidth === 0 || lastHeight === 0) cy.fit(undefined, 30);
+        lastWidth = width;
+        lastHeight = height;
+      });
+      resizeObserver.observe(containerRef.current);
 
       // Hover: dim everything that is not this node, its neighbours or the
       // edges between them — the desktop-tool behaviour, not a static picture.
@@ -452,22 +537,40 @@ export default function CytoscapeNetwork({
         node.connectedEdges().addClass('highlight');
       });
       cy.on('mouseout', 'node', clearHover);
+      cy.on('mouseover', 'edge', (event) => {
+        event.target.addClass('highlight');
+      });
+      cy.on('mouseout', 'edge', (event) => {
+        event.target.removeClass('highlight');
+      });
 
       cy.on('tap', 'node', (event) => {
         setSelectedId(String(event.target.id()));
       });
       cy.on('tap', (event) => {
-        if (event.target === cy) setSelectedId(null);
+        if (event.target === cy) {
+          cy.elements().unselect();
+          setSelectedId(null);
+        }
       });
 
       // A rebuild must restore the filters the reader already applied.
       applyHiddenTypes(cy, hiddenRef.current);
+      } catch {
+        built?.destroy();
+        if (cyRef.current === built) cyRef.current = null;
+        if (!disposed) {
+          setError('The network could not be drawn. The export files are unaffected.');
+        }
+      }
     })();
 
     return () => {
       disposed = true;
-      cyRef.current?.destroy();
-      cyRef.current = null;
+      themeObserver?.disconnect();
+      resizeObserver?.disconnect();
+      built?.destroy();
+      if (cyRef.current === built) cyRef.current = null;
     };
     // The instance is rebuilt when the data or the chosen layout changes; the
     // type filters are applied without discarding it (below).
@@ -494,6 +597,46 @@ export default function CytoscapeNetwork({
     return () => window.clearTimeout(timer);
   }, [expanded]);
 
+  // Expanded view is a modal: keep focus inside it and stop background scroll.
+  useEffect(() => {
+    if (!expanded) return;
+    const previous = document.activeElement as HTMLElement | null;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    dialogRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setExpanded(false);
+        return;
+      }
+      if (e.key !== 'Tab' || !dialogRef.current) return;
+      const items = Array.from(
+        dialogRef.current.querySelectorAll<HTMLElement>(
+          'button:not(:disabled), a[href], select:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"])'
+        )
+      ).filter((el) => el.getClientRects().length > 0);
+      if (!items.length) {
+        e.preventDefault();
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (e.shiftKey && (document.activeElement === first || document.activeElement === dialogRef.current)) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = previousOverflow;
+      previous?.focus();
+    };
+  }, [expanded]);
+
   // ── Canvas actions ─────────────────────────────────────────────────────
   const fit = useCallback(() => cyRef.current?.fit(undefined, 30), []);
 
@@ -506,6 +649,11 @@ export default function CytoscapeNetwork({
     });
   }, []);
 
+  const clearSelection = useCallback(() => {
+    cyRef.current?.elements().unselect();
+    setSelectedId(null);
+  }, []);
+
   /** Centre the canvas on one node and select it. */
   const focusNode = useCallback((id: string) => {
     const cy = cyRef.current;
@@ -513,17 +661,30 @@ export default function CytoscapeNetwork({
     if (!cy) return;
     const node = cy.getElementById(id);
     if (node.empty()) return;
+    cy.elements().unselect();
+    node.select();
     cy.animate({ center: { eles: node }, zoom: Math.max(cy.zoom(), 1.1) }, { duration: 220 });
   }, []);
 
   const savePng = useCallback(() => {
     const cy = cyRef.current;
     if (!cy) return;
-    const uri = cy.png({ bg: 'transparent', scale: 2, full: true });
-    const a = document.createElement('a');
-    a.href = uri;
-    a.download = `${search.query.replace(/[^\w.-]+/g, '_') || 'network'}-network.png`;
-    a.click();
+    try {
+      setSaveError(false);
+      const uri = cy.png({
+        bg: cssColor('--bg-sunken', '#050609'),
+        scale: 2,
+        full: true,
+        maxWidth: 4096,
+        maxHeight: 4096,
+      });
+      const a = document.createElement('a');
+      a.href = uri;
+      a.download = `${search.query.replace(/[^\w.-]+/g, '_') || 'network'}-network.png`;
+      a.click();
+    } catch {
+      setSaveError(true);
+    }
   }, [search.query]);
 
   /** The `.cyjs` / `.graphml` file this search exported, if any. */
@@ -570,16 +731,6 @@ export default function CytoscapeNetwork({
     });
   };
 
-  // Escape closes the expanded view.
-  useEffect(() => {
-    if (!expanded) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setExpanded(false);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [expanded]);
-
   if (loading) {
     return (
       <div className="flex items-center gap-2 px-1 py-12 text-xs text-fg-subtle">
@@ -613,6 +764,13 @@ export default function CytoscapeNetwork({
   const hiddenCount = rawGraph
     ? Math.max(0, rawGraph.node_count - graph.node_count)
     : 0;
+  const rawNodeTotal = rawGraph?.node_total ?? graph.node_total;
+  const rawEdgeTotal = rawGraph?.edge_total ?? graph.edge_total;
+  const capped = Boolean(rawGraph?.truncated);
+  const scopeSummary =
+    filterActive || capped
+      ? `${graph.node_count.toLocaleString()} of ${rawNodeTotal.toLocaleString()} entities · ${graph.edge_count.toLocaleString()} of ${rawEdgeTotal.toLocaleString()} relationships`
+      : `${graph.node_total.toLocaleString()} entities · ${graph.edge_total.toLocaleString()} relationships`;
 
   const canvas = (
     <div
@@ -622,6 +780,14 @@ export default function CytoscapeNetwork({
       )}
     >
       <div ref={containerRef} className="h-full w-full" />
+      {saveError && (
+        <p
+          role="alert"
+          className="pointer-events-none absolute right-2 top-2 z-10 rounded-md border border-danger-line bg-surface/95 px-2 py-1 text-[11px] text-danger shadow-sm"
+        >
+          PNG not saved. Use the Cytoscape export.
+        </p>
+      )}
 
       {/* Floating controls, top-left: layout and view actions. */}
       <div className="pointer-events-none absolute left-2 top-2 flex flex-wrap items-center gap-1.5">
@@ -719,10 +885,30 @@ export default function CytoscapeNetwork({
           );
         })}
         <span className="ml-auto text-[11px] tabular-nums text-fg-subtle">
-          {filterActive
-            ? `Showing ${graph.node_count.toLocaleString()} of ${rawGraph?.node_total.toLocaleString() ?? graph.node_total.toLocaleString()} entities · ${graph.edge_count.toLocaleString()} of ${rawGraph?.edge_total.toLocaleString() ?? graph.edge_total.toLocaleString()} relationships`
-            : `${graph.node_total.toLocaleString()} entities · ${graph.edge_total.toLocaleString()} relationships`}
+          {scopeSummary}
         </span>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="text-[11px] text-fg-subtle">
+          Focus a node
+          <select
+            value={selectedId ?? ''}
+            onChange={(e) => {
+              const id = e.target.value;
+              if (id) focusNode(id);
+              else clearSelection();
+            }}
+            className="ml-1.5 rounded-md border border-line-strong bg-surface px-2 py-1 text-xs text-fg"
+          >
+            <option value="">Choose a node…</option>
+            {visibleNodes.map((node) => (
+              <option key={node.data.id} value={node.data.id}>
+                {node.data.name} · {node.data.type}
+              </option>
+            ))}
+          </select>
+        </label>
+        <span className="text-[11px] text-fg-subtle">Node size shows its link count.</span>
       </div>
       {filterActive && hiddenCount > 0 && (
         <p className="text-[11px] leading-relaxed text-fg-subtle">
@@ -731,15 +917,19 @@ export default function CytoscapeNetwork({
         </p>
       )}
 
-      <div className={cx(expanded && 'fixed inset-0 z-50 flex flex-col bg-canvas p-4')}>
+      <div
+        ref={expanded ? dialogRef : undefined}
+        role={expanded ? 'dialog' : undefined}
+        aria-modal={expanded ? true : undefined}
+        aria-label={expanded ? 'Expanded network' : undefined}
+        tabIndex={expanded ? -1 : undefined}
+        className={cx(expanded && 'fixed inset-0 z-50 flex flex-col bg-canvas p-4 outline-none')}
+      >
         {expanded && (
           <div className="mb-3 flex items-center justify-between gap-3">
             <div>
               <p className="text-sm font-semibold text-fg">Network — {search.query}</p>
-              <p className="text-xs text-fg-subtle">
-                {graph.node_total.toLocaleString()} entities ·{' '}
-                {graph.edge_total.toLocaleString()} relationships
-              </p>
+              <p className="text-xs text-fg-subtle">{scopeSummary}</p>
             </div>
             <button
               type="button"
@@ -752,12 +942,19 @@ export default function CytoscapeNetwork({
         )}
         {canvas}
       </div>
-
-      {graph.truncated && (
+      {capped && rawGraph && (
         <p className="text-[11px] leading-relaxed text-fg-subtle">
-          Showing the {graph.node_count} highest-ranked entities of{' '}
-          {graph.node_total.toLocaleString()}. The complete graph is in the
-          exports — GraphML and Cytoscape JSON open directly in Cytoscape.
+          The canvas is capped: it shows{' '}
+          {rawGraph.node_count < rawGraph.node_total
+            ? `the first ${rawGraph.node_count.toLocaleString()} of ${rawGraph.node_total.toLocaleString()} entities`
+            : `all ${rawGraph.node_count.toLocaleString()} entities`}{' '}
+          and{' '}
+          {rawGraph.edge_count < rawGraph.edge_total
+            ? `the first ${rawGraph.edge_count.toLocaleString()} of ${rawGraph.edge_total.toLocaleString()} relationships`
+            : `all ${rawGraph.edge_count.toLocaleString()} relationships`}
+          .{filterActive ? ' Filters apply inside this capped view.' : ''} The
+          complete graph is in the exports — GraphML and Cytoscape JSON open
+          directly in Cytoscape.
         </p>
       )}
 
@@ -785,7 +982,7 @@ export default function CytoscapeNetwork({
             </div>
             <button
               type="button"
-              onClick={() => setSelectedId(null)}
+              onClick={clearSelection}
               className="shrink-0 text-[11px] text-fg-subtle hover:text-fg"
             >
               Clear

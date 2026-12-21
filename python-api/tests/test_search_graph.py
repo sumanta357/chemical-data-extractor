@@ -247,5 +247,54 @@ class StepTracking(unittest.TestCase):
         self.assertNotIn("step", state)
 
 
+class GraphBuilderPolicy(unittest.TestCase):
+    """The shared builder applies the same measurement rules as the verdict."""
+
+    def test_qualifier_label_unit_conversion_and_edge_cap(self):
+        import graph
+
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "nodes.csv").write_text(
+                "uid:ID,name,:LABEL\n"
+                "COMPOUND:A,A,Entity;Compound\n"
+                "TARGET:T,T,Entity;Target\n",
+                encoding="utf-8",
+            )
+            (folder / "edges.csv").write_text(
+                ":START_ID,:END_ID,:TYPE,activity_type,activity_value,units,pchembl_value,standard_relation\n"
+                "COMPOUND:A,TARGET:T,MEASURED_ACTIVITY,IC50,20,nM,8,>\n"
+                "COMPOUND:A,TARGET:T,MEASURED_ACTIVITY,IC50,30,nM,,=\n"
+                "TARGET:T,COMPOUND:A,HAS_STRUCTURE,,,,,\n",
+                encoding="utf-8",
+            )
+            body = graph.build(folder, edge_limit=2)
+            self.assertEqual(body["edge_count"], 2)
+            self.assertEqual(body["edge_total"], 3)
+            self.assertTrue(body["truncated"])
+            bounded, measured = body["edges"]
+            self.assertEqual(bounded["data"]["label"], "IC50 > 20 nM")
+            self.assertIsNone(bounded["data"]["pchembl"])
+            self.assertEqual(measured["data"]["label"], "IC50 30 nM")
+            self.assertEqual(measured["data"]["pchembl"], "7.52")
+
+    def test_bom_headers_are_read(self):
+        import graph
+
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "nodes.csv").write_text(
+                "\ufeffuid:ID,name,:LABEL\nCOMPOUND:A,A,Entity;Compound\n",
+                encoding="utf-8",
+            )
+            (folder / "edges.csv").write_text(
+                "\ufeff:START_ID,:END_ID,:TYPE\nCOMPOUND:A,COMPOUND:A,RELATED\n",
+                encoding="utf-8",
+            )
+            body = graph.build(folder)
+            self.assertEqual(body["node_count"], 1)
+            self.assertEqual(body["edge_count"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

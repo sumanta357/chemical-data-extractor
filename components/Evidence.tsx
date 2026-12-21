@@ -74,9 +74,13 @@ function RunEvidence({run,cohort=false}:{run:string;cohort?:boolean}){
  const ordered=useMemo(()=>{
   const list=(dataRows??[]).map((r,i)=>({r,i,id:r['Edge record']}));
   if(sort.field) list.sort((a,b)=>{
-    const x=a.r[sort.field],y=b.r[sort.field];
-    if(!x||!y)return x?-1:y?1:0;
-    const cmp=['nM','Value'].includes(sort.field)?Number(x)-Number(y):x.localeCompare(y,undefined,{numeric:true});
+    const x=a.r[sort.field]||'',y=b.r[sort.field]||'';
+    if(!x||!y)return x===y?0:x?1:-1;
+    let cmp:number;
+    if(['nM','Value'].includes(sort.field)){
+      const nx=Number(x),ny=Number(y);
+      cmp=Number.isFinite(nx)&&Number.isFinite(ny)?nx-ny:x.localeCompare(y,undefined,{numeric:true});
+    }else cmp=x.localeCompare(y,undefined,{numeric:true});
     return sort.desc?-cmp:cmp;
   });
   return list;
@@ -197,7 +201,7 @@ function RunEvidence({run,cohort=false}:{run:string;cohort?:boolean}){
  </div>}
  {matched.length===0?<p>No measurements for this selection. Older runs may lack assay metadata.</p>:<div className="assayScroll" tabIndex={0} aria-label="Scrollable assay results">
  <table><thead><tr>{run&&<th scope="col">Select</th>}{cohort&&<th>Review</th>}{columns.map(k=><th key={k} scope="col" aria-sort={sort.field!==k?'none':sort.desc?'descending':'ascending'}><button className="sortEvidence" onClick={event=>{const scroller=event.currentTarget.closest(".assayScroll");if(scroller)scroller.scrollTop=0;order({field:k,desc:sort.field===k&&!sort.desc});more(60)}}>{k} {sort.field===k?(sort.desc?'↓':'↑'):'↕'}</button></th>)}</tr></thead><tbody>
- {matched.slice(0,limit).map(({r,i,id})=><tr key={id} className={selected.has(id)?"picked":""}><td className="pickCell"><label><input aria-label={'Select measurement '+id} type="checkbox" checked={selected.has(id)} onChange={e=>toggle(id,e.target.checked)}/></label></td>
+ {matched.slice(0,limit).map(({r,i,id})=><tr key={id} className={selected.has(id)?"picked":""}>{run&&<td className="pickCell"><label><input aria-label={'Select measurement '+id} type="checkbox" checked={selected.has(id)} onChange={e=>toggle(id,e.target.checked)}/></label></td>}
  {cohort&&<td>{preview[i]&&<>{preview[i].reason||'Eligible'} {preview[i].duplicate?'· Repeated':''}<details><summary>Structure</summary><code>{preview[i].smiles||'Unavailable'}</code></details></>}</td>}
  {columns.map(k=><td key={k}>{k==='Compound'&&r[k].split(' · ').length>2?<details><summary>{r[k].split(' · ').slice(0,2).join(' · ')}</summary><code>{r[k]}</code></details>:k==='Citation'&&/^CHEMBL[0-9]+$/.test(r[k])?<a target="_blank" rel="noreferrer" href={'https://www.ebi.ac.uk/chembl/explore/document/'+r[k]}>{r[k]}</a>:r[k]||'—'}</td>)}</tr>)}</tbody></table></div>}
  {matched.length>limit&&<button onClick={()=>more(limit+60)}>Show more</button>}
