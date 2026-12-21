@@ -306,6 +306,7 @@ export default function CytoscapeNetwork({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [linkState, setLinkState] = useState<'idle' | 'busy' | 'copied' | 'error'>('idle');
+  const [fileState, setFileState] = useState<'idle' | 'busy' | 'error'>('idle');
   const [saveError, setSaveError] = useState(false);
   // Read by the (async) instance builder, which must not re-run on every
   // filter toggle just to pick the current filter set up.
@@ -696,6 +697,18 @@ export default function CytoscapeNetwork({
     [files]
   );
 
+  /** A signed URL for desktop Cytoscape or a direct file download. */
+  const signedCytoscapeLink = useCallback(async () => {
+    if (!cytoFile) throw new Error('no file');
+    const res = await fetch(
+      `/api/search/${encodeURIComponent(search.search_id)}/export-link?file=${encodeURIComponent(cytoFile.name)}`,
+      { headers: await authHeaders() }
+    );
+    const body = await res.json().catch(() => null);
+    if (!res.ok || typeof body?.url !== 'string') throw new Error('no link');
+    return sameOriginLink(body.url);
+  }, [cytoFile, search.search_id]);
+
   /**
    * Copy a signed URL for desktop Cytoscape.
    *
@@ -708,19 +721,30 @@ export default function CytoscapeNetwork({
     if (!cytoFile) return;
     setLinkState('busy');
     try {
-      const res = await fetch(
-        `/api/search/${encodeURIComponent(search.search_id)}/export-link?file=${encodeURIComponent(cytoFile.name)}`,
-        { headers: await authHeaders() }
-      );
-      const body = await res.json().catch(() => null);
-      if (!res.ok || typeof body?.url !== 'string') throw new Error('no link');
-      await navigator.clipboard.writeText(sameOriginLink(body.url));
+      await navigator.clipboard.writeText(await signedCytoscapeLink());
       setLinkState('copied');
       window.setTimeout(() => setLinkState('idle'), 4000);
     } catch {
       setLinkState('error');
     }
-  }, [cytoFile, search.search_id]);
+  }, [cytoFile, signedCytoscapeLink]);
+
+  /** A plain export URL has no bearer token, so download through a signed link. */
+  const downloadCytoscapeFile = useCallback(async () => {
+    if (!cytoFile) return;
+    setFileState('busy');
+    try {
+      const a = document.createElement('a');
+      a.href = await signedCytoscapeLink();
+      a.rel = 'noopener';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setFileState('idle');
+    } catch {
+      setFileState('error');
+    }
+  }, [cytoFile, signedCytoscapeLink]);
 
   const toggleType = (type: string) => {
     setHiddenTypes((prev) => {
@@ -1083,13 +1107,15 @@ export default function CytoscapeNetwork({
         </p>
         {cytoFile && (
           <div className="flex shrink-0 items-center gap-1.5">
-            <a
-              href={`/api/exports/${encodeURIComponent(cytoFile.name)}?search_id=${encodeURIComponent(search.search_id)}`}
-              className="inline-flex items-center gap-1 rounded-md border border-line px-2 py-1 text-[11px] font-medium text-fg-muted hover:border-accent hover:text-accent"
+            <button
+              type="button"
+              onClick={downloadCytoscapeFile}
+              disabled={fileState === 'busy'}
+              className="inline-flex items-center gap-1 rounded-md border border-line px-2 py-1 text-[11px] font-medium text-fg-muted hover:border-accent hover:text-accent disabled:opacity-55"
             >
               <DownloadIcon className="h-3 w-3" />
-              {cytoFile.name.endsWith('.cyjs') ? '.cyjs' : '.graphml'}
-            </a>
+              {fileState === 'busy' ? 'Signing…' : cytoFile.name.endsWith('.cyjs') ? '.cyjs' : '.graphml'}
+            </button>
             <button
               type="button"
               onClick={copyCytoscapeLink}
@@ -1107,8 +1133,12 @@ export default function CytoscapeNetwork({
       </div>
       {linkState === 'error' && (
         <p className={note('danger')}>
-          Could not sign a link for this file. Download the .cyjs file and open
-          it from disk instead.
+          Could not sign a link for this file. Reload the page and try again.
+        </p>
+      )}
+      {fileState === 'error' && (
+        <p className={note('danger')}>
+          Could not create the download link. Reload the page and try again.
         </p>
       )}
     </div>
