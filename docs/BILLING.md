@@ -1,14 +1,23 @@
 ## Pricing and purchase lifecycle on the review branch
 
-Open **/pricing/** on desktop or mobile. The workspace also redirects the old #pricing link. Razorpay checkout requires the existing server configuration. All paid purchases are one-time orders. Monthly labels in older material mean 30 days of access. No automatic renewal is offered. Existing paid access lasts through the recorded period end. A new purchase is blocked during active paid access or while a Single Search remains. At expiry the account returns to Free unless another captured order is queued. Single Search has no scheduled refill. Its unused AI allowance carries forward, consumed before later plan allowances.
+Open **/pricing/** on desktop or mobile. The workspace also redirects the old #pricing link. Razorpay checkout requires the existing server configuration. All paid purchases are one-time orders. Monthly labels in older material mean 30 days of access. No automatic renewal is offered. Existing paid access lasts through the recorded period end.
+
+### Free and ₹49 Single Search
+
+- Free gives three searches each 30-day period. Unused free searches lapse. The next window follows the existing reset date even after a long absence.
+- Each captured ₹49 purchase adds one non-expiring search and five AI messages. The base plan remains Free. Customers may purchase several credits and keep their free reset date. There is no automatic payment or refill of purchased credits.
+- The account and pricing views show free and paid searches separately. For example, a customer who has used two of their three free searches and buys two credits has one free and two paid searches available. After using the last free search, both purchased credits remain. At the next reset that customer has three free and two paid searches.
+- Pending searches reserve capacity. Free results count first, even when jobs finish out of order. Failures and incomplete workbooks release their reservations. A paid job still running at the reset keeps its original reservation. It cannot consume a new free allowance.
+- Free AI messages are used before purchased messages on Free. Unused purchased messages carry over. Timed plans retain their existing allowances and prior AI carry rules. Existing paid plans block new checkout until they end. Search credits saved before an upgrade become available when the customer returns to Free. The paid plan itself has no extra free searches during its term.
+- Full refunds revoke the matching purchase's unused benefit. No other order is cancelled. Review historical discrepancies privately. Existing non-expiring Single Search accounts move to a new 30-day Free window on the first entitlement check after upgrade. The old single search is retained only if unused. Existing pending work, queued payments and outstanding purchased AI messages are accounted for. The previous checkout overwrote the old Free window, so the previous reset date cannot reliably be reconstructed for those customers.
 
 The launch catalogue stays off by default. PILOT_STOREFRONT=1 offers only Free and ₹49 Single Search unless LAB_PILOT_SEARCHES is a valid explicit integer from 1 through 9999. Only then is the ₹2,999 Lab Pilot displayed. This one-researcher 30-day offer includes a manually arranged onboarding call and zero new AI messages. Changing the catalogue does not cancel existing purchases. To revert, set PILOT_STOREFRONT=0 and recreate only the app using the existing launcher. Never roll back to a version that ignores queued purchases or pilot IDs while those records exist.
 
 ### Upgrade and verification
 
-Back up the billing store and separate SEARCH_DB and exports before upgrade. The normal schema initializer adds users.single_ai_balance INTEGER NOT NULL DEFAULT 0, preserving existing rows and indexes. No historical usage is reconstructed. Search history gains a nullable charge_search field. Billing gains refund_events. See [audit recovery](AUDIT_FIXES.md). Keep the column during rollback. An older build does not handle queued purchases, AI carryover or paid expiry correctly. Freeze purchases if rollback is necessary, preserve post-cutover writes and reconcile orders, payment IDs, subscription rows and counters before resuming.
+Back up the billing store and separate SEARCH_DB and exports before upgrade. The schema initializer adds nullable subscriptions.reserved_search and subscriptions.single_ai_units, a unique reservation index and an account/plan/status index. Single Search receipts use credit and spent states. Existing users.single_ai_balance is retained. No change to search storage in this patch. The previous audit release added searches.charge_search and refund_events. See [audit recovery](AUDIT_FIXES.md). Keep the new columns during rollback. Older builds cannot spend credit rows or read pending holds. Drain jobs and freeze purchases first. Preserve post-cutover writes and reconcile payments, subscriptions and counters before resuming. Never reset users or overwrite newer writes with an earlier database.
 
-A captured order, payment, subscription and activation commit together. Concurrent successful purchases wait in subscriptions with status queued, oldest first. Refunds are matched to the original payment. Manual review is required for historical inconsistencies, partial refunds and unmatched payments. Customer sign-in checks up to five of the newest pending orders from the past 24 hours, oldest first within this window, via [Razorpay order payments](https://razorpay.com/docs/api/orders/fetch-payments/). Keep verified webhooks configured. Older unconfirmed orders require operator reconciliation.
+A captured order, payment, subscription and activation commit together. Single Search credits stack on Free. Overlapping timed purchases wait in subscriptions with status queued, oldest first. Refunds are matched to the original payment. Manual review is required for historical inconsistencies, partial refunds and unmatched payments. Customer sign-in checks up to five of the newest pending orders from the past 24 hours, oldest first within this window, via [Razorpay order payments](https://razorpay.com/docs/api/orders/fetch-payments/). Keep verified webhooks configured. Older unconfirmed orders require operator reconciliation.
 
 Run the Python tests on disposable SQLite and PostgreSQL. For a local UI check run scripts/pricing-browser.cjs with the isolated Playwright core and headless Chromium distribution mounted next to it as core and browser, output directory /out and the test app on container loopback port 10000. Use a disposable environment with PILOT_STOREFRONT=1 and LAB_PILOT_SEARCHES=7 only for this fixture. Never use production accounts, storage or keys.
 
@@ -55,8 +64,8 @@ was modified.
 
 | Plan | Price | Searches | Analyst messages |
 |---|---|---|---|
-| Free | ₹0 | 3 / month | 5 / month |
-| Single Search | ₹49 | 1, never expires | 5 |
+| Free | ₹0 | 3 / 30 days | 5 / 30 days |
+| Single Search | ₹49 | +1, never expires | +5 |
 | Academic | ₹1,999 | 30 / month | 100 / month |
 | Starter | ₹3,999 | 50 / month | 250 / month |
 | Professional | ₹7,999 | 300 / month | 1,500 / month |
@@ -65,11 +74,8 @@ was modified.
 Prices live in `PLANS` in `python-api/billing.py` and are the **only** source of
 truth — the browser can never send an amount.
 
-The Single Search plan carries `period_days = 0`, meaning **no expiry**. The
-store (`billing_store._period_end`) pins such a period a century ahead instead
-of honouring it literally: a zero-length period would make the monthly reset
-fire immediately and refund the one search that was just purchased. The one
-search is therefore consumed once and never refills.
+Each paid Single Search is tracked on its own subscription row. It has no renewal date.
+The Free period resets independently. A payment replay cannot refill a spent credit.
 
 ---
 

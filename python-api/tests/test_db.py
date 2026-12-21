@@ -333,6 +333,8 @@ class ExistingDatabaseUpgradeTests(unittest.TestCase):
         " period_start TEXT NOT NULL, period_end TEXT NOT NULL,"
         " searches_used INTEGER NOT NULL DEFAULT 0,"
         " analyst_used INTEGER NOT NULL DEFAULT 0, razorpay_customer_id TEXT);"
+        "CREATE TABLE subscriptions (id INTEGER PRIMARY KEY, user_id INTEGER,"
+        " plan TEXT, status TEXT, razorpay_payment_id TEXT);"
     )
 
     def setUp(self):
@@ -347,12 +349,12 @@ class ExistingDatabaseUpgradeTests(unittest.TestCase):
                      " period_start, period_end) VALUES (?,?,?,?,?)",
                      ("old@example.com", "hash", "then", "then", "later"))
 
+        previous.run("INSERT INTO subscriptions VALUES (1,1,'single','active','old-payment')")
+
     def test_schema_upgrade_adds_columns_then_indexes(self):
         db = dbmod.Database()
         db._path = self.path
-        db.register_schema(billing_store.SQLITE_SCHEMA, billing_store.SQLITE_SCHEMA)
-        db.register_indexes(billing_store.INDEX_DDL, billing_store.INDEX_DDL)
-        db.register_columns("users", billing_store.PROFILE_COLUMNS)
+        billing_store.init_db(db)
         db._ensure_ready()
 
         columns = {r["name"] for r in
@@ -363,7 +365,8 @@ class ExistingDatabaseUpgradeTests(unittest.TestCase):
             "SELECT name FROM sqlite_master WHERE type = 'index'")}
         for index in ("idx_users_plan", "idx_users_institute_name",
                       "idx_users_institute_id", "idx_users_academician_type",
-                      "idx_users_academic_email", "idx_users_phone"):
+                      "idx_users_academic_email", "idx_users_phone",
+                      "idx_single_reservation", "idx_single_balance"):
             self.assertIn(index, indexes)
 
         # The pre-existing row survives, and the new columns are usable.
@@ -378,10 +381,11 @@ class ExistingDatabaseUpgradeTests(unittest.TestCase):
         for _ in range(2):
             db = dbmod.Database()
             db._path = self.path
-            db.register_schema(billing_store.SQLITE_SCHEMA, billing_store.SQLITE_SCHEMA)
-            db.register_indexes(billing_store.INDEX_DDL, billing_store.INDEX_DDL)
-            db.register_columns("users", billing_store.PROFILE_COLUMNS)
+            billing_store.init_db(db)
             db._ensure_ready()
+            self.assertEqual(db.query_one(
+                "SELECT razorpay_payment_id, reserved_search, single_ai_units FROM subscriptions"),
+                {"razorpay_payment_id": "old-payment", "reserved_search": None, "single_ai_units": None})
 
 
 if __name__ == "__main__":

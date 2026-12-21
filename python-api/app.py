@@ -1459,7 +1459,8 @@ async def start_search(request: SearchRequest, background_tasks: BackgroundTasks
     # Bound work per address. Paid plans get a much larger ceiling so a shared
     # office or campus NAT cannot lock out customers who have already paid.
     plan = (entitlement or {}).get("plan") or "free"
-    allowance = IP_SEARCHES_PER_HOUR_PAID if plan != "free" else IP_SEARCHES_PER_HOUR
+    paid = plan != "free" or (entitlement or {}).get("paid_searches_remaining",0)>0
+    allowance = IP_SEARCHES_PER_HOUR_PAID if paid else IP_SEARCHES_PER_HOUR
     ip = _client_ip(http_request)
     if not _consume_ip_allowance(ip, allowance):
         raise HTTPException(
@@ -1512,9 +1513,11 @@ async def start_search(request: SearchRequest, background_tasks: BackgroundTasks
             raise HTTPException(409, "Please retry this search")
         _save_search(state, required=True)
     except Exception as exc:
+        if user and isinstance(exc, billing_store.SearchQuotaReached):
+            raise HTTPException(402,detail={"code":"quota_reached","message":"No search credits remaining.",
+                                           "upgrade_url":"/pricing/"}) from exc
         if user and isinstance(exc, HTTPException) and exc.status_code == 503:
-            billing_store.db.execute("DELETE FROM search_owners WHERE search_id=? AND user_id=? AND counted=0",
-                                     (search_id,user["id"]))
+            billing_store.finalize_search(search_id,False,discard=True)
         raise HTTPException(503, "Cannot persist search ownership") from exc
     searches[search_id] = state
 

@@ -76,6 +76,7 @@ PLANS: dict[str, dict] = {
         "period_days": 30,
         "features": [
             "3 searches every 30 days",
+            "Unused free searches do not carry forward.",
             "Graph exploration and available run downloads",
             "5 AI analyst messages",
         ],
@@ -87,13 +88,12 @@ PLANS: dict[str, dict] = {
         "amount_paise": 4900,
         "searches": 1,
         "analyst_messages": 5,
-        # 0 = no expiry: the one search never rolls over or refills. The
-        # store pins such a period a century ahead instead of honouring it
-        # literally (a zero-length period would refund the search at once).
+        # An add-on has no expiry and never replaces the account's Free period.
         "period_days": 0,
-        "tag": "Try one search — never expires",
+        "tag": "One extra search · No expiry",
         "features": [
-            "1 knowledge graph search, yours until you use it",
+            "Free searches are used first. Unused paid credits carry forward.",
+            "Your free allowance still resets every 30 days.",
             "Export files included (CSV, Excel, and more)",
             "5 AI analyst messages",
         ],
@@ -347,14 +347,20 @@ def entitlement_for(user: Optional[dict]) -> dict:
     inflight = 0
     try:
         inflight = billing_store.count_inflight_searches(user["id"], user.get("period_start"))
+        credits = billing_store.single_credit_counts([user["id"]]).get(user["id"],0)
     except Exception as exc:
         raise HTTPException(503, "Cannot check pending usage") from exc
-    return quota_snapshot(user, plan, inflight)
+    return quota_snapshot(user, plan, inflight, credits)
 
 
-def quota_snapshot(user, plan, inflight):
+def quota_snapshot(user, plan, inflight, credits=0):
     """Read-only calculation shared by account and owner views."""
     searches_used = user["searches_used"] + inflight
+    free = plan["id"]=="free"
+    # Completed paid searches are already in searches_used and removed from credits.
+    limit = max(plan["searches"],user["searches_used"]) + credits if free else plan["searches"]
+    remaining = max(0,limit-searches_used)
+    free_left = max(0,plan["searches"]-searches_used) if free else 0
     ai_limit = plan["analyst_messages"] + (user.get("single_ai_balance") or 0)
     return {
         "signed_in": True,
@@ -365,11 +371,13 @@ def quota_snapshot(user, plan, inflight):
         "plan": plan["id"],
         "plan_name": plan["name"],
         "plan_status": user["plan_status"],
-        "searches_limit": plan["searches"],
+        "searches_limit": limit,
+        "free_searches_remaining": free_left,
+        "paid_searches_remaining": remaining-free_left if free else credits,
         "searches_used": searches_used,
         "searches_completed": user["searches_used"],
         "searches_reserved": inflight,
-        "searches_remaining": max(0, plan["searches"] - searches_used),
+        "searches_remaining": remaining,
         "analyst_limit": ai_limit,
         "analyst_used": user["analyst_used"],
         "analyst_remaining": max(0, ai_limit - user["analyst_used"]),

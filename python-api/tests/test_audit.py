@@ -31,6 +31,7 @@ def quota(uid):
 def test_release_and_recovery(tmp_path,monkeypatch):
     uid = account()
     billing.activate_for_payment(single(uid))
+    store.increment_counters(uid,searches=3)
     monkeypatch.setattr(app,"SEARCH_DB",tmp_path/"runs.db")
     app._init_db()
     for status in ("failed","running"):
@@ -43,7 +44,7 @@ def test_release_and_recovery(tmp_path,monkeypatch):
             store.reconcile_searches(app.SEARCH_DB)
         assert quota(uid)["searches_remaining"]==1 and store.get_search_owner(sid)==uid
         billing.record_search_usage(sid)
-        assert quota(uid)["searches_completed"]==0
+        assert quota(uid)["searches_completed"]==3 and quota(uid)["paid_searches_remaining"]==1
 
 
 def test_upgrade_and_atomic_completion():
@@ -52,7 +53,7 @@ def test_upgrade_and_atomic_completion():
     store.set_search_owner(sid,uid)
     billing.activate_for_payment(single(uid))
     billing.record_search_usage(sid)
-    assert quota(uid)["searches_remaining"]==1
+    assert quota(uid)["searches_remaining"]==3 and quota(uid)["paid_searches_remaining"]==1
     assert len(store.recent_usage(uid))==1
     sid = uuid4().hex
     store.set_search_owner(sid,uid)
@@ -68,7 +69,7 @@ def test_upgrade_and_atomic_completion():
     assert quota(uid)["searches_reserved"]==1 and len(store.recent_usage(uid))==1
     for _ in range(2):
         billing.record_search_usage(sid)
-    assert quota(uid)["searches_completed"]==1 and len(store.recent_usage(uid))==2
+    assert quota(uid)["searches_completed"]==2 and len(store.recent_usage(uid))==2
 
 
 def test_refunds_and_replay():
@@ -80,13 +81,13 @@ def test_refunds_and_replay():
     billing.activate_for_payment(payment)
     refund(100)
     refund(100)
-    assert quota(uid)["plan"]=="single"
+    assert quota(uid)["plan"]=="free" and quota(uid)["paid_searches_remaining"]==1
     refund(4800)
-    assert quota(uid)["plan"]=="free"
+    assert quota(uid)["plan"]=="free" and quota(uid)["paid_searches_remaining"]==0
     payment=single(uid)
     refund(4900)
     assert billing.activate_for_payment(payment) is None
-    assert quota(uid)["plan"]=="free"
+    assert quota(uid)["plan"]=="free" and quota(uid)["paid_searches_remaining"]==0
     assert store.get_payment(payment["id"])["status"]=="refunded"
 
 
@@ -97,7 +98,7 @@ def test_reconcile_older_checkout(monkeypatch):
     monkeypatch.setattr(billing,"BILLING_ENABLED",True)
     monkeypatch.setattr(billing,"rzp_request",lambda method,path: {"items":[first] if first["order_id"] in path else []})
     billing.reconcile_latest_order(store.get_user_by_id(uid))
-    assert quota(uid)["plan"]=="single"
+    assert quota(uid)["plan"]=="free" and quota(uid)["paid_searches_remaining"]==1
 
 
 @pytest.fixture
@@ -193,6 +194,7 @@ def test_aliases_mechanism_and_structure():
 
 def test_history_and_reconciliation(files,monkeypatch):
     first, other = account(), account()
+    store.set_plan(first,"pro")  # enough slots for a 53-run history
     own=[]
     for i in range(53):
         sid=uuid4().hex
@@ -312,18 +314,142 @@ def test_stop_reaps_child_and_releases(files,monkeypatch,cancel):
     assert s["status"]=="failed" and quota(uid)["searches_reserved"]==0
 
 
-def test_queued_refund_and_statement(monkeypatch):
+def test_credit_refund_and_statement(monkeypatch):
     uid=account()
     monkeypatch.setattr(app._billing.auth,"current_user_optional",lambda r:store.get_user_by_id(uid))
     first,second=single(uid),single(uid)
     for payment in [first,second]:
         billing.activate_for_payment(payment)
-    assert asyncio.run(routes_billing.usage(None))["payments"][0]["access_status"]=="queued"
+    assert asyncio.run(routes_billing.usage(None))["payments"][0]["access_status"]=="credit"
     refund=dict(id="refund-"+second["id"],payment_id=second["id"],amount=4900,currency="INR")
     store.record_refund(refund)
     store.record_refund(refund)
     report=asyncio.run(routes_billing.usage(None))
-    assert report["entitlement"]["plan"]=="single"
+    assert report["entitlement"]["plan"]=="free" and report["entitlement"]["paid_searches_remaining"]==1
     assert report["payments"][0]["refunded_paise"]==4900
     assert report["payments"][0]["status"]=="refunded"
     assert report["payments"][0]["plan"]=="single" and report["payments"][0]["searches"]==1
+
+
+def _run(uid, completed=True):
+    sid=uuid4().hex
+    store.set_search_owner(sid,uid)
+    store.finalize_search(sid,completed)
+    return sid
+
+
+def _left(uid):
+    ent=quota(uid)
+    assert ent["searches_remaining"]==ent["free_searches_remaining"]+ent["paid_searches_remaining"]
+    return ent["free_searches_remaining"],ent["paid_searches_remaining"]
+
+
+def test_renewals_and_no_expiry(monkeypatch):
+    from datetime import datetime,timedelta
+    uid=account()
+    first_end=datetime.fromisoformat(quota(uid)["period_end"])
+    assert _left(uid)==(3,0)
+    _run(uid)
+    for i in (1,2):
+        billing.activate_for_payment(single(uid))
+        assert _left(uid)==(2,i)
+    assert datetime.fromisoformat(quota(uid)["period_end"])==first_end
+    # Neither a long absence nor an unused free search stacks free allowances.
+    monkeypatch.setattr(store,"_now",lambda:first_end+timedelta(days=65))
+    assert _left(uid)==(3,2)
+    assert datetime.fromisoformat(quota(uid)["period_end"])==first_end+timedelta(days=90)
+    for expected in [(2,2),(1,2),(0,2),(0,1),(0,0)]:
+        _run(uid)
+        assert _left(uid)==expected
+    with pytest.raises(store.SearchQuotaReached):
+        store.set_search_owner(uuid4().hex,uid)
+    monkeypatch.setattr(store,"_now",lambda:first_end+timedelta(days=91))
+    assert _left(uid)==(3,0)
+
+
+@pytest.mark.parametrize("finish_paid_first",[True,False])
+def test_reordered_jobs_preserve_credit(finish_paid_first):
+    uid=account()
+    store.increment_counters(uid,searches=2)
+    billing.activate_for_payment(single(uid))
+    earlier,later=uuid4().hex,uuid4().hex
+    for sid in (earlier,later):
+        store.set_search_owner(sid,uid)
+    assert _left(uid)==(0,0)
+    if finish_paid_first:
+        store.finalize_search(later,True)
+        store.finalize_search(earlier,False)
+    else:
+        store.finalize_search(earlier,False)
+        store.finalize_search(later,True)
+    assert _left(uid)==(0,1)
+    sid=_run(uid)
+    store.finalize_search(sid,True)
+    assert _left(uid)==(0,0)
+
+
+@pytest.mark.parametrize("success",[True,False])
+def test_paid_reservation_across_renewal(success,monkeypatch):
+    from datetime import datetime,timedelta
+    from concurrent.futures import ThreadPoolExecutor
+    uid=account()
+    billing.activate_for_payment(single(uid))
+    store.increment_counters(uid,searches=3)
+    def attempt(sid):
+        try:
+            store.set_search_owner(sid,uid)
+            return sid
+        except store.SearchQuotaReached:
+            return None
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        winners=list(filter(None,pool.map(attempt,[uuid4().hex for _ in range(4)])))
+    assert len(winners)==1
+    end=datetime.fromisoformat(quota(uid)["period_end"])
+    monkeypatch.setattr(store,"_now",lambda:end+timedelta(seconds=1))
+    assert _left(uid)==(3,0)
+    store.finalize_search(winners[0],success)
+    assert _left(uid)==(3,0 if success else 1)
+
+
+@pytest.mark.parametrize("used",[0,1])
+def test_legacy_conversion_and_queue(used):
+    uid=account()
+    stale=store.set_plan(uid,"single",0,"active","old-"+str(uid),4900)
+    store.increment_counters(uid,searches=used,analyst=2)
+    store.record_subscription(uid,"single","queued","queued-"+str(uid),4900,0)
+    for _ in range(2):
+        billing.entitlement_for(stale)
+        assert _left(uid)==(3,2-used)
+        assert quota(uid)["analyst_remaining"]==5+3+5
+    assert len(store.db.query_all("SELECT id FROM subscriptions WHERE user_id=?",(uid,)))==2
+
+
+def test_refund_reserved_does_not_replace_with_other_credit():
+    uid=account()
+    store.increment_counters(uid,searches=3)
+    first=single(uid)
+    billing.activate_for_payment(first)
+    billing.activate_for_payment(single(uid))
+    sid=uuid4().hex
+    store.set_search_owner(sid,uid)
+    store.record_refund(dict(id=uuid4().hex,payment_id=first["id"],amount=4900,currency="INR"))
+    assert _left(uid)==(0,1)  # refund while running does not hold the other credit
+    store.finalize_search(sid,True)
+    assert _left(uid)==(0,1)
+    assert quota(uid)["analyst_remaining"]==10
+
+
+def test_unused_ai_and_partial_refund_during_renewal(monkeypatch):
+    from datetime import datetime,timedelta
+    uid=account()
+    store.increment_counters(uid,analyst=5)
+    payment=single(uid)
+    billing.activate_for_payment(payment)
+    store.increment_counters(uid,analyst=2)
+    end=datetime.fromisoformat(quota(uid)["period_end"])
+    monkeypatch.setattr(store,"_now",lambda:end+timedelta(seconds=1))
+    assert quota(uid)["analyst_remaining"]==8
+    for amount in (100,4800):
+        store.record_refund(dict(id=uuid4().hex,payment_id=payment["id"],amount=amount,currency="INR"))
+        assert quota(uid)["analyst_remaining"]==(8 if amount==100 else 5)
+        assert _left(uid)==(3,1 if amount==100 else 0)

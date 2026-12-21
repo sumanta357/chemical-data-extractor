@@ -11,7 +11,10 @@ if __name__ == "__main__":
     import app, billing_store, uvicorn
     billing_store.init_db()
     user=billing_store.create_supabase_user("fixture","fixture@example.invalid",email_verified=True)
-    app._billing.auth.current_user_optional=lambda request:user
+    billing_store.create_order("order_fixture",user["id"],"single",4900,"fixture")
+    app._billing.activate_for_payment(dict(id="pay_fixture",order_id="order_fixture",amount=4900,
+                                          status="captured",currency="INR"))
+    app._billing.auth.current_user_optional=lambda request:billing_store.get_user_by_id(user["id"])
     for sid,kind in [("abcdef01","ligand"),("abcdef02","protein")]:
         folder=app.EXPORTS_DIR/sid
         folder.mkdir()

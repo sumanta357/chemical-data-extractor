@@ -28,7 +28,23 @@ assert b.get_order('fixture')['amount_paise']==4900
 import billing
 payment=dict(order_id='fixture',id='pay_first',amount=4900,status='captured',currency='INR')
 with ThreadPoolExecutor(max_workers=3) as pool:
- assert all(r['plan']=='single' for r in pool.map(billing.activate_for_payment,[payment]*3))
+ assert all(r['plan']=='free' for r in pool.map(billing.activate_for_payment,[payment]*3))
+def quota():
+ return billing.entitlement_for(b.get_user_by_id(u))
+assert quota()['paid_searches_remaining']==1 and quota()['free_searches_remaining']==2
+b.increment_counters(u,searches=2)
+def reserve(sid):
+ try:
+  b.set_search_owner(sid,u)
+  return sid
+ except b.SearchQuotaReached:
+  return None
+with ThreadPoolExecutor(max_workers=3) as pool:
+ winners=list(filter(None,pool.map(reserve,('cc000001','cc000002','cc000003'))))
+assert len(winners)==1 and quota()['searches_remaining']==0
+b.finalize_search(winners[0],False)
+b.db.execute("UPDATE users SET period_end=? WHERE id=?",("2000-01-01T00:00:00+00:00",u))
+assert quota()['searches_remaining']==4 and quota()['paid_searches_remaining']==1
 b.create_order('second',u,'starter',399900,'fixture2')
 billing.activate_for_payment(dict(payment,id='pay_second',order_id='second',amount=399900))
 b.increment_counters(u,searches=1,analyst=3)
@@ -40,8 +56,8 @@ b.record_refund(refund)
 assert b.get_payment('pay_second')['status']=='captured'
 b.record_refund(dict(refund,id='rf_2',amount=390000))
 assert b.get_payment('pay_second')['status']=='refunded'
-assert b.get_user_by_id(u)['plan']=='free'
-print('PASS PostgreSQL concurrent completion, release, partial + full refunds, auto, signup, owner, usage, replay, queued capture, credit carry')
+assert b.get_user_by_id(u)['plan']=='free' and quota()['paid_searches_remaining']==1
+print('PASS PostgreSQL concurrent completion, release, partial + full refunds, auto, signup, owner, usage, replay, paid credit, renewal, concurrency and credit carry')
 PGCHECK
 docker exec "$db" createdb -U postgres copied
 docker exec "$db" pg_dump -U postgres -Fc postgres | docker exec -i "$db" pg_restore -U postgres -d copied --exit-on-error

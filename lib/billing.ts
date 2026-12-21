@@ -31,6 +31,8 @@ export interface Entitlement {
   plan_name: string;
   plan_status?: string;
   searches_limit: number;
+  free_searches_remaining?: number;
+  paid_searches_remaining?: number;
   searches_used: number;
   searches_reserved?: number;
   searches_completed?: number;

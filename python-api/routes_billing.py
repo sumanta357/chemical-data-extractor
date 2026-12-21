@@ -362,9 +362,10 @@ def academy_users(request: Request, filters: dict[str,str], limit:int=Query(25,g
     marks = ",".join("?" for _ in ids)
     def indexed(sql):
         return {r["user_id"]:r for r in store.query_all(sql,ids)}
+    credits = billing_store.single_credit_counts(ids)
     activity = indexed(f"SELECT user_id,MAX(created_at) AS stamp FROM usage_events WHERE user_id IN ({marks}) GROUP BY user_id")
     pending = indexed(f"""SELECT o.user_id,COUNT(*) AS n FROM search_owners o JOIN users u ON u.id=o.user_id
-        WHERE o.user_id IN ({marks}) AND o.counted=0 AND o.created_at>=u.period_start GROUP BY o.user_id""")
+        WHERE o.user_id IN ({marks}) AND {billing_store.BILLABLE_PENDING} AND o.created_at>=u.period_start GROUP BY o.user_id""")
     payments = indexed(f"""SELECT user_id,status,stamp FROM
         (SELECT user_id,status,COALESCE(captured_at,created_at) AS stamp,
         ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY COALESCE(captured_at,created_at) DESC,id DESC) AS seq
@@ -374,7 +375,7 @@ def academy_users(request: Request, filters: dict[str,str], limit:int=Query(25,g
         uid = user["id"]
         pay = payments.get(uid,{})
         plan = billing.stored_plan(user["plan"])
-        ent = billing.quota_snapshot(user,plan,pending.get(uid,{}).get("n",0)) if plan["id"]==user["plan"] else {}
+        ent = billing.quota_snapshot(user,plan,pending.get(uid,{}).get("n",0),credits.get(uid,0)) if plan["id"]==user["plan"] else {}
         ended = user["period_end"] <= datetime.now(timezone.utc).isoformat()
         rows.append({"Account":uid,"Email":user["email"],"Plan":user["plan"],"Status":user["plan_status"],
             "Period end":user["period_end"],"Window":"Ended" if ended else "Current",
@@ -440,7 +441,7 @@ async def create_order(payload: CreateOrderRequest, request: Request):
 
     plan = billing.get_plan(payload.plan)
     if billing_store.has_paid_access(billing_store.reset_period_if_due(user)):
-        raise HTTPException(409, "Use your existing search credit or wait for your paid period to finish.")
+        raise HTTPException(409, "You can purchase again when your paid period ends.")
     if plan["amount_paise"] <= 0:
         raise HTTPException(status_code=400, detail="The free plan does not require payment")
 
@@ -517,7 +518,8 @@ async def verify_payment(payload: VerifyPaymentRequest, request: Request):
                 "entitlement":billing.entitlement_for(updated)}
     return {
         "status": "active",
-        "message": f"{billing.stored_plan(updated['plan'])['name']} plan is active.",
+        "message": ("Single Search credit added. Free searches are used first."
+                    if order["plan"]=="single" else f"{billing.stored_plan(updated['plan'])['name']} plan is active."),
         "entitlement": billing.entitlement_for(updated),
     }
 

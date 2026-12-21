@@ -175,6 +175,8 @@ CREATE INDEX IF NOT EXISTS idx_users_academic_email ON users(academic_email);
 CREATE INDEX IF NOT EXISTS idx_users_phone ON users(phone);
 CREATE INDEX IF NOT EXISTS idx_users_supabase ON users(supabase_user_id);
 CREATE INDEX IF NOT EXISTS idx_search_owners_user ON search_owners(user_id, counted);
+CREATE INDEX IF NOT EXISTS idx_single_balance ON subscriptions(user_id, plan, status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_single_reservation ON subscriptions(reserved_search);
 """
 
 # Identical shape; Postgres needs a sequence-backed identity instead of
@@ -224,7 +226,7 @@ DIRECTORY_FILTERS = ("academic_email", "institute_name", "institute_id",
 DIRECTORY_SORTS = DIRECTORY_FILTERS + ("email", "name", "created_at", "searches_used")
 
 
-def init_db() -> None:
+def init_db(database=None) -> None:
     """Create the schema.
 
     Deliberately NOT called at import time: connecting during module import
@@ -232,17 +234,17 @@ def init_db() -> None:
     slow or mistyped DATABASE_URL must never take the site down. The adapter
     creates the tables lazily on first use and retries after a failure.
     """
-    db.register_schema(SQLITE_SCHEMA, POSTGRES_SCHEMA)
-    db.register_indexes(INDEX_DDL, POSTGRES_INDEX_DDL)
-    db.register_columns("users", PROFILE_COLUMNS)
-    return None
+    if database is None:
+        database = db
+    database.register_schema(SQLITE_SCHEMA, POSTGRES_SCHEMA)
+    database.register_indexes(INDEX_DDL, POSTGRES_INDEX_DDL)
+    database.register_columns("users", PROFILE_COLUMNS)
+    database.register_columns("subscriptions", {"reserved_search": "TEXT", "single_ai_units": "INTEGER"})
 
 
 def ensure_schema() -> bool:
     """Best-effort warm-up used by the startup hook. Never raises."""
-    db.register_schema(SQLITE_SCHEMA, POSTGRES_SCHEMA)
-    db.register_indexes(INDEX_DDL, POSTGRES_INDEX_DDL)
-    db.register_columns("users", PROFILE_COLUMNS)
+    init_db()
     return initialize()
 
 
@@ -635,17 +637,75 @@ def increment_counters(user_id: int, searches: int = 0, analyst: int = 0) -> Non
 
 
 def has_paid_access(user):
-    return user["plan"] != "free" and not (
-        user["plan"] == "single" and user["searches_used"] >= 1)
+    return user["plan"] not in ("free", "single")
+
+
+def _convert_single(sql, user, now):
+    """Once per legacy account. Older active rows can be superseded purchases."""
+    from billing import PLANS
+    uid = user["id"]
+    amount = PLANS["single"]["analyst_messages"]
+    active = sql("""SELECT id FROM subscriptions WHERE user_id=? AND plan='single'
+                    AND status='active' ORDER BY started_at DESC,id DESC LIMIT 1""",(uid,)).fetchone()
+    balance = max(0, (user.get("single_ai_balance") or 0) + amount - user["analyst_used"])
+    if active:
+        spent = user["searches_used"] >= 1
+        held = None if spent else sql("""SELECT search_id FROM search_owners WHERE user_id=?
+            AND counted=0 AND created_at>=? ORDER BY created_at LIMIT 1""",(uid,user["period_start"])).fetchone()
+        sql("""UPDATE subscriptions SET status=?,single_ai_units=?,reserved_search=? WHERE id=?""",
+            ("spent" if spent else "credit", min(balance,amount), held["search_id"] if held else None, active["id"]))
+    elif not user["searches_used"]:
+        # Some imported accounts have the plan record only. Preserve that allowance once.
+        sql("""INSERT INTO subscriptions(user_id,plan,status,started_at,created_at,single_ai_units)
+               VALUES (?,'single','credit',?,?,?)""",(uid,user["period_start"],_iso(now),min(balance,amount)))
+    sql("""UPDATE users SET plan='free',plan_status='active',searches_used=0,analyst_used=0,
+           single_ai_balance=?,period_start=?,period_end=? WHERE id=?""",
+        (balance,_iso(now),_iso(_period_end(now,PLANS["free"]["period_days"])),uid))
+    return dict(sql("SELECT * FROM users WHERE id=?",(uid,)).fetchone())
+
+
+def _carry_ai(sql, user, refund_id=None):
+    """Attribute unused messages by purchase, without taking another order's balance."""
+    from billing import PLANS
+    balance = user.get("single_ai_balance") or 0
+    if not balance:
+        return 0
+    included = PLANS["free"]["analyst_messages"] if user["plan"]=="free" else 0
+    consumed = min(balance, max(0,user["analyst_used"]-included))
+    remaining = balance-consumed
+    # Use oldest grants first. Any pre-ledger balance is older than the listed grants.
+    rows = sql("""SELECT id,single_ai_units FROM subscriptions WHERE user_id=? AND plan='single'
+        AND status IN ('credit','spent') AND single_ai_units>0 ORDER BY id DESC""",(user["id"],)).fetchall()
+    for row in rows:
+        unused = min(remaining,row["single_ai_units"])
+        remaining -= unused
+        if refund_id is not None:
+            if row["id"]==refund_id:
+                return balance-unused
+        elif unused!=row["single_ai_units"]:
+            sql("UPDATE subscriptions SET single_ai_units=? WHERE id=?",(unused,row["id"]))
+    return balance if refund_id is not None else balance-consumed
+
+
+def _issue_singles(sql, user):
+    from billing import PLANS
+    units = PLANS["single"]["analyst_messages"]
+    n = sql("""UPDATE subscriptions SET status='credit',single_ai_units=?
+               WHERE user_id=? AND plan='single' AND status='queued'""",(units,user["id"])).rowcount
+    if n:
+        user["single_ai_balance"] = (user.get("single_ai_balance") or 0) + units*n
+        sql("UPDATE users SET single_ai_balance=? WHERE id=?",(user["single_ai_balance"],user["id"]))
 
 
 def _transition(user_id, purchase=None, refunded=False):
     """Lock the account first, then the order. Preserve overlapping captures in FIFO order."""
     from billing import stored_plan
-    now = _now()
-    stamp = _iso(now)
     with db.billing_transaction() as (sql, lock):
         user = dict(sql("SELECT * FROM users WHERE id=?" + lock, (user_id,)).fetchone())
+        now = _now()
+        stamp = _iso(now)
+        if user["plan"]=="single":
+            user = _convert_single(sql,user,now)
         if purchase:
             order, payment = purchase
             oid, pid = order["order_id"], payment["id"]
@@ -676,28 +736,34 @@ def _transition(user_id, purchase=None, refunded=False):
         end = datetime.fromisoformat(user["period_end"])
         if end.tzinfo is None:
             end = end.replace(tzinfo=timezone.utc)
-        expired = user["plan"] != "single" and now >= end
+        expired = now >= end
         if has_paid_access(user) and not expired:
             return user
-        pending = sql("""SELECT id,plan FROM subscriptions WHERE user_id=? AND status='queued'
+        pending = sql("""SELECT id,plan FROM subscriptions WHERE user_id=? AND status='queued' AND plan<>'single'
                          ORDER BY id LIMIT 1""", (user_id,)).fetchone()
         if not pending and not expired:
+            _issue_singles(sql,user)
             return user
         plan = stored_plan(pending["plan"] if pending else "free")
         if pending and plan["id"] != pending["plan"]:
             raise ValueError("Unknown queued plan")
+        if not pending and user["plan"]=="free" and not refunded and user["period_start"] < user["period_end"]:
+            # Keep the original 30-day schedule even after a long absence.
+            length = timedelta(days=plan["period_days"])
+            now = end + ((now-end)//length)*length
+            stamp = _iso(now)
         until = _iso(_period_end(now, plan["period_days"]))
         if pending:
             sql("UPDATE subscriptions SET status='active',started_at=?,current_period_end=? WHERE id=?",
                 (stamp,until,pending["id"]))
-        # Consume carried credits first. Only the Single Search allowance is non-expiring.
-        balance = user.get("single_ai_balance") or 0
-        if user["plan"] == "single":
-            balance += stored_plan("single")["analyst_messages"]
+        balance = _carry_ai(sql,user)
         sql("""UPDATE users SET plan=?,plan_status=?,period_start=?,period_end=?,
                searches_used=0,analyst_used=0,single_ai_balance=? WHERE id=?""",
-            (plan["id"],"refunded" if refunded and not pending else "active",stamp,until,max(0,balance-user["analyst_used"]),user_id))
-        return dict(sql("SELECT * FROM users WHERE id=?", (user_id,)).fetchone())
+            (plan["id"],"refunded" if refunded and not pending else "active",stamp,until,balance,user_id))
+        updated = dict(sql("SELECT * FROM users WHERE id=?", (user_id,)).fetchone())
+        if updated["plan"]=="free":
+            _issue_singles(sql,updated)
+        return updated
 
 
 def refund_totals(pid):
@@ -730,6 +796,13 @@ def refund_capture(uid, pid):
         user = dict(sql("SELECT * FROM users WHERE id=?"+lock,(uid,)).fetchone())
         purchase = sql("SELECT id,status,plan FROM subscriptions WHERE user_id=? AND razorpay_payment_id=? ORDER BY id DESC LIMIT 1",
                        (uid,pid)).fetchone()
+        if purchase and purchase["plan"]=="single" and purchase["status"] in ("credit","spent"):
+            balance = _carry_ai(sql,user,refund_id=purchase["id"])
+            sql("UPDATE subscriptions SET status='refunded',single_ai_units=0 WHERE id=?", (purchase["id"],))
+            sql("UPDATE payments SET status='refunded' WHERE payment_id=?", (pid,))
+            sql("UPDATE users SET single_ai_balance=? WHERE id=?", (balance,uid))
+            user["single_ai_balance"]=balance
+            return user
         if not purchase or purchase["status"] not in ("active","queued"):
             return user
         sql("UPDATE subscriptions SET status='refunded' WHERE id=?", (purchase["id"],))
@@ -742,7 +815,7 @@ def refund_capture(uid, pid):
         stamp = _iso()
         sql("""UPDATE users SET plan='free',plan_status='refunded',period_start=?,period_end=?,
                searches_used=0,analyst_used=0,single_ai_balance=? WHERE id=?""",
-            (stamp,stamp,max(0,(user.get("single_ai_balance") or 0)-user["analyst_used"]),uid))
+            (stamp,stamp,_carry_ai(sql,user),uid))
     return _transition(uid, refunded=True)
 
 
@@ -758,11 +831,7 @@ def activate_capture(order, payment):
 def reset_period_if_due(user):
     if not user:
         return user
-    if user["plan"] == "single":
-        if user["searches_used"] < 1 or not db.query_one(
-                "SELECT id FROM subscriptions WHERE user_id=? AND status='queued' LIMIT 1",(user["id"],)):
-            return user
-    else:
+    if user["plan"] != "single":
         end = datetime.fromisoformat(user["period_end"])
         if end.tzinfo is None:
             end = end.replace(tzinfo=timezone.utc)
@@ -771,12 +840,34 @@ def reset_period_if_due(user):
     return _transition(user["id"])
 
 
+# A refunded hold can finish, but must never block or spend the next paid credit.
+BILLABLE_PENDING = """o.counted=0 AND NOT EXISTS (
+    SELECT 1 FROM subscriptions s WHERE s.reserved_search=o.search_id AND s.status='refunded'
+)"""
+
+
+class SearchQuotaReached(Exception):
+    pass
+
+
 def set_search_owner(search_id: str, user_id: int) -> None:
-    db.run(
-        """INSERT INTO search_owners (search_id, user_id, created_at)
-           VALUES (?, ?, ?) ON CONFLICT(search_id) DO NOTHING""",
-        (search_id, user_id, _iso()),
-    )
+    """Lock the account so two simultaneous requests cannot spend the last slot."""
+    from billing import stored_plan
+    with db.billing_transaction() as (sql,lock):
+        user = dict(sql("SELECT * FROM users WHERE id=?"+lock,(user_id,)).fetchone())
+        if sql("SELECT 1 FROM search_owners WHERE search_id=?",(search_id,)).fetchone():
+            return
+        pending = sql(f"""SELECT COUNT(*) AS n FROM search_owners o WHERE o.user_id=?
+                      AND {BILLABLE_PENDING} AND o.created_at>=?""",(user_id,user["period_start"])).fetchone()["n"]
+        if user["searches_used"]+pending >= stored_plan(user["plan"])["searches"]:
+            credit = sql("""SELECT id FROM subscriptions WHERE user_id=? AND plan='single'
+                         AND status='credit' AND reserved_search IS NULL ORDER BY id LIMIT 1""",
+                         (user_id,)).fetchone() if user["plan"]=="free" else None
+            if not credit:
+                raise SearchQuotaReached()
+            sql("UPDATE subscriptions SET reserved_search=? WHERE id=?",(search_id,credit["id"]))
+        sql("INSERT INTO search_owners (search_id,user_id,created_at) VALUES (?,?,?)",
+            (search_id,user_id,_iso()))
 
 
 def get_search_owner(search_id: str) -> Optional[int]:
@@ -785,20 +876,74 @@ def get_search_owner(search_id: str) -> Optional[int]:
     return int(row["user_id"]) if row else None
 
 
-def finalize_search(search_id: str, completed: bool) -> None:
-    """Ownership survives settlement. Zero is reserved, one charged, minus one released."""
+def single_credit_counts(user_ids):
+    """Include active holds in this period's limit. Pending jobs are subtracted once."""
+    if not user_ids:
+        return {}
+    marks = ",".join("?" for _ in user_ids)
+    rows = db.query_all(f"""SELECT s.user_id,COUNT(*) AS n FROM subscriptions s
+        JOIN users u ON s.user_id=u.id
+        LEFT JOIN search_owners o ON o.search_id=s.reserved_search
+        WHERE s.user_id IN ({marks}) AND s.plan='single' AND s.status='credit'
+        AND (s.reserved_search IS NULL OR o.created_at>=u.period_start)
+        GROUP BY s.user_id""",tuple(user_ids))
+    return {row["user_id"]:row["n"] for row in rows}
+
+
+def _settle_credit(sql, user, owner, search_id, completed):
+    """Use the first successful results for Free, even if jobs finish out of order."""
+    from billing import PLANS
+    uid = user["id"]
+    current = owner["created_at"] >= user["period_start"] and user["plan"]=="free"
+    held = sql("""SELECT id,status FROM subscriptions WHERE user_id=? AND reserved_search=?""",
+               (uid,search_id)).fetchone()
+    if held and held["status"]=="refunded":
+        sql("UPDATE subscriptions SET reserved_search=NULL WHERE id=?", (held["id"],))
+        return False
+    if held:
+        if completed and (not current or user["searches_used"]>=PLANS["free"]["searches"]):
+            sql("UPDATE subscriptions SET status='spent',reserved_search=NULL WHERE id=?", (held["id"],))
+        else:
+            # If a later paid job finished first, transfer its hold to a pending free job.
+            other = None
+            if completed:
+                other = sql("""SELECT o.search_id FROM search_owners o
+                    LEFT JOIN subscriptions s ON s.reserved_search=o.search_id
+                    WHERE o.user_id=? AND o.counted=0 AND o.created_at>=? AND s.id IS NULL
+                    ORDER BY o.created_at LIMIT 1""",(uid,user["period_start"])).fetchone()
+            sql("UPDATE subscriptions SET reserved_search=? WHERE id=?",
+                (other["search_id"] if other else None,held["id"]))
+    elif current and not completed:
+        # An unsuccessful free job opens a slot for an already-running paid job.
+        other = sql("""SELECT s.id FROM subscriptions s JOIN search_owners o ON o.search_id=s.reserved_search
+            WHERE s.user_id=? AND s.status='credit' AND o.counted=0 AND o.created_at>=?
+            ORDER BY o.created_at LIMIT 1""",(uid,user["period_start"])).fetchone()
+        if other:
+            sql("UPDATE subscriptions SET reserved_search=NULL WHERE id=?", (other["id"],))
+    return True
+
+
+def finalize_search(search_id: str, completed: bool, *, discard=False) -> None:
+    """Exactly once under the same account lock as payment, renewal and admission."""
     with db.billing_transaction() as (sql, lock):
-        owner = sql("SELECT user_id,created_at,counted FROM search_owners WHERE search_id=?" + lock,
+        row = sql("SELECT user_id FROM search_owners WHERE search_id=?", (search_id,)).fetchone()
+        if not row:
+            return
+        user = sql("SELECT * FROM users WHERE id=?"+lock,(row["user_id"],)).fetchone()
+        owner = sql("SELECT user_id,created_at,counted FROM search_owners WHERE search_id=?"+lock,
                     (search_id,)).fetchone()
         if not owner or owner["counted"] != 0:
             return
         sql("UPDATE search_owners SET counted=? WHERE search_id=?", (1 if completed else -1,search_id))
+        charge = _settle_credit(sql,user,owner,search_id,completed)
         if completed:
-            # A purchase or renewal may have opened another allowance while this ran.
-            sql("UPDATE users SET searches_used=searches_used+1 WHERE id=? AND period_start<=?",
-                (owner["user_id"],owner["created_at"]))
+            if charge:
+                sql("UPDATE users SET searches_used=searches_used+1 WHERE id=? AND period_start<=?",
+                    (owner["user_id"],owner["created_at"]))
             sql("INSERT INTO usage_events(user_id,kind,units,ref,created_at) VALUES (?,'search',1,?,?)",
                 (owner["user_id"],search_id,_iso()))
+        elif discard:
+            sql("DELETE FROM search_owners WHERE search_id=? AND counted=-1",(search_id,))
 
 
 def reconcile_searches(search_db):
@@ -827,17 +972,11 @@ def count_inflight_searches(user_id: int, since_iso: Optional[str] = None) -> in
     Bounded to the current period so a job left over from a previous cycle (or
     from before a plan upgrade) cannot consume the new allowance.
     """
+    statement = f"SELECT COUNT(*) AS n FROM search_owners o WHERE o.user_id=? AND {BILLABLE_PENDING}"
     if since_iso:
-        row = db.query_one(
-            """SELECT COUNT(*) AS n FROM search_owners
-                WHERE user_id = ? AND counted = 0 AND created_at >= ?""",
-            (user_id, since_iso),
-        )
+        row = db.query_one(statement + " AND o.created_at >= ?", (user_id, since_iso))
     else:
-        row = db.query_one(
-            "SELECT COUNT(*) AS n FROM search_owners WHERE user_id = ? AND counted = 0",
-            (user_id,),
-        )
+        row = db.query_one(statement, (user_id,))
     return int(row["n"]) if row else 0
 
 

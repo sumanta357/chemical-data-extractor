@@ -587,10 +587,13 @@ export default function AccountPanel({
               // if the payment really was captured.
               try {
                 const status = await paymentStatus(response.razorpay_payment_id);
-                if (status.recorded && status.status === 'captured' && status.entitlement?.signed_in && status.plan === plan.id && status.entitlement.plan === plan.id) {
+                if (status.recorded && status.status === 'captured' && status.entitlement?.signed_in && status.plan === plan.id &&
+                    (plan.id === 'single' || status.entitlement.plan === plan.id)) {
                   setEntitlement(status.entitlement);
                   onChange?.(status.entitlement);
-                  setCheckout({ phase: 'done', message: `${status.entitlement.plan_name} plan is active.` });
+                  setCheckout({ phase: 'done', message: plan.id === 'single'
+                    ? 'Single Search payment confirmed. Check your credit balance in Account.'
+                    : `${status.entitlement.plan_name} plan is active.` });
                   return;
                 }
               } catch {
@@ -691,7 +694,19 @@ export default function AccountPanel({
     academic: 'Confirm your institutional email to unlock the Academic plan.',
   };
 
-  const locked = signedIn && entitlement?.plan !== 'free' && !(entitlement?.plan === 'single' && used >= 1);
+  const locked = signedIn && entitlement?.plan !== 'free';
+  const creditBalance = entitlement?.plan === 'free' && entitlement.free_searches_remaining != null &&
+    entitlement.paid_searches_remaining != null ? (
+      <span className="mt-2 block text-sm leading-relaxed">
+        <strong className="tabular-nums">{entitlement.free_searches_remaining} free</strong> · {' '}
+        <strong className="tabular-nums">{entitlement.paid_searches_remaining} paid</strong> available
+        <span className="block text-xs text-fg-muted">
+          Free searches are used first. Paid credits never expire.
+        </span>
+      </span>
+    ) : entitlement?.paid_searches_remaining ? (
+      <span className="mt-1 block text-sm">{entitlement.paid_searches_remaining} paid credits saved for your return to Free.</span>
+    ) : null;
   const comparison = (
             <div className="space-y-4">
               {busyLabel && (
@@ -722,7 +737,8 @@ export default function AccountPanel({
 
               {signedIn && <p className="rounded-lg border border-line bg-surface-2 p-4 text-sm">
                 <strong>{entitlement?.plan_name}</strong> · {entitlement?.searches_remaining} searches left · {entitlement?.analyst_remaining} AI messages left
-                {locked && <span className="mt-1 block">Your purchase is protected. {entitlement?.plan==='single'?'Use your search before buying another plan.':'You can purchase again when your paid period ends.'}</span>}
+                {creditBalance}
+                {locked && <span className="mt-1 block">You can purchase again when your paid period ends.</span>}
               </p>}
               {!plansLoaded ? <p role="status">Loading prices…</p> : !plans.length ?
                 <p role="alert">Prices unavailable. <button className="underline" onClick={()=>window.location.reload()}>Retry</button></p> :
@@ -731,14 +747,14 @@ export default function AccountPanel({
                     const free = plan.id==='free';
                     const single = plan.id==='single';
                     const pilot = plan.id.startsWith('lab_pilot_');
-                    const active = entitlement?.plan===plan.id && signedIn && (!single || locked);
+                    const active = entitlement?.plan===plan.id && signedIn && !single;
                     const unavailable = !free && (!config?.billing_enabled || !config?.key_id);
                     return <article key={plan.id} className={cx('flex min-w-0 flex-col rounded-xl border bg-surface p-5',
                       pilot || single ? 'border-accent shadow-sm' : 'border-line')}>
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <h2 className="text-lg font-semibold">{plan.name}</h2>
                         {(active || pilot || single) && <span className="rounded-full bg-accent-soft px-2.5 py-1 text-xs font-medium text-accent">
-                          {active?'Current plan':pilot?'Guided pilot':'Pay as you go'}</span>}
+                          {active?'Current plan':pilot?'Guided pilot':'Extra credit'}</span>}
                       </div>
                       <p className="mt-4 flex flex-wrap items-baseline gap-2">
                         <strong className="text-3xl tabular-nums">₹{plan.price_inr.toLocaleString('en-IN')}</strong>
@@ -763,7 +779,7 @@ export default function AccountPanel({
                           }}>
                           {free?'Create free account':locked?'Paid access active':unavailable?'Checkout unavailable':
                             !signedIn?'Sign in to purchase':plan.id==='academic'&&!academicVerified?'Check academic domain':
-                            'Pay ₹'+plan.price_inr.toLocaleString('en-IN')}
+                            (single?'Add 1 search for ₹':'Pay ₹')+plan.price_inr.toLocaleString('en-IN')}
                         </button>}
                     </article>
                   })}
@@ -1187,9 +1203,7 @@ export default function AccountPanel({
                   </dd>
                   {entitlement?.period_end && (
                     <dd className="mt-1 text-xs text-fg-muted">
-                      {entitlement.plan === 'single'
-                        ? 'No monthly renewal — your search never expires'
-                        : entitlement.plan !== 'free' ? `Expires ${new Date(entitlement.period_end).toLocaleDateString()} · No automatic renewal`
+                      {entitlement.plan !== 'free' ? `Expires ${new Date(entitlement.period_end).toLocaleDateString()} · No automatic renewal`
                         : `Free quota resets ${new Date(entitlement.period_end).toLocaleDateString()}`}
                     </dd>
                   )}
@@ -1198,6 +1212,7 @@ export default function AccountPanel({
 
               <section className="rounded-lg border border-line p-4 text-sm" aria-label="Search credits and payments">
                 <h3 className="font-semibold">Search credits</h3>
+                {creditBalance}
                 <p className="my-2">{entitlement?.searches_completed??'—'} completed · {entitlement?.searches_reserved??'—'} reserved · {entitlement?.searches_remaining??'—'} remaining</p>
                 {usage&&<p className="text-xs text-fg-muted">{usage.released} released after failed or incomplete runs this period.</p>}
                 <details className="mt-3"><summary className="cursor-pointer font-semibold">Recent payments</summary>
@@ -1205,7 +1220,8 @@ export default function AccountPanel({
                   usage.payments.map((row,i)=><div key={i} className="mt-2 border-t border-line pt-2">
                     <p>{row.plan_name||row.plan||'Plan unavailable'} · {row.amount_paise==null?'Amount unavailable':'₹'+(row.amount_paise/100).toFixed(2)} · {row.status}</p>
                     <p className="text-xs text-fg-muted">{new Date(row.created_at).toLocaleDateString()} {row.searches!=null?' · '+row.searches+' searches':''}
-                      {row.access_status==='queued'?' · Queued after current access':''}
+                      {row.access_status==='queued'?' · Queued after current access':
+                        row.access_status==='credit'?' · Credit issued':row.access_status==='spent'?' · Credit used':''}
                       {row.refunded_paise?' · Refund ₹'+(row.refunded_paise/100).toFixed(2)+(row.status==='refunded'?'':' · Review pending'):''}</p>
                   </div>)}
                 </details>

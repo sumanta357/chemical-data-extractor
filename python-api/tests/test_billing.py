@@ -188,13 +188,14 @@ class NoExpiryPlanTests(unittest.TestCase):
                            "a no-expiry plan's period must never elapse")
 
         ent = billing.entitlement_for(user)
-        self.assertEqual(ent["searches_limit"], 1)
-        self.assertEqual(ent["searches_remaining"], 1)
-
-        billing_store.increment_counters(user["id"], searches=1)
+        self.assertEqual((ent["plan"],ent["searches_limit"],ent["paid_searches_remaining"]),("free",4,1))
+        for i in range(4):
+            sid=f"legacy-single-{i}"
+            billing_store.set_search_owner(sid,user["id"])
+            billing.record_search_usage(sid)
+        billing_store.db.execute("UPDATE users SET period_end=? WHERE id=?",("2000-01-01T00:00:00+00:00",user["id"]))
         ent = billing.entitlement_for(billing_store.get_user_by_id(user["id"]))
-        self.assertEqual(ent["searches_remaining"], 0,
-                         "the used search must not come back without a new payment")
+        self.assertEqual((ent["searches_remaining"],ent["paid_searches_remaining"]),(3,0))
 
     def test_unknown_plan_rejected(self):
         with self.assertRaises(Exception):
@@ -321,7 +322,7 @@ class PaymentLifecycleTests(unittest.TestCase):
             expired = billing.entitlement_for(stale)
             self.assertEqual((expired["plan"],expired["searches_remaining"]),("free",3))
             billing_store.set_plan(uid,"single",0)
-            self.assertEqual(billing.entitlement_for(stale)["plan"],"single")
+            self.assertEqual(billing.entitlement_for(stale)["paid_searches_remaining"],1)
 
     def test_concurrent_capture_and_credit_carry(self):
         from concurrent.futures import ThreadPoolExecutor
@@ -333,9 +334,10 @@ class PaymentLifecycleTests(unittest.TestCase):
         payment=self._captured_payment(oid,"pay_overlap",399900)
         with ThreadPoolExecutor(max_workers=4) as pool:
             results=list(pool.map(billing.activate_for_payment,[payment]*4))
-        self.assertTrue(all(r["plan"]=="single" for r in results))
+        self.assertTrue(all(r["plan"]=="starter" for r in results))
         count=billing_store.db.query_one("SELECT count(*) AS n FROM subscriptions WHERE user_id=? AND status='queued'",(uid,))
-        self.assertEqual(count["n"],1)
+        self.assertEqual(count["n"],0)
+        self.assertEqual(billing_store.single_credit_counts([uid])[uid],1)
         billing_store.increment_counters(uid,searches=1)
         ent=billing.entitlement_for(billing_store.get_user_by_id(uid))
         self.assertEqual((ent["plan"],ent["analyst_remaining"]),("starter",253))
@@ -348,12 +350,12 @@ class PaymentLifecycleTests(unittest.TestCase):
         billing_store.create_order(oid,uid,"single",4900,"receipt")
         payment=self._captured_payment(oid,"pay_interrupted",4900)
         self.assertIsNone(billing.activate_for_payment(dict(payment,status="authorized")))
-        with patch.object(billing_store,"_period_end",side_effect=RuntimeError("fixture")):
+        with patch.object(billing_store,"_issue_singles",side_effect=RuntimeError("fixture")):
             with self.assertRaises(RuntimeError):
                 billing.activate_for_payment(payment)
         self.assertIsNone(billing_store.get_payment("pay_interrupted"))
         self.assertEqual(billing_store.get_order(oid)["status"],"created")
-        self.assertEqual(billing.activate_for_payment(payment)["plan"],"single")
+        self.assertEqual(billing.entitlement_for(billing.activate_for_payment(payment))["paid_searches_remaining"],1)
 
     def test_capture_activates_the_plan(self):
         user = make_user("lifecycle@example.com")
@@ -502,11 +504,19 @@ class PaymentLifecycleTests(unittest.TestCase):
         for n in ("A","B","C"):
             billing_store.create_order("order_"+n,uid,"single",4900,"receipt")
             billing.activate_for_payment(self._captured_payment("order_"+n,"pay_queue"+n,4900))
-        self.assertEqual(billing.downgrade_for_refund("pay_queueB")["plan"],"single")
-        billing_store.increment_counters(uid,searches=1)
-        self.assertEqual(billing.entitlement_for(billing_store.get_user_by_id(uid))["searches_remaining"],1)
-        self.assertEqual(billing.downgrade_for_refund("pay_queueA")["plan"],"single")
-        self.assertEqual(billing.downgrade_for_refund("pay_queueC")["plan"],"free")
+        def left():
+            return billing.entitlement_for(billing_store.get_user_by_id(uid))["paid_searches_remaining"]
+        self.assertEqual(left(),3)
+        billing.downgrade_for_refund("pay_queueB")
+        self.assertEqual(left(),2)
+        billing_store.increment_counters(uid,searches=3)
+        billing_store.set_search_owner("first-paid",uid)
+        billing_store.finalize_search("first-paid",True)
+        self.assertEqual(left(),1)
+        billing.downgrade_for_refund("pay_queueA")
+        self.assertEqual(left(),1)
+        billing.downgrade_for_refund("pay_queueC")
+        self.assertEqual(left(),0)
 
     def test_refund_downgrades_to_free(self):
         user = make_user("refund@example.com")
@@ -628,6 +638,31 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(res.json()["status"], "active")
         self.assertEqual(res.json()["entitlement"]["plan"], "starter")
 
+    def test_two_single_checkouts_preserve_free_window(self):
+        email = self._sign_in_as("two-credits@example.invalid")
+        user = billing_store.get_user_by_email(email)
+        billing_store.increment_counters(user["id"], searches=2)
+        for i in (1,2):
+            oid, pid = f"order_credit{i}", f"pay_credit{i}"
+            billing.rzp_request = lambda m,p,payload=None: dict(id=oid,amount=payload["amount"],currency="INR")
+            result = self.client.post("/api/billing/create-order",json={"plan":"single","amount":1})
+            self.assertEqual(result.json()["amount"],4900)
+            payment = dict(id=pid,order_id=oid,amount=4900,currency="INR",status="captured")
+            billing.fetch_payment = lambda p:payment
+            verified = self.client.post("/api/billing/verify-payment",json={
+                "razorpay_order_id":oid,"razorpay_payment_id":pid,
+                "razorpay_signature":sign_checkout(oid,pid,billing.KEY_SECRET)})
+            self.assertEqual(verified.status_code,200)
+            self.assertIn("credit added",verified.json()["message"])
+            raw = json.dumps({"event":"payment.captured","payload":{"payment":{"entity":payment}}}).encode()
+            self.assertEqual(self.client.post("/api/billing/webhook",content=raw,headers={
+                "x-razorpay-signature":sign_webhook(raw,billing.WEBHOOK_SECRET)}).status_code,200)
+            ent = self.client.get("/api/account/me").json()["entitlement"]
+            self.assertEqual((ent["plan"],ent["period_end"]),("free",user["period_end"]))
+            self.assertEqual((ent["free_searches_remaining"],ent["paid_searches_remaining"]),(1,i))
+            self.assertEqual(ent["searches_remaining"],1+i)
+            self.assertEqual(ent["analyst_remaining"],5+5*i)
+
     def test_verify_payment_rejects_bad_signature(self):
         self._sign_in_as("api-badsig@example.com")
         billing.rzp_request = lambda m, p, payload=None: {
@@ -741,8 +776,9 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(ent()["plan"],"free")
         billing_store.set_plan(uid,"single",0)
         with patch.dict(os.environ,PILOT_STOREFRONT="1",LAB_PILOT_SEARCHES="7"):
-            self.assertEqual(checkout("lab_pilot_7").status_code,409)
-            self.assertEqual(ent()["searches_remaining"],1)
+            billing.rzp_request=lambda m,p,payload=None:dict(id="order_upgrade777",amount=payload["amount"],currency="INR")
+            self.assertEqual(checkout("lab_pilot_7").status_code,200)
+            self.assertEqual(ent()["searches_remaining"],4)
             billing_store.set_plan(uid,"pro")
             self.assertEqual(ent()["plan"],"pro")
             self.assertEqual(checkout("single").status_code,409)
