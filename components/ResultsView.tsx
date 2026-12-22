@@ -2,7 +2,7 @@
 import DiscoveryLab from './DiscoveryLab';
 import Assays from './Evidence';
 import Pathways from './Pathways';
-
+import RunRecord from './RunRecord';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertIcon,
@@ -107,7 +107,7 @@ const FILE_GROUP_ORDER: FileGroup[] = [
 ];
 
 function infoFor(name: string): FileInfo {
-  if(name==='enriched_data.xlsx') return {label:'Full research workbook',contains:'All available compounds, relations and evidence. Display filters do not change this file.',group:'Tables'};
+  if(name==='enriched_data.xlsx') return {label:'Full research workbook',contains:'Whole run, independent of filters. Check Relation Type in Inhibitor Activities. Use Activity Evidence for qualifiers and sources.',group:'Tables'};
   if(name.endsWith('.xlsx')) return {label:'Graph workbook',contains:'Original graph export from the search engine.',group:'Tables'};
   const ext = `.${name.split('.').pop()?.toLowerCase() ?? ''}`;
   return (
@@ -132,13 +132,6 @@ function compact(n: number | null | undefined): string {
   return n.toLocaleString();
 }
 
-function gradeTone(grade: string): string {
-  if (grade === 'A' || grade === 'B') return 'text-success';
-  if (grade === 'C' || grade === 'D') return 'text-warning';
-  if (grade === 'F') return 'text-danger';
-  return 'text-fg-muted';
-}
-
 /** One line of a long PubChem statement, without cutting mid-word. */
 function shorten(text: string, max = 220): string {
   const clean = (text || '').trim();
@@ -149,30 +142,6 @@ function shorten(text: string, max = 220): string {
 }
 
 /* ── Shared pieces ───────────────────────────────────────────────────────── */
-
-function Stat({
-  label,
-  value,
-  hint,
-  tone,
-}: {
-  label: string;
-  value: string;
-  hint?: string;
-  tone?: string;
-}) {
-  return (
-    <div className="rounded-lg border border-line bg-surface px-3.5 py-3">
-      <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-fg-subtle">
-        {label}
-      </p>
-      <p className={cx('mt-1 text-[22px] font-semibold leading-tight tabular-nums', tone ?? 'text-fg')}>
-        {value}
-      </p>
-      {hint && <p className="mt-0.5 text-[11px] leading-snug text-fg-muted">{hint}</p>}
-    </div>
-  );
-}
 
 function SectionHead({
   title,
@@ -407,14 +376,8 @@ function evidenceWord(n: number | undefined | null): string {
 function familyLine(families: DecisionIntel['feasibility']['families']): string | null {
   if (!families) return null;
   const parts: string[] = [];
-  if (families.binding?.n) {
-    parts.push(`Binding: ${families.binding.n}, median ${families.binding.median}`);
-  }
-  if (families.functional?.n) {
-    parts.push(
-      `Functional: ${families.functional.n}, median ${families.functional.median}`
-    );
-  }
+  if(families.binding?.n) parts.push('Binding: '+families.binding.n);
+  if(families.functional?.n) parts.push('Functional: '+families.functional.n);
   if(families['cell-based']?.n) parts.push('Cell-based responses: '+families['cell-based'].n);
   if(families.other?.n) parts.push('Other or unspecified: '+families.other.n);
   return parts.length ? parts.join(' · ') : null;
@@ -433,7 +396,7 @@ function hasPhyschem(props?: PhyschemProps | null): boolean {
   return !!props && PHYSCHEM_FIELDS.some((f) => (props[f.key] ?? '').trim() !== '');
 }
 
-/** One compound with its structure, per-target grades and evidence. */
+/** Expanded compound with its recorded structure and target coverage. */
 function CompoundCards({
   compounds,
 }: {
@@ -445,7 +408,6 @@ function CompoundCards({
     <div className="mt-3">
       <ul className="space-y-2.5">
       {shown.map((c) => {
-        const best = c.targets?.[0];
         return (
           <li
             key={c.uid}
@@ -468,34 +430,16 @@ function CompoundCards({
                   <span className="min-w-0 break-words text-xs font-medium text-fg">
                     {c.name}
                   </span>
-                  <span className="shrink-0 tabular-nums text-[11px] text-fg-muted">
-                    median pChEMBL{' '}
-                    <span className="font-semibold text-fg">
-                      {c.potency_score.toFixed(2)}
-                    </span>
-                  </span>
+                  <code className="text-xs">{c.uid}</code>
                 </div>
                 <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-fg-subtle">
-                  <span
-                    className={cx(
-                      'inline-flex h-4 w-4 items-center justify-center rounded text-[10px] font-semibold',
-                      c.grade === 'A' || c.grade === 'B'
-                        ? 'bg-success-soft text-success'
-                        : c.grade === 'C' || c.grade === 'D'
-                          ? 'bg-warning-soft text-warning'
-                          : 'bg-danger-soft text-danger'
-                    )}
-                  >
-                    {c.grade}
-                  </span>
-                  <span>{c.label}</span>
                   {c.low != null && c.high != null && (
                     <span className="tabular-nums">
                       range {c.low.toFixed(2)}–{c.high.toFixed(2)}
                     </span>
                   )}
                   <span>
-                    {evidenceWord(c.evidence_count ?? c.datapoints)}
+                    {evidenceWord(c.datapoints)}
                     {c.target_count && c.target_count > 1
                       ? ` · ${c.target_count} targets`
                       : ''}
@@ -522,40 +466,19 @@ function CompoundCards({
 
                 {c.targets && c.targets.length > 0 && (
                   <ul className="mt-2 space-y-1">
-                    {c.targets.slice(0, 3).map((t) => (
+                    {c.targets.map((t) => (
                       <li
                         key={t.uid}
                         className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 text-[11px]"
                       >
-                        <span className="truncate text-fg-muted" title={t.name}>
-                          {t.name}
-                        </span>
-                        <span className="tabular-nums text-fg-muted">
-                          {t.median.toFixed(2)}
-                          <span className="text-fg-subtle">
-                            {' '}
-                            · {t.evidence_count} meas.{' '}
-                          </span>
-                          <span className={cx('font-semibold', gradeTone(t.grade))}>
-                            {t.grade}
-                          </span>
-                        </span>
+                        <span>{t.name} · {t.uid}</span>
+                        <span>{evidenceWord(t.datapoints)} · {t.evidence_count} assay IDs</span>
                       </li>
                     ))}
                   </ul>
                 )}
 
-                {c.selectivity_gap != null && (
-                  <p className="mt-1.5 text-[11px] text-fg-muted">
-                    Selectivity: {c.selectivity_gap.toFixed(2)} log units over the next
-                    target (bigger gap means the compound prefers one target).
-                  </p>
-                )}
-                {!best && (
-                  <p className="mt-1.5 text-[11px] text-fg-muted">
-                    Best measured value {c.best_value.toFixed(2)} pChEMBL.
-                  </p>
-                )}
+                {c.smiles&&<p className="mt-2 text-xs">SMILES <code className="break-all">{c.smiles}</code></p>}
                 {(c.chembl_url || c.pubchem_cid) && (
                   <div className="mt-1.5 flex flex-wrap gap-2 text-[11px]">
                     {c.chembl_url && (
@@ -600,7 +523,7 @@ function CompoundCards({
 type VerdictCompound = DecisionIntel['feasibility']['compounds'][number];
 type CompoundSortKey =
   | 'name'
-  | 'grade'
+  | 'assays'
   | 'median'
   | 'low'
   | 'evidence'
@@ -637,16 +560,16 @@ const COMPOUND_COLUMNS: CompoundColumn[] = [
     ),
   },
   {
-    key: 'grade',
-    label: 'Grade',
-    sortValue: (c) => c.grade,
-    render: (c) => <span className={cx('font-semibold', gradeTone(c.grade))}>{c.grade}</span>,
+    key: 'assays',
+    label: 'Known assay IDs',
+    sortValue: (c) => c.evidence_count ?? null,
+    render: (c) => c.evidence_count ?? '—',
   },
   {
     key: 'median',
     label: 'Median pChEMBL',
     sortValue: (c) => c.potency_score,
-    render: (c) => c.potency_score.toFixed(2),
+    render: (c) => c.potency_score?.toFixed(2) ?? '—',
   },
   {
     key: 'low',
@@ -658,8 +581,8 @@ const COMPOUND_COLUMNS: CompoundColumn[] = [
   {
     key: 'evidence',
     label: 'Measurements',
-    sortValue: (c) => c.evidence_count ?? c.datapoints,
-    render: (c) => c.evidence_count ?? c.datapoints,
+    sortValue: (c) => c.datapoints,
+    render: (c) => c.datapoints,
   },
   {
     key: 'targets',
@@ -720,6 +643,8 @@ function CompoundTable({ intel, loading }: { intel: DecisionIntel; loading: bool
   const [detail, inspect] = useState('');
   const [sortKey, setSortKey] = useState<CompoundSortKey>('name');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const [properties,showProperties] = useState(false);
+  const columns = properties ? COMPOUND_COLUMNS : COMPOUND_COLUMNS.slice(0,6);
 
   const rows = useMemo(() => {
     const column = COMPOUND_COLUMNS.find((c) => c.key === sortKey) ?? COMPOUND_COLUMNS[2];
@@ -774,9 +699,13 @@ function CompoundTable({ intel, loading }: { intel: DecisionIntel; loading: bool
     <>
       <button type="button" className="text-sm font-semibold text-accent underline disabled:opacity-50"
         disabled={loading || saving || !rows.length || rows.length>1048575} onClick={exportView}>
-        {saving ? 'Preparing Excel…' : 'Download filtered results (.xlsx)'} · {rows.length} rows
+        {saving ? 'Preparing Excel…' : 'Filtered compounds ('+rows.length+') · Excel'}
       </button>
-      <span className="ml-2 text-xs text-fg-muted">Overview only · all scored rows matching target and minimum pChEMBL, in table order</span>
+      <label className="ml-3 text-sm"><input type="checkbox" checked={properties} onChange={e=>{
+        showProperties(e.target.checked);
+        if(!e.target.checked&&COMPOUND_COLUMNS.slice(6).some(c=>c.key===sortKey)){setSortKey('name');setSortDir('asc');setLimit(100)}
+      }}/> Property columns</label>
+      {rows.length>1048575&&<p role="alert">Narrow the compound list to 1,048,575 rows or fewer for Excel.</p>}
       {message && <p role="alert">{message}</p>}
       <div
         className="mt-2 overflow-x-auto rounded-lg border border-line bg-surface"
@@ -784,17 +713,17 @@ function CompoundTable({ intel, loading }: { intel: DecisionIntel; loading: bool
         role="region"
         aria-label="Compound table"
       >
-        <table className="w-full min-w-[900px] border-collapse text-left text-[11px]">
+        <table className={cx("w-full border-collapse text-left text-xs",properties?'min-w-[900px]':'min-w-[620px]')}>
           <thead>
             <tr className="border-b border-line bg-surface-2 text-[10px] text-fg-subtle">
-              {COMPOUND_COLUMNS.map((col) => {
+              {columns.map((col) => {
                 const active = col.key === sortKey;
                 const ariaSort: 'ascending' | 'descending' | 'none' = active
                   ? sortDir === 'asc'
                     ? 'ascending'
                     : 'descending'
                   : 'none';
-                const rightAligned = col.key !== 'name' && col.key !== 'grade';
+                const rightAligned = col.key !== 'name';
                 const pinned = col.key === 'name';
                 return (
                   <th
@@ -832,8 +761,8 @@ function CompoundTable({ intel, loading }: { intel: DecisionIntel; loading: bool
           <tbody>
             {rows.slice(0, limit).map((c) => (
               <tr key={c.uid} className="border-b border-line last:border-b-0">
-                {COMPOUND_COLUMNS.map((col) => {
-                  const rightAligned = col.key !== 'name' && col.key !== 'grade';
+                {columns.map((col) => {
+                  const rightAligned = col.key !== 'name';
                   const pinned = col.key === 'name';
                   return (
                     <td
@@ -859,63 +788,22 @@ function CompoundTable({ intel, loading }: { intel: DecisionIntel; loading: bool
         <button className="text-sm text-accent" onClick={()=>inspect('')}>Close compound details</button>
         <CompoundCards compounds={compounds.filter(c=>c.uid===detail)}/>
       </section>}
-      <p className="mt-1.5 text-[11px] text-fg-subtle">
-        Scroll the table sideways to see every column. The compound name stays in
-        view.
-      </p>
+      <p className="mt-2 text-xs text-fg-muted">Select a compound for its structure and properties. Excel includes all matching scored rows in table order with property columns. A dash means unavailable or no comparable summary.</p>
     </>
   );
 }
 
-/** Per-target grade summary: what each target in scope contributes. */
-function TargetGrades({ targets }: { targets: NonNullable<DecisionIntel['feasibility']['targets']> }) {
-  if (targets.length === 0) return null;
-  return (
-    <div className="mt-2 overflow-x-auto rounded-lg border border-line bg-surface">
-      <table className="w-full min-w-[560px] border-collapse text-left text-[11px]">
-        <thead>
-          <tr className="border-b border-line bg-surface-2 text-[10px] uppercase tracking-[0.06em] text-fg-subtle">
-            <th scope="col" className="px-3 py-2 font-semibold">Target</th>
-            <th scope="col" className="px-3 py-2 text-right font-semibold">Grade</th>
-            <th scope="col" className="px-3 py-2 text-right font-semibold">Median pChEMBL</th>
-            <th scope="col" className="px-3 py-2 text-right font-semibold">Range</th>
-            <th scope="col" className="px-3 py-2 text-right font-semibold">Measurements</th>
-            <th scope="col" className="px-3 py-2 text-right font-semibold">Compounds</th>
-          </tr>
-        </thead>
-        <tbody>
-          {targets.map((t) => {
-            const fam = familyLine(t.families);
-            return (
-              <tr key={t.uid} className="border-b border-line last:border-b-0">
-                <td className="px-3 py-2 align-top">
-                  <span className="text-fg">{t.name}</span>
-                  {fam && (
-                    <p className="mt-0.5 text-[10px] leading-snug text-fg-subtle">{fam}</p>
-                  )}
-                </td>
-                <td className={cx('px-3 py-2 text-right align-top font-semibold', gradeTone(t.grade))}>
-                  {t.grade}
-                </td>
-                <td className="px-3 py-2 text-right align-top tabular-nums text-fg-muted">
-                  {t.median.toFixed(2)}
-                </td>
-                <td className="whitespace-nowrap px-3 py-2 text-right align-top tabular-nums text-fg-muted">
-                  {t.low.toFixed(2)}–{t.high.toFixed(2)}
-                </td>
-                <td className="px-3 py-2 text-right align-top tabular-nums text-fg-muted">
-                  {t.evidence_count}
-                </td>
-                <td className="px-3 py-2 text-right align-top tabular-nums text-fg-muted">
-                  {t.compound_count ?? '—'}
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
-  );
+function TargetCoverage({intel}:{intel:DecisionIntel}) {
+  const groups=intel.feasibility.targets;
+  if(!groups?.length)return null;
+  return <details className="methodFold">
+    <summary>Measurements by target ({groups.length})</summary>
+    <ul className="divide-y divide-line">{groups.map(t=><li className="py-2 text-sm" key={t.uid}>
+      <b>{t.name}</b> · {t.uid} · {intel.targets.find(x=>x.uid===t.uid)?.organism||'Species unknown'}
+      <p>{evidenceWord(t.datapoints)} · {t.evidence_count} known assay IDs · {t.missing_assay_ids} rows without assay ID</p>
+      <p className="text-fg-muted">{familyLine(t.families)}</p>
+    </li>)}</ul>
+  </details>
 }
 
 function Overview({
@@ -924,7 +812,7 @@ function Overview({
   loading,
   error,
   onRetry,
-  onShowPatents,
+  onShowPatents, onEvidence,
 }: {
   intel: DecisionIntel | null;
   patents: SearchPatents | null;
@@ -932,12 +820,13 @@ function Overview({
   error: string | null;
   onRetry: () => void;
   onShowPatents: () => void;
+  onEvidence: () => void;
 }) {
   if (loading && !intel) {
     return (
       <div className="flex items-center gap-2 py-10 text-xs text-fg-subtle">
         <SpinnerIcon className="h-3.5 w-3.5 animate-spin-slow" />
-        Computing the verdict from this graph…
+        Reading the saved graph…
       </div>
     );
   }
@@ -947,7 +836,7 @@ function Overview({
       <div className="space-y-3 py-2">
         <p className={note('warning')}>
           {error ??
-            'The verdict could not be computed for this search. The exported data is unaffected.'}
+            'Overview unavailable. Your saved exports are unchanged.'}
         </p>
         <button
           type="button"
@@ -960,177 +849,29 @@ function Overview({
     );
   }
 
-  const patentCount = patents?.patent_count ?? intel.dark_literature.patent_count;
-
+  const f=intel.feasibility;
+  const preview=intel.moa.potency_edges;
+  const patentCount=intel.scope.patent_uids.length;
   return (
     <div className="space-y-4">
-      <div className="grid gap-2.5 sm:grid-cols-3">
-        <div className="rounded-lg border border-line bg-surface px-3.5 py-3">
-          <p className="text-xs text-fg-muted">Compounds with numeric measurements</p>
-          <p className="mt-1 text-2xl font-semibold">{intel.feasibility.scored_compounds}</p>
-          <p className="mt-2 text-xs text-fg-muted">Compare one target, organism, assay and endpoint in Evidence. Summary values can mix conditions. Older runs may infer assay type from the endpoint.</p>
-        </div>
-        <div className="rounded-lg border border-line bg-surface px-3.5 py-3">
-          <p className="text-xs text-fg-muted">Patent documents in scope</p>
-          <p className="mt-1 text-2xl font-semibold">{intel.ip.patents.length}</p>
-          <p className="mt-2 text-xs text-fg-muted">{intel.ip.reason}</p>
-        </div>
-        <div className="rounded-lg border border-line bg-surface px-3.5 py-3">
-          <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-fg-subtle">
-            Prior-art overlap
-          </p>
-          <p className="mt-1 text-2xl font-semibold leading-none text-fg">
-            {intel.dark_literature.overlap_signals}
-          </p>
-          <p className="mt-1.5 text-[11px] leading-snug text-fg-muted">
-            {intel.dark_literature.compounds_with_patents} compound
-            {intel.dark_literature.compounds_with_patents === 1 ? '' : 's'} across{' '}
-            {patentCount} patent record{patentCount === 1 ? '' : 's'}
-            {patents && patents.patent_count > 0 && (
-              <>
-                {' · '}
-                <button
-                  type="button"
-                  onClick={onShowPatents}
-                  className="font-medium text-accent hover:underline"
-                >
-                  View patents
-                </button>
-              </>
-            )}
-          </p>
-        </div>
+      <SectionHead title="Compounds in scope" detail={f.scored_compounds+' with a log activity value · '+f.bounds_only+' with bounds only'}
+        action={<button className="btnSecondary text-sm font-semibold text-accent underline" onClick={onEvidence}>Review assay evidence</button>}/>
+      {f.scored_compounds>0 ? <CompoundTable intel={intel} loading={loading}/> :
+        <p role="status" className="text-sm">{f.note} {intel.filter.target||intel.filter.min_pchembl!=null?'Try clearing the graph filters.':''}</p>}
+      <p className="text-sm text-fg-muted">{evidenceWord(f.affinity_datapoints)} on the log scale · {f.evidence_count??0} known assay IDs · {f.missing_assay_ids} rows without an assay ID</p>
+      <TargetCoverage intel={intel}/>
+      {!!preview.length&&<details className="methodFold">
+        <summary>Measured activities · preview {preview.length} of {intel.moa.activity_count}</summary>
+        <p>Source order. Activity alone does not establish mechanism or target preference.</p>
+        <ul className="divide-y divide-line">{preview.map((r,i)=><li key={i} className="py-2">
+          {r.compound} → {r.target} · {r.organism||'Species unknown'} · {r.family} · {r.assay_id||'Assay unknown'} · {r.activity_type||'Endpoint unknown'} {r.qualifier} {r.value||'—'} {r.units} · log value {r.pchembl} · {r.source||'Provider unknown'} {r.record_id}
+        </li>)}</ul>
+      </details>}
+      <div className="flex flex-wrap gap-4 text-sm">
+        <span>{intel.moa.structure_count} unique PDB IDs</span><span>{intel.moa.publications} publication links</span>
+        <button onClick={onShowPatents} className="text-accent underline">{patents?patentCount+' patent records in scope':'Check patent coverage'}</button>
       </div>
-
-      <div className="rounded-lg border border-line bg-surface-2 p-3.5">
-        <SectionHead
-          title="Compounds in scope"
-          detail="Descriptive summaries only. A median or letter grade across assays cannot establish relative potency."
-        />
-        {intel.feasibility.compounds.length ? <>
-          <p className="my-2 text-xs text-fg-muted">Select a name for structure and properties. Summary grades are descriptive. Check assay comparability in Evidence.</p>
-          <CompoundTable intel={intel} loading={loading} />
-        </> : <><button disabled>Download filtered results (.xlsx) · 0 rows</button><p className="text-sm">0 matching scored compounds. {intel.feasibility.note}</p></>}
-      </div>
-
-      {intel.feasibility.targets && intel.feasibility.targets.length > 0 && (
-        <div className="rounded-lg border border-line bg-surface-2 p-3.5">
-          <SectionHead
-            title="By target"
-            detail="Median pChEMBL for each target in scope. Mirror sources count once per assay ID."
-          />
-          <TargetGrades targets={intel.feasibility.targets} />
-        </div>
-      )}
-
-      <div className="rounded-lg border border-line bg-surface-2 p-3.5">
-        <SectionHead
-          title="Mechanism of action"
-          detail="The evidence blocks behind the strongest relationships"
-        />
-        {intel.moa.targets.length > 0 ? (
-          <ul className="mt-2 space-y-1.5">
-            {intel.moa.targets.slice(0, 4).map((t) => (
-              <li key={t.uid ?? t.name} className="text-xs leading-relaxed text-fg-muted">
-                <span className="font-medium text-fg">{t.best.compound}</span>
-                <span aria-hidden className="mx-1 text-accent">
-                  →
-                </span>
-                <span className="text-fg">{t.name}</span>
-                <span className="text-fg-subtle">
-                  {' '}
-                  · {t.best.activity_type || 'measurement'}
-                  {t.best.family ? ` (${t.best.family})` : ''}
-                  {t.best.value && t.best.units ? ` ${t.best.value} ${t.best.units}` : ''} ·{' '}
-                  {t.count} record{t.count === 1 ? '' : 's'}
-                </span>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="mt-2 text-xs text-fg-muted">
-            No target-level mechanism could be assembled from this graph. This needs a compound → target edge with a quantitative activity value.
-          </p>
-        )}
-      </div>
-
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-        <Stat
-          label="Toxicity on record"
-          value={compact(intel.toxicity.statement_count)}
-          hint={`${intel.toxicity.compound_count} compound${intel.toxicity.compound_count === 1 ? '' : 's'}`}
-        />
-        <Stat
-          label="MoA targets"
-          value={compact(intel.moa.targets.length)}
-          hint={`${intel.moa.potency_edges.length} potency edges`}
-        />
-        <Stat
-          label="PDB structures"
-          value={compact(intel.moa.structures.length)}
-          hint="Experimental structures in the graph"
-        />
-        <Stat
-          label="Publications"
-          value={compact(intel.moa.publications)}
-          hint="Linked literature records"
-        />
-      </div>
-
-      <details className="rounded-lg border border-line bg-surface-2 px-3.5 py-2.5 text-xs text-fg-muted">
-        <summary className="flex cursor-pointer select-none items-center justify-between gap-2 font-medium text-fg-muted hover:text-fg">
-          What this verdict does and does not assess
-          <ChevronIcon className="h-4 w-4 shrink-0" />
-        </summary>
-        <ul className="mt-2 list-disc space-y-1 pl-4 leading-relaxed">
-          <li>{intel.feasibility.note}</li>
-          <li>{intel.ip.caveat}</li>
-          {intel.ip.scope && (
-            <li>
-              {intel.ip.scope}
-              {intel.ip.assessed_at && ` Assessed ${intel.ip.assessed_at}.`}
-            </li>
-          )}
-          <li>{intel.dark_literature.caveat}</li>
-          <li>{intel.toxicity.caveat}</li>
-          {intel.not_assessed.map((n) => (
-            <li key={n}>{n}</li>
-          ))}
-        </ul>
-      </details>
-
-      {intel.provenance && (
-        <details className="rounded-lg border border-line bg-surface-2 px-3.5 py-2.5 text-xs text-fg-muted">
-          <summary className="flex cursor-pointer select-none items-center justify-between gap-2 font-medium text-fg-muted hover:text-fg">
-            What this export contains
-            <ChevronIcon className="h-4 w-4 shrink-0" />
-          </summary>
-          <div className="mt-2 space-y-2 leading-relaxed">
-            <p>
-              {intel.provenance.node_types
-                .slice(0, 8)
-                .map((n) => `${n.type} ${n.count}`)
-                .join(' · ')}
-            </p>
-            <p>
-              {intel.provenance.edge_types
-                .slice(0, 8)
-                .map((n) => `${n.type} ${n.count}`)
-                .join(' · ')}
-            </p>
-            {intel.provenance.sources.length > 0 && (
-              <p>
-                Sources on edges:{' '}
-                {intel.provenance.sources
-                  .slice(0, 8)
-                  .map((s) => `${s.source} ${s.count}`)
-                  .join(' · ')}
-              </p>
-            )}
-            <p className="text-fg-subtle">{intel.provenance.note}</p>
-          </div>
-        </details>
-      )}
+      <SupportingEvidence intel={intel}/>
     </div>
   );
 }
@@ -1160,7 +901,7 @@ function Patents({
   if (patents.patent_count === 0) {
     return (
       <div className="rounded-lg border border-line bg-surface-2 px-4 py-5">
-        <p className="text-sm font-medium text-fg">No patent records were retrieved</p>
+        <p className="text-sm font-medium text-fg">0 patent records in this run · source status unknown</p>
         <p className="mt-1.5 max-w-prose text-xs leading-relaxed text-fg-muted">
           Patent coverage comes from compound cross-references, so a query with
           none returns none — that is not evidence that no patent exists. Try a
@@ -1283,7 +1024,7 @@ function Patents({
       {patents.truncated && (
         <p className="text-[11px] leading-relaxed text-fg-subtle">
           Showing the newest {patents.patents.length} of {patents.patent_count} — the
-          workbook&apos;s “Patents &amp; Patented Molecules” sheet lists every one.
+          see the full workbook’s Patents sheet for the run.
         </p>
       )}
     </div>
@@ -1303,43 +1044,14 @@ function SupportingEvidence({ intel }: { intel: DecisionIntel | null }) {
 
   return (
     <div className="space-y-4">
-      <div className="rounded-lg border border-line bg-surface-2 p-3.5">
-        <SectionHead
-          title="Prior art and novelty"
-          detail={intel.dark_literature.reading}
-        />
-        {intel.dark_literature.compounds.length > 0 ? (
-          <ul className="mt-2 divide-y divide-line">
-            {intel.dark_literature.compounds.map((c) => (
-              <li key={c.uid} className="flex items-baseline justify-between gap-3 py-1.5 text-xs">
-                <span className="min-w-0 truncate text-fg">{c.name}</span>
-                <span className="shrink-0 tabular-nums text-fg-muted">
-                  {c.patent_count} patent{c.patent_count === 1 ? '' : 's'}
-                </span>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="mt-2 text-xs text-fg-muted">
-            No compound in this graph is linked to a patent record.
-          </p>
-        )}
-      </div>
 
-      <div className="rounded-lg border border-line bg-surface-2 p-3.5">
+      {statements.length?<details className="methodFold"><summary>Toxicity statements in scope ({statements.length})</summary>
         <SectionHead
-          title="Toxicity on record"
-          detail={
-            intel.toxicity.statement_count > 0
-              ? `${intel.toxicity.statement_count} statement${
-                  intel.toxicity.statement_count === 1 ? '' : 's'
-                } quoted from PubChem's Toxicity sections`
-              : intel.toxicity.reading
-          }
+          title="Reported statements" detail={intel.toxicity.caveat}
         />
         {statements.length > 0 ? (
           <ul className="mt-2 space-y-2">
-            {statements.slice(0, 8).map((s) => (
+            {statements.map((s) => (
               <li key={s.uid} className="text-xs leading-relaxed text-fg-muted">
                 <span className="font-medium text-fg">{s.compound}</span>{' '}
                 <span className="rounded border border-line bg-surface px-1 py-0.5 text-[10px] font-medium uppercase tracking-wide text-fg-subtle">
@@ -1356,12 +1068,9 @@ function SupportingEvidence({ intel }: { intel: DecisionIntel | null }) {
         ) : (
           <p className="mt-2 text-xs text-fg-muted">{intel.toxicity.caveat}</p>
         )}
-      </div>
-
-      <div className="rounded-lg border border-line bg-surface-2 p-3.5">
-        <SectionHead
-          title="Sourcing"
-          detail={`Checked against ${intel.vendors.registry}`}
+      </details>:<p className="text-sm text-fg-muted">No toxicity statements retrieved in scope. Safety remains unknown.</p>}
+      {intel.vendors.compounds.some(v=>v.vendors_url)&&<details className="methodFold"><summary>Look up suppliers in PubChem</summary>
+        <SectionHead title="External registry links" detail="Availability has not been checked."
         />
         {intel.vendors.compounds.length > 0 ? (
           <ul className="mt-2 divide-y divide-line">
@@ -1386,9 +1095,9 @@ function SupportingEvidence({ intel }: { intel: DecisionIntel | null }) {
             ))}
           </ul>
         ) : (
-          <p className="mt-2 text-xs text-fg-muted">{intel.vendors.note}</p>
+          <p>No registry identifiers in scope.</p>
         )}
-      </div>
+      </details>}
     </div>
   );
 }
@@ -1405,10 +1114,8 @@ function Files({ search }: Props) {
   return (
     <div className="space-y-4">
       {grouped.map(({ group, files: groupFiles }) => (
-        <section key={group}>
-          <h3 className="text-[11px] font-semibold uppercase tracking-[0.07em] text-fg-subtle">
-            {group}
-          </h3>
+        <details key={group} open={group==='Tables'}>
+          <summary className="cursor-pointer text-sm font-semibold text-fg-muted">{group} ({groupFiles.length})</summary>
           <div className="mt-2 grid gap-2 sm:grid-cols-2">
             {groupFiles.map((file) => {
               const info = infoFor(file.name);
@@ -1445,7 +1152,7 @@ function Files({ search }: Props) {
               );
             })}
           </div>
-        </section>
+        </details>
       ))}
 
       <CloudArchive search={search} />
@@ -1453,9 +1160,8 @@ function Files({ search }: Props) {
       <p className="flex items-start gap-2 rounded-lg border border-line bg-surface-2 px-3 py-2.5 text-[11px] leading-relaxed text-fg-muted">
         <AlertIcon className="mt-px h-3.5 w-3.5 shrink-0 text-fg-subtle" />
         <span>
-          {search.storage
-            ? 'Individual files are temporary — the server deletes them 24 hours after the search completes. The archive above is kept.'
-            : 'Exports are temporary. The server deletes generated files 24 hours after the search completes, so download anything you want to keep.'}
+          Download local files promptly. Default retention is 24 hours. Storage pressure can shorten it.
+          {search.storage&&' Check the archive above for a separate copy.'}
         </span>
       </p>
     </div>
@@ -1468,11 +1174,11 @@ type TabId = 'structures' | 'pathways' | 'overview' | 'network' | 'patents' | 'e
 
 const TABS: { id: TabId; label: string }[] = [
   { id: 'overview', label: 'Overview' },
-  { id: 'structures', label: 'Structures' },
+  { id: 'evidence', label: 'Evidence' },
   { id: 'network', label: 'Network' },
+  { id: 'structures', label: 'Structures' },
   { id: 'pathways', label: 'Pathways' },
   { id: 'patents', label: 'Patents' },
-  { id: 'evidence', label: 'Evidence' },
   { id: 'files', label: 'Files' },
 ];
 
@@ -1486,21 +1192,25 @@ const MIN_PCHEMBL_OPTIONS: { value: number | null; label: string }[] = [
   { value: 9, label: '≥ 9 (1 nM)' },
 ];
 
-function SourceCoverage({id}:{id:string}){
+function RunDetails({id,signed,children}:{id:string;signed:boolean;children:React.ReactNode}){
+  const [opened,open]=useState(false);
   const [sources,set]=useState<string[]>();
   useEffect(()=>{
     let active=true;
+    if (!signed) return;
     set(undefined);
     authHeaders().then(headers=>fetch('/api/search/'+id+'/coverage',{headers,cache:'no-store'}))
       .then(r=>r.ok?r.json():[]).then(d=>{if(active)set(d)}).catch(()=>{if(active)set([])});
     return ()=>{active=false};
-  },[id]);
+  },[id,signed]);
   const skipped = sources?.filter(x => x.endsWith('| not queried')) ?? [];
   const outcomes = sources?.filter(x => !x.endsWith('| not queried'));
-  const partial=sources?.some(x=>/partial|incomplete|unavailable|timeout|failed|interrupted/i.test(x));
-  return <details className="text-xs text-fg-muted"><summary className="cursor-pointer font-semibold">
-    Source coverage · {sources===undefined?'Checking…':!sources.length?'Unknown':partial?'Partial · inspect warnings':'Inspect retrieved records'}</summary>
-    <p>Connector outcomes by hop when recorded. Multiple queries can give different outcomes for one source. Missing statuses are unknown. For partial results, inspect Run details and save your receipt. Check the source directly or retry with an exact ID. A new search uses a credit.</p>
+  const partial=outcomes?.some(x=>/partial|incomplete|unavailable|timeout|failed|interrupted|error/i.test(x));
+  const unknown=!outcomes?.length||outcomes.some(x=>/unknown/i.test(x));
+  return <details onToggle={e=>{if(e.currentTarget.open)open(true)}} className="text-xs text-fg-muted">
+    <summary className="cursor-pointer font-semibold py-1">Run details · {signed?
+      <span className={partial?'text-warning':''}>Source coverage · {sources===undefined?'Checking…':partial?'Partial · inspect warnings':unknown?'Unknown':'View outcomes'}</span>:'Files and diagnostics'}</summary>
+    {signed&&<><p>Outcomes by hop. Missing statuses are unknown. Check the source before interpreting gaps. Repeating a search uses a credit.</p>
     <ul className="my-2 space-y-1">{outcomes?.map(x => <li key={x}>{x}</li>)}</ul>
     {skipped.length > 0 && (
       <details>
@@ -1508,13 +1218,17 @@ function SourceCoverage({id}:{id:string}){
         <ul>{skipped.map(x => <li key={x}>{x}</li>)}</ul>
       </details>
     )}
+    {opened&&<RunRecord id={id}/>}</>}
+    {children}
   </details>
 }
 
-export default function ResultsView({ search, task, signed }: Props & {task:string;signed:boolean}) {
+export default function ResultsView({search,task,signed,children}:Props & {task:string;signed:boolean;children?:React.ReactNode}) {
+  const initialTask=useRef(task);
   const tabs = TABS.filter(t=>signed || !['structures','pathways'].includes(t.id));
   useEffect(()=>{
-    if(location.search.includes('target=') || location.search.includes('min_pchembl=')) return;
+    if(initialTask.current===task && (location.search.includes('target=') || location.search.includes('min_pchembl='))) return;
+    initialTask.current='';
     setTab(task==='Find patents'?'patents':task==='Explore pathways'&&signed?'pathways':task==='Build QSAR dataset'||task==='Find molecules'?'evidence':'overview');
   },[task,signed]);
   const [tab, setTab] = useState<TabId>('overview');
@@ -1595,7 +1309,7 @@ export default function ResultsView({ search, task, signed }: Props & {task:stri
         throw new Error(
           (typeof body?.detail === 'string' && body.detail) ||
             body?.detail?.message ||
-            'Could not compute the verdict for this search.'
+            'Could not load the overview for this search.'
         );
       }
       const next = body as DecisionIntel;
@@ -1610,7 +1324,7 @@ export default function ResultsView({ search, task, signed }: Props & {task:stri
       // Do not leave the previous filter's verdict on screen under the new
       // controls: show the failure and offer a retry instead.
       setIntel(null);
-      setIntelError(err?.message || 'Could not compute the verdict for this search.');
+      setIntelError(err?.message || 'Could not load the overview for this search.');
     } finally {
       if (req === intelReqRef.current) setIntelBusy(false);
     }
@@ -1642,18 +1356,8 @@ export default function ResultsView({ search, task, signed }: Props & {task:stri
     };
   }, [search.search_id,attempt]);
 
-  const counts = useMemo(
-    () => ({
-      entities: intel?.node_count ?? null,
-      edges: intel?.edge_count ?? null,
-      files: files.length,
-      patents: patents?.patent_count ?? intel?.dark_literature.patent_count ?? null,
-    }),
-    [intel, patents, files.length]
-  );
 
   const tabCount: Partial<Record<TabId, number>> = {
-    network: intel?.node_count,
     patents: patents?.patent_count,
     files: files.length,
   };
@@ -1661,44 +1365,35 @@ export default function ResultsView({ search, task, signed }: Props & {task:stri
   return (
     <section className="panel overflow-hidden">
       {/* Result header */}
-      <div className="border-b border-line px-5 py-4">
+      <div className="border-b border-line px-3 py-3 sm:px-5">
         <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-md border border-success-line bg-success-soft px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-success">
-                <CheckIcon className="h-3 w-3" />
-                {!restored&&search.error?"Partial":"Completed"}
+              <h2 className="min-w-0 break-words text-lg font-semibold text-fg">{search.query}</h2>
+              <span className="rounded-md bg-surface-2 px-2 py-1 text-xs font-semibold">
+                {!restored&&search.error?'Partial run':'Run completed'}
               </span>
-              <h2 className="min-w-0 truncate text-base font-semibold text-fg" title={search.query}>
-                {search.query}
-              </h2>
             </div>
-            <p className="mt-1 text-xs text-fg-subtle">
-              {search.hops}-hop expansion
-              {search.elapsed_seconds != null &&
-                ` · ${search.elapsed_seconds.toFixed(1)}s`}
-
-              <span className="ml-2 hidden font-mono text-[10px] text-fg-subtle sm:inline">
-                {search.search_id}
-              </span>
+            <p className="mt-1 text-xs text-fg-muted break-words">
+              <span className="capitalize">{search.query_type}</span> · {search.hops} hops
+              {search.created_at&&' · Started '+new Date(search.created_at).toLocaleString()}
+              {search.elapsed_seconds!=null&&' · '+search.elapsed_seconds.toFixed(1)+'s'} · {search.search_id}
             </p>
             {intel?.query_resolution && intel.query_resolution.length > 0 && (
               <p className="mt-1 text-[11px] leading-relaxed text-fg-muted">
-                Query matched:{' '}
-                {intel.query_resolution
-                  .slice(0, 3)
-                  .map((q) => `${q.name} (${q.type}${q.canonical_id ? `, ${q.canonical_id}` : ''})`)
+                Matched records · {intel.query_resolution
+                  .map(q=>[q.name,q.type,q.canonical_id||q.uid,intel.targets.find(t=>t.uid===q.uid)?.organism].filter(Boolean).join(' · '))
                   .join(' · ')}
               </p>
             )}
           </div>
-          <button
+          {tab!=='network'&&<>          <button
             type="button"
             onClick={() => setTab('network')}
             className="shrink-0 rounded-md border border-accent bg-accent-soft px-2.5 py-1.5 text-xs font-medium text-accent transition-colors hover:bg-surface"
           >
             Explore network
-          </button>
+          </button></>}
         </div>
 
         {files.some(f=>f.name==='enriched_data.xlsx')&&<div className="my-3 flex items-center gap-3"><span className="text-sm font-semibold">Full research workbook</span>
@@ -1711,41 +1406,83 @@ export default function ResultsView({ search, task, signed }: Props & {task:stri
            <p>Local files unavailable or expired. Check Files for a saved archive and History for private shortlists.</p>}
           {recoveryError&&<p role="alert">{recoveryError}</p>}
         </div>}
-        {signed && <SourceCoverage id={search.search_id}/>}
-        {/* KPI strip */}
-        <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
-          <div className="rounded-md border border-line bg-surface-2 px-2.5 py-1.5">
-            <p className="text-[10px] uppercase tracking-wide text-fg-subtle">Entities</p>
-            <p className="text-sm font-semibold tabular-nums text-fg">
-              {counts.entities == null ? '…' : compact(counts.entities)}
-            </p>
-          </div>
-          <div className="rounded-md border border-line bg-surface-2 px-2.5 py-1.5">
-            <p className="text-[10px] uppercase tracking-wide text-fg-subtle">Relationships</p>
-            <p className="text-sm font-semibold tabular-nums text-fg">
-              {counts.edges == null ? '…' : compact(counts.edges)}
-            </p>
-          </div>
-          <div className="rounded-md border border-line bg-surface-2 px-2.5 py-1.5">
-            <p className="text-[10px] uppercase tracking-wide text-fg-subtle">Patents</p>
-            <p className="text-sm font-semibold tabular-nums text-fg">
-              {counts.patents == null ? '…' : compact(counts.patents)}
-            </p>
-          </div>
+        <RunDetails id={search.search_id} signed={signed}>
+          {intel&&<div className="my-3 space-y-2 leading-relaxed">
+            <h3 className="font-semibold">Full graph · before filtering</h3>
+            <p>{intel.provenance.node_types.map(n=>n.type+' '+n.count).join(' · ')}</p>
+            <p>{intel.provenance.edge_types.map(n=>n.type+' '+n.count).join(' · ')}</p>
+            {!!intel.provenance.sources.length&&<p>Recorded sources · {intel.provenance.sources.map(n=>n.source+' '+n.count).join(' · ')}</p>}
+            <p>{intel.provenance.note}</p>
+            <p>Log activity summaries require one compound, target, species, assay and endpoint with compatible context. Isolated values are observations. Distinct assay IDs do not establish independent replication.</p>
+            <ul>{intel.not_assessed.map(n=><li key={n}>{n}</li>)}</ul>
+          </div>}
+          {children}
+        </RunDetails>
+      </div>
 
-        </div>
+      {/* Tabs */}
+      <div
+        role="tablist"
+        aria-label="Result sections"
+        className="flex gap-1 flex-wrap border-b border-line px-3 py-2"
+      >
+        {tabs.map(({ id, label }) => {
+          const active = tab === id;
+          const count = tabCount[id];
+          return (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              tabIndex={active?0:-1}
+              onKeyDown={e=>{
+                const i=tabs.findIndex(t=>t.id===id);
+                const next=({ArrowLeft:i-1,ArrowRight:i+1,Home:0,End:tabs.length-1} as Record<string,number>)[e.key];
+                if(next==null)return;
+                e.preventDefault();
+                const dest=tabs[(next+tabs.length)%tabs.length].id;
+                setTab(dest);document.getElementById('tab-'+dest)?.focus();
+              }}
+              id={`tab-${id}`}
+              aria-selected={active}
+              aria-controls={`panel-${id}`}
+              onClick={() => setTab(id)}
+              className={cx(
+                'inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
+                active
+                  ? 'bg-accent-soft text-accent ring-1 ring-inset ring-accent'
+                  : 'text-fg-muted hover:bg-surface-2 hover:text-fg'
+              )}
+            >
+              {label}
+              {count != null && count > 0 && (
+                <span
+                  className={cx(
+                    'rounded px-1 text-[10px] tabular-nums',
+                    active ? 'bg-surface text-fg-muted' : 'bg-surface-2 text-fg-subtle'
+                  )}
+                >
+                  {compact(count)}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
 
-        {/* Result filters: apply to every tab; the export files stay whole. */}
-        <div className="mt-3 rounded-lg border border-line bg-surface-2 px-3 py-2.5">
+      <div className="px-3 py-3 sm:px-5">
+        {['overview','network','patents'].includes(tab)&&(
+        <div className="mb-3 rounded-lg border border-line bg-surface-2 px-3 py-2.5">
+          <p className="mb-2 text-xs text-fg-muted">Graph filters · Overview, Network and Patents only. Evidence and the full workbook are independent.</p>
           <div className="flex flex-wrap items-end gap-x-3 gap-y-2">
-            <label className="text-[11px] text-fg-subtle">
+            <label className="min-w-0 text-xs text-fg-muted">
               <span className="mb-1 block font-medium uppercase tracking-[0.06em]">
                 {(intel?.targets?.length??0)>1?'Choose target and species':'Target'}
               </span>
               <select
                 value={target}
                 onChange={(e) => setTarget(e.target.value)}
-                className="h-8 max-w-[260px] rounded-md border border-line-strong bg-surface px-2 text-xs text-fg"
+                className="h-8 max-w-full sm:max-w-[260px] rounded-md border border-line-strong bg-surface px-2 text-xs text-fg"
               >
                 <option value="">
                   All targets{intel?.scope ? ` (${intel.scope.compounds_total} compounds)` : ''}
@@ -1753,7 +1490,7 @@ export default function ResultsView({ search, task, signed }: Props & {task:stri
                 {(intel?.targets ?? []).map((o) => (
                   <option key={o.uid} value={o.uid}>
                     {o.name} · {o.uid} · {o.organism || 'species unknown'} — {o.compound_count} compound{o.compound_count === 1 ? '' : 's'}
-                    {o.affinity_count > 0 ? `, ${o.affinity_count} datapoint${o.affinity_count === 1 ? '' : 's'}` : ', no affinity data'}
+                    {o.affinity_count > 0 ? `, ${o.affinity_count} datapoint${o.affinity_count === 1 ? '' : 's'}` : ', no scored data'}
                   </option>
                 ))}
               </select>
@@ -1794,82 +1531,12 @@ export default function ResultsView({ search, task, signed }: Props & {task:stri
               </span>
             )}
           </div>
-          {intel?.scope && (
-            <p className="mt-2 text-[11px] leading-relaxed text-fg-muted">
-              Showing {intel.scope.compounds_shown} of {intel.scope.compounds_total}{' '}
-              compound{intel.scope.compounds_total === 1 ? '' : 's'}
-              {intel.filter.target && intel.scope.target_name
-                ? ` for ${intel.scope.target_name}`
-                : ''}
-              {intel.filter.min_pchembl != null
-                ? ` with pChEMBL ≥ ${intel.filter.min_pchembl}`
-                : ''}
-              {' · '}
-              {intel.scope.edges_shown} of {intel.scope.edges_total} relationships ·{' '}
-              {intel.scope.patent_uids.length} of{' '}
-              {intel.provenance?.node_types.find((n) => n.type === 'Patent')?.count ??
-                patents?.patent_count ??
-                0}{' '}
-              patent records
-              {intel.filter.target || intel.filter.min_pchembl != null
-                ? '. Export files keep the full graph.'
-                : '.'}
-            </p>
-          )}
-        </div>
-      </div>
-
-      {/* Tabs */}
-      <div
-        role="tablist"
-        aria-label="Result sections"
-        className="flex gap-1 overflow-x-auto border-b border-line px-3 py-2"
-      >
-        {tabs.map(({ id, label }) => {
-          const active = tab === id;
-          const count = tabCount[id];
-          return (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              tabIndex={active?0:-1}
-              onKeyDown={e=>{
-                const i=tabs.findIndex(t=>t.id===id);
-                const next=({ArrowLeft:i-1,ArrowRight:i+1,Home:0,End:tabs.length-1} as Record<string,number>)[e.key];
-                if(next==null)return;
-                e.preventDefault();
-                const dest=tabs[(next+tabs.length)%tabs.length].id;
-                setTab(dest);document.getElementById('tab-'+dest)?.focus();
-              }}
-              id={`tab-${id}`}
-              aria-selected={active}
-              aria-controls={`panel-${id}`}
-              onClick={() => setTab(id)}
-              className={cx(
-                'inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
-                active
-                  ? 'bg-surface-3 text-fg'
-                  : 'text-fg-muted hover:bg-surface-2 hover:text-fg'
-              )}
-            >
-              {label}
-              {count != null && count > 0 && (
-                <span
-                  className={cx(
-                    'rounded px-1 text-[10px] tabular-nums',
-                    active ? 'bg-surface text-fg-muted' : 'bg-surface-2 text-fg-subtle'
-                  )}
-                >
-                  {compact(count)}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
-
-      <div className="px-5 py-4">
+          {intel?.scope&&!intelBusy&&<p className="mt-2 text-xs text-fg-muted">
+            {target||minPchembl!=null?
+              `${intel.scope.compounds_shown} of ${intel.scope.compounds_total} linked compounds · ${intel.scope.edges_shown} of ${intel.scope.edges_total} relationships`:
+              `${intel.node_count} entities · ${intel.edge_count} relationships`}
+          </p>}
+        </div>)}
         {tab === 'overview' && (
           <div role="tabpanel" id="panel-overview" aria-labelledby="tab-overview">
             <Overview
@@ -1879,6 +1546,7 @@ export default function ResultsView({ search, task, signed }: Props & {task:stri
               error={intelError}
               onRetry={loadIntel}
               onShowPatents={() => setTab('patents')}
+              onEvidence={() => setTab('evidence')}
             />
           </div>
         )}
@@ -1896,7 +1564,7 @@ export default function ResultsView({ search, task, signed }: Props & {task:stri
 
         {tab === 'patents' && (
           <div role="tabpanel" id="panel-patents" aria-labelledby="tab-patents">
-            {patentError?<div role="alert">{patentError} <button className="underline" onClick={()=>{setPatentError('');retryPatents(attempt+1)}}>Retry patent lookup</button></div>:<Patents
+            {patentError?<div role="alert">{patentError} <button className="underline" onClick={()=>{setPatentError('');retryPatents(attempt+1)}}>Retry patent lookup</button></div>:(target||minPchembl!=null)&&(intelBusy||!intel)?<p role="status">{intelError||'Applying graph filters…'}</p>:<Patents
               patents={patents}
               search={search}
               scopeUids={
@@ -1905,20 +1573,31 @@ export default function ResultsView({ search, task, signed }: Props & {task:stri
                   : null
               }
             />}
+            {!patentError&&!intelBusy&&intel&&patents&&patents.patent_count>0&&intel.dark_literature.compounds.length>0&&
+             <details className="mt-3 text-sm"><summary>Linked compounds · graph scope</summary>
+          <ul className="mt-2 divide-y divide-line">
+            {intel.dark_literature.compounds.map((c) => (
+              <li key={c.uid} className="flex items-baseline justify-between gap-3 py-1.5 text-xs">
+                <span className="min-w-0 truncate text-fg">{c.name}</span>
+                <span className="shrink-0 tabular-nums text-fg-muted">
+                  {c.patent_count} patent{c.patent_count === 1 ? '' : 's'}
+                </span>
+              </li>
+            ))}
+          </ul>
+             </details>}
           </div>
         )}
 
         {signed && tab==='structures' && <div role="tabpanel" id="panel-structures" aria-labelledby="tab-structures"><DiscoveryLab id={search.search_id} query={search.query}/></div>}
         {signed && tab==='pathways' && <div role="tabpanel" id="panel-pathways" aria-labelledby="tab-pathways"><Pathways id={search.search_id}/></div>}
-        {signed && openedEvidence && <div hidden={tab!=='evidence'}><Assays run={search.search_id} cohort={task==='Build QSAR dataset'}/></div>}
-        {tab === 'evidence' && (
-          <div role="tabpanel" id="panel-evidence" aria-labelledby="tab-evidence">
-            <SupportingEvidence intel={intel} />
-          </div>
-        )}
-
+        <div role="tabpanel" id="panel-evidence" aria-labelledby="tab-evidence" hidden={tab!=='evidence'}>
+          {signed?openedEvidence&&<Assays run={search.search_id} cohort={task==='Build QSAR dataset'} overviewTarget={target}/>:<p>Sign in to review measurements on your saved runs.</p>}
+        </div>
         {tab === 'files' && (
           <div role="tabpanel" id="panel-files" aria-labelledby="tab-files">
+            <p className="mb-3 text-sm">Whole run · filters and checks do not change these files. In “Inhibitor Activities”, check Relation Type and Activity Evidence before interpreting a response. Join by the recorded IDs.</p>
+            {signed&&<RunRecord id={search.search_id} receiptOnly/>}
             <Files search={{...search,export_files:files}} />
           </div>
         )}

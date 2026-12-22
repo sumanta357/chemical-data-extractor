@@ -113,6 +113,32 @@ interface Neighbour {
   data: GraphNodeData;
   relation: string;
   value: string;
+  record: number | undefined;
+  family: string | undefined;
+}
+
+// Collapse only parallel records with the same direction and relation.
+// Original edges still drive filters, degree counts, inspection and downloads.
+function connections(edges:SearchGraph['edges']) {
+  const groups=new Map<string,SearchGraph['edges']>();
+  for(const edge of edges){
+    const {source,target,relation}=edge.data;
+    const key=JSON.stringify([source,target,relation]);
+    const group=groups.get(key);
+    if(group)group.push(edge);
+    else groups.set(key,[edge]);
+  }
+  return Array.from(groups.values(),rows=>{
+    if(rows.length===1)return rows[0];
+    const {source,target,relation}=rows[0].data;
+    const counts=new Map<string,number>();
+    for(const row of rows){
+      const key=row.data.family||'unclassified';
+      counts.set(key,(counts.get(key)||0)+1);
+    }
+    const label=relation+' · '+Array.from(counts,([name,n])=>n+' '+name).join(' · ');
+    return {data:{source,target,relation,label,pchembl:null}};
+  });
 }
 
 /** Hide the entity types the reader switched off, and any edge that loses an
@@ -304,6 +330,9 @@ export default function CytoscapeNetwork({
   const [layout, setLayout] = useState<LayoutId>('cose');
   const [hiddenTypes, setHiddenTypes] = useState<Set<string>>(new Set());
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [grouped,group]=useState(true);
+  const [linkLimit,setLinkLimit]=useState(30);
+  useEffect(()=>setLinkLimit(30),[selectedId]);
   const [expanded, setExpanded] = useState(false);
   const [linkState, setLinkState] = useState<'idle' | 'busy' | 'copied' | 'error'>('idle');
   const [fileState, setFileState] = useState<'idle' | 'busy' | 'error'>('idle');
@@ -359,6 +388,8 @@ export default function CytoscapeNetwork({
     setSelectedId(null);
   }, [targetId, minPchembl]);
 
+  const bundles=useMemo(()=>connections(graph?.edges??[]),[graph]);
+  const drawn=grouped?bundles:graph?.edges;
   // ── Type legend, with counts, in the graph's own colours ───────────────
   const types = useMemo(() => {
     if (!graph) return [] as { type: string; count: number; color: string }[];
@@ -414,11 +445,10 @@ export default function CytoscapeNetwork({
           e.data.source === selectedId ? e.data.target : e.data.source;
         const other = byId.get(otherId);
         return other
-          ? { data: other, relation: e.data.relation, value: e.data.label }
+          ? { data:other, relation:e.data.relation, value:e.data.label, record:e.data.record, family:e.data.family }
           : null;
       })
-      .filter((n): n is Neighbour => n !== null)
-      .slice(0, 30);
+      .filter((n): n is Neighbour => n !== null);
   }, [graph, selectedId]);
 
   // ── Build the Cytoscape instance ───────────────────────────────────────
@@ -460,7 +490,7 @@ export default function CytoscapeNetwork({
             degree: degrees.get(node.data.id) ?? 0,
           },
         })),
-        ...graph.edges.map((edge, i) => {
+        ...(drawn??[]).map((edge, i) => {
           const pair = [edge.data.source, edge.data.target].sort().join('|');
           const parallel = parallelCounts.get(pair) ?? 0;
           parallelCounts.set(pair, parallel + 1);
@@ -576,14 +606,14 @@ export default function CytoscapeNetwork({
     // The instance is rebuilt when the data or the chosen layout changes; the
     // type filters are applied without discarding it (below).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [graph, degrees, layout]);
+  }, [graph, degrees, layout, drawn]);
 
   // ── Type filters, applied to the live instance ─────────────────────────
   useEffect(() => {
     const cy = cyRef.current;
     if (!cy) return;
     applyHiddenTypes(cy, hiddenTypes);
-  }, [hiddenTypes, graph]);
+  }, [hiddenTypes, graph, drawn, layout]);
 
   // The container changes size in the expanded view, and Cytoscape keeps its
   // old canvas metrics until it is told; without this the graph is drawn in a
@@ -881,7 +911,10 @@ export default function CytoscapeNetwork({
 
   const body = (
     <div className="space-y-3">
-      {/* Legend / filters */}
+      {bundles.length<graph.edges.length&&<label className="block text-sm">
+        <input type="checkbox" checked={grouped} onChange={e=>group(e.target.checked)}/> Group parallel links · {bundles.length} connections from {graph.edges.length} records
+        <span className="block text-xs text-fg-muted">Hover a connection for counts. Select a node to inspect individual records.</span>
+      </label>}
       <div className="flex flex-wrap items-center gap-1.5">
         {types.map(({ type, count, color }) => {
           const on = !hiddenTypes.has(type);
@@ -1060,10 +1093,10 @@ export default function CytoscapeNetwork({
                 Relationships ({neighbours.length})
               </p>
               <ul className="mt-1.5 max-h-48 space-y-1 overflow-y-auto pr-1">
-                {neighbours.map(({ data, relation, value }, i) => (
-                  <li key={`${data.id}-${i}`} className="flex items-baseline gap-2 text-xs">
-                    <span className="shrink-0 font-mono text-[10px] uppercase text-accent">
-                      {relation}
+                {neighbours.slice(0,linkLimit).map(({ data, relation, value, record, family }, i) => (
+                  <li key={`${data.id}-${i}`} className="flex flex-wrap items-baseline gap-2 text-xs">
+                    <span className="font-mono text-[10px] uppercase text-accent">
+                      {record&&'#'+record+' · '}{relation}{family&&' · '+family}
                     </span>
                     <button
                       type="button"
@@ -1080,6 +1113,7 @@ export default function CytoscapeNetwork({
                   </li>
                 ))}
               </ul>
+              {neighbours.length>linkLimit&&<button type="button" onClick={()=>setLinkLimit(n=>n+30)} className="text-accent underline">Show more relationships · {linkLimit} of {neighbours.length}</button>}
             </div>
           )}
         </div>
@@ -1114,7 +1148,7 @@ export default function CytoscapeNetwork({
               className="inline-flex items-center gap-1 rounded-md border border-line px-2 py-1 text-[11px] font-medium text-fg-muted hover:border-accent hover:text-accent disabled:opacity-55"
             >
               <DownloadIcon className="h-3 w-3" />
-              {fileState === 'busy' ? 'Signing…' : cytoFile.name.endsWith('.cyjs') ? '.cyjs' : '.graphml'}
+              {fileState === 'busy' ? 'Signing…' : cytoFile.name.endsWith('.cyjs') ? 'Download .cyjs' : 'Download .graphml'}
             </button>
             <button
               type="button"

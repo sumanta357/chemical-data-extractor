@@ -113,65 +113,10 @@ export default function SearchForm({ onSearch, isRunning, task }: Props) {
 
   return (
     <form onSubmit={handleSubmit} className="panel p-5">
-      <div className="flex items-baseline justify-between gap-3">
-        <h2 className="text-sm font-semibold text-fg">New search</h2>
-        <span className="text-[11px] text-fg-subtle">
-          {isRunning ? 'A search is running' : 'Ready'}
-        </span>
-      </div>
 
       {/* Reference material, collapsed by default: it explains the two controls
           below rather than being part of running a search. */}
-      <details className="group mt-3 rounded-lg border border-line bg-surface-2">
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-xs font-medium text-fg-muted transition-colors hover:text-fg">
-          How it works, and what a hop is
-          <ChevronIcon className="h-4 w-4 shrink-0 transition-transform group-open:rotate-180" />
-        </summary>
-        <div className="border-t border-line px-3 py-3">
-          <ol className="space-y-2 text-xs leading-relaxed text-fg-muted">
-            <li className="flex gap-2">
-              <span className="font-semibold text-accent">1.</span>
-              <span>
-                Enter a <strong className="font-medium text-fg">protein</strong>{' '}
-                (for example &ldquo;tubulin&rdquo; or &ldquo;EGFR&rdquo;) or a{' '}
-                <strong className="font-medium text-fg">compound</strong> (for
-                example &ldquo;Aspirin&rdquo;).
-              </span>
-            </li>
-            <li className="flex gap-2">
-              <span className="font-semibold text-accent">2.</span>
-              <span>
-                Leave the type on <strong className="font-medium text-fg">Auto</strong>{' '}
-                to let the engine detect it, or set it yourself.
-              </span>
-            </li>
-            <li className="flex gap-2">
-              <span className="font-semibold text-accent">3.</span>
-              <span>
-                Choose an <strong className="font-medium text-fg">expansion depth</strong>{' '}
-                — how many relationship steps to follow.
-              </span>
-            </li>
-            <li className="flex gap-2">
-              <span className="font-semibold text-accent">4.</span>
-              <span>
-                Run the search and watch the live log; download the exports when
-                it finishes.
-              </span>
-            </li>
-          </ol>
-          <dl className="mt-3 space-y-1.5 border-t border-line pt-3">
-            {HOPS.map((h) => (
-              <div key={h} className="flex gap-2.5 text-xs">
-                <dt className="w-14 shrink-0 font-mono text-[11px] font-medium text-accent">
-                  {h}-hop
-                </dt>
-                <dd className="leading-relaxed text-fg-muted">{HOP_NOTES[h]}</dd>
-              </div>
-            ))}
-          </dl>
-        </div>
-      </details>
+      <p className="text-xs leading-5 text-fg-muted">Each hop follows one more layer of links. Coverage varies by source. <a className="text-accent underline" href="/resources/#search-depth" target="_blank" rel="noreferrer">Search guide ↗</a></p>
 
       <div className="mt-5">
         <label htmlFor="search-query" className="label">

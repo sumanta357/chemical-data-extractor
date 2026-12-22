@@ -173,6 +173,35 @@
   .taskBar button { padding: .5rem; font-size: .8rem; }
   .assays select { max-width: 100%; }
 }
+.measurements.assays { padding: 0; border: 0; margin: 0; }
+.measureTitle, .sortMobile { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.measurements .toggleMatrix, .measurements .methodFold { font-size: .82rem; }
+.measurements .assayFilters { margin: .65rem 0; gap: .45rem; }
+.measurements .methodFold { margin-bottom: .85rem; }
+.measurements summary { cursor: pointer; color: rgb(var(--accent)); }
+.measurements .selectionStatus { padding: .65rem 0; font-size: .875rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.measurements .evidenceActions button { margin: 0; padding: .5rem .65rem; font-size: .815rem; }
+.measurements .evidenceActions .primaryFile { background: rgb(var(--accent-solid)); color: rgb(var(--accent-on-solid)); }
+.compactRecords table { table-layout: fixed; }
+.compactRecords th:first-child { width: 65px; }
+.measurements .compactRecords td, .measurements .compactRecords th { overflow-wrap: anywhere; min-width: 0; vertical-align: top; }
+.measurements .compactRecords small { font-size: .75rem; margin-top: .2rem; }
+.measurements .compactRecords button.sortEvidence { white-space: normal; }
+.sortMobile { display: none; }
+@media (max-width: 840px) {
+  .sortMobile { display: flex; margin-top: 10px; }
+  .measurements .compactRecords thead { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+  .measurements .compactRecords thead:focus-within { position: static; width: auto; height: auto; clip-path: none; display: block; }
+  .compactRecords table, .compactRecords tbody { display: block; }
+  .compactRecords tr { display: grid; grid-template-columns: 38px minmax(0,1fr); border-bottom: 2px solid rgb(var(--line)); }
+  .measurements .compactRecords td { display: block; grid-column: 2; max-width: none; padding: .4rem .5rem; }
+  .measurements .compactRecords td[data-label]::before { content: attr(data-label); display: block; font-weight: 600; font-size: .74rem; color: rgb(var(--fg-muted)); }
+  .measurements .compactRecords td.pickCell { grid-column: 1; grid-row: 1; position: static; padding: 0; }
+  .measurements .assayFilters { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .measurements .evidenceActions button { flex: 1 1 40%; overflow-wrap: anywhere; }
+  .measurements .assayScroll { max-height: 68vh; }
+}
+
 @media print {
   body *:not(:has(.runPaper)):not(.runPaper):not(.runPaper *) { display: none !important; }
   body:has(.runPaper) *:has(.runPaper) { display: block !important; overflow: visible !important; margin: 0 !important; padding: 0 !important; border: none !important; background: white !important; box-shadow: none !important; max-width: none !important; }

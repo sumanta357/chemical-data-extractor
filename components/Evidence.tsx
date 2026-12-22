@@ -24,13 +24,50 @@ export function Projects(){
  return <details className="mb-3 panel p-3" onToggle={async e=>{
    set([]);if(!e.currentTarget.open)return;
    try{const list=await (await call('shortlists')).json();set(list);say(list.length?'':'No saved projects yet.')}catch(e){say(String(e))}
- }}><summary className="cursor-pointer">Private shortlists · Signed-in researchers</summary>
- <div className="assays">{msg}{items.map(x=><button key={x.run} onClick={()=>excel(x.run).catch(e=>say(String(e)))}>{x.project} · {x.run} ↓ Excel</button>)}</div></details>
+ }}><summary className="cursor-pointer">Private shortlists</summary>
+ <div className="assays"><small>Saved Excel files include shortlist notes. Check them before sharing.</small>{msg}{items.map(x=><button key={x.run} onClick={()=>excel(x.run).catch(e=>say(String(e)))}>{x.project} · {x.run} ↓ Excel</button>)}</div></details>
 }
 function targetLabel(row: Row) {
  return [row.Target || 'Target unavailable', row.Organism || 'Species unavailable'].join(' · ');
 }
 const fields=['Compound','Target','Organism','Class','Format','Assay organism','Assay','Endpoint','Value','Qualifier','Unit','nM','Basis','Caution','Source','Citation'];
+const compactFields=['Compound','Target','Assay','Value','Citation'];
+const cohortFields=['target','target species','class','assay ID','endpoint','format','assay organism','provider'];
+type EvidenceProps={run:string;cohort?:boolean;overviewTarget?:string};
+
+function citation(r:Row){
+ return /^CHEMBL[0-9]+$/.test(r.Citation)
+   ? <a className="underline" target="_blank" rel="noreferrer" href={'https://www.ebi.ac.uk/chembl/explore/document/'+r.Citation}>{r.Citation} ↗</a>
+   : r.Citation||'Citation missing';
+}
+function resultText(r:Row,converted=false){
+ const value=converted?r.nM:r.Value;
+ if(!value)return '—';
+ const q=r.Qualifier;
+ const prefix=q&&!value.startsWith(q)?q+' ':'';
+ return prefix+value+' '+(converted?'nM':r.Unit||'unit unknown');
+}
+function Cell({field,r,compact}:{field:string;r:Row;compact:boolean}){
+ if(!compact){
+   if(field==='Citation')return <>{citation(r)}</>;
+   if(field==='nM')return <>{resultText(r,true)}</>;
+   if(field==='Value')return <>{resultText(r)}</>;
+   return <>{r[field]||'—'}</>;
+ }
+ if(field==='Compound')return <><strong>{r['Compound Name']||r['Compound ID']}</strong>
+   <small>{r['Compound ID']}</small></>;
+ if(field==='Target')return <>{r['Target Name']||r['Target ID']} · {r.Organism||'Species unknown'}<small>{r['Target ID']}</small></>;
+ if(field==='Assay')return <>{r.Class} · {r.Assay||'ID missing'}<small>{r.Format||'Format unknown'}{r['Assay organism']&&r['Assay organism']!==r.Organism?' · '+r['Assay organism']:''}</small></>;
+ if(field==='Value')return <><strong>{r.Endpoint||'Endpoint missing'} {resultText(r)}</strong>
+   {r.nM&&r.Unit!=='nM'&&<small>{resultText(r,true)}</small>}
+   {r.Basis!=='Reported'&&<small>{r.Basis}</small>}
+   {r.Caution&&<small className="font-semibold">{r.Caution}</small>}</>;
+ return <>{citation(r)}<small>{r.Source}</small>
+   <details><summary>Record {r['Edge record']}</summary><small>{r.Basis}</small>
+     <div>Assay organism · {r['Assay organism']||'Unknown'}</div>
+     <code>{r.SMILES||'SMILES unavailable'}</code>
+   </details></>;
+}
 type Preview={reason:string;duplicate:boolean;key:string[];smiles:string};
 function SelectedAnalysis({rows,configured}:{rows:Row[],configured:boolean}){
  const [sending,send]=useState(false),[answer,display]=useState('');
@@ -48,7 +85,7 @@ function SelectedAnalysis({rows,configured}:{rows:Row[],configured:boolean}){
    }catch(e){display(String(e))}finally{send(false)}
  }
  return <details className="cohortBox"><summary className="cursor-pointer font-semibold">Analyze selected evidence · AI</summary>
-   <p>Choose 1–10 cited measurements. Review the exact prompt before sending to a configured external AI provider. Hidden checks are included. No notes, project or SMILES are attached. A usable answer costs one AI message.</p>
+   <p>{rows.length} checked · Choose 1–10 cited measurements. Review the exact prompt before sending to a configured external AI provider. Hidden checks are included. No notes, project or SMILES are attached. A usable answer costs one AI message.</p>
    {!configured?<p>AI service unavailable.</p>:!rows.length||rows.length>10||rows.some(r=>!r.Citation?.trim())?
     <p>Check the selection size and citations to continue.</p>:<>
     <pre tabIndex={0} className="max-h-60 overflow-auto whitespace-pre-wrap break-words p-2 text-xs">{prompt}</pre>
@@ -57,11 +94,14 @@ function SelectedAnalysis({rows,configured}:{rows:Row[],configured:boolean}){
    </>}
  </details>
 }
-export default function Evidence(props:{run:string;cohort?:boolean}){
+export default function Evidence(props:EvidenceProps){
  return <RunEvidence key={props.run} {...props}/>;
 }
 
-function RunEvidence({run,cohort=false}:{run:string;cohort?:boolean}){
+function RunEvidence({run,cohort=false,overviewTarget}:EvidenceProps){
+ const [matrix,setMatrix]=useState(false);
+ const [savedCount,setSavedCount]=useState<number>();
+ const [previewError,setPreviewError]=useState(false);
  const [selected,select]=useState<Set<string>>(new Set());
  const [sort,order]=useState({field:'',desc:false});
  const [saving,setSaving]=useState(false);
@@ -96,7 +136,7 @@ function RunEvidence({run,cohort=false}:{run:string;cohort?:boolean}){
  useEffect(()=>{let active=true;
  call('search/'+run+'/evidence').then(r=>r.json()).then((d:Data)=>{
   if(!active)return;set(d);
-  setPersisted(d.revision);
+  setPersisted(d.revision);setSavedCount(d.saved?.indices?.length);
   if(d.saved?.fingerprint===d.fingerprint&&d.saved){
     select(new Set(d.saved.indices.map(i=>d.rows[i]['Edge record'])));
     name(d.saved.project);note(d.saved.notes)
@@ -109,7 +149,7 @@ function RunEvidence({run,cohort=false}:{run:string;cohort?:boolean}){
   call('search/'+run+'/cohort').then(r=>r.json()).then(d=>{
    if(d.fingerprint!==data.fingerprint)throw Error('Run changed. Reopen it.');
    if(active)review(d.preview)
-  }).catch(err=>{if(active)say(String(err))});
+  }).catch(err=>{if(active){setPreviewError(true);say(String(err))}});
   return ()=>{active=false}
  },[run,data]);
  if(!data)return <p role="status">{msg||'Loading evidence…'}</p>;
@@ -138,80 +178,110 @@ function RunEvidence({run,cohort=false}:{run:string;cohort?:boolean}){
    try{
      const payload={rows:chosen,project,notes,fingerprint:data.fingerprint,previous_revision:persisted};
      const result=await call('search/'+run+'/shortlist',{method:'PUT',body:JSON.stringify(payload)});
-     setPersisted((await result.json()).revision);
+     setPersisted((await result.json()).revision);setSavedCount(chosen.length);
      if(editRevision.current===revision){setDirty(false);say('Saved privately.')}
      else say('Earlier selection saved. Your newer edits are unsaved.');
    }catch(e){say(String(e))}
    finally{writing.current=false;setSaving(false)}
  }
- const key=chosen.length&&preview[chosen[0]]?JSON.stringify(preview[chosen[0]].key):'';
- const mixed=chosen.some(i=>!preview[i]||preview[i].reason||JSON.stringify(preview[i].key)!==key);
- const columns=fields;
+ const chosenPreview=chosen.map(i=>preview[i]).filter(Boolean);
+ const ineligible=chosenPreview.filter(x=>x.reason);
+ const eligible=chosenPreview.filter(x=>!x.reason);
+ const conflicts=cohortFields.filter((_,i)=>eligible.some(x=>x.key[i]!==eligible[0].key[i]));
+ const mixed=chosenPreview.length!==chosen.length||ineligible.length>0||conflicts.length>0;
+ const columns=matrix?fields:compactFields;
+ const hidden=chosen.length-matching.filter(x=>selected.has(x.id)).length;
+ const targetOptions=Array.from(new Set(data.rows.filter(r=>!species||r.Organism===species).map(targetLabel)));
+ const transfer=Array.from(new Set(data.rows.filter(r=>r['Target ID']===overviewTarget).map(targetLabel)));
+ const reset=()=>{qualityFilter('');setSpecies('');group('');chooseFormat('');choose('');focus('');aim('');measure('');more(60)};
+ const setOrder=(field:string,desc:boolean)=>{order({field,desc});more(60)};
+ const columnName=(k:string)=>!matrix&&k==='Value'?'Result':!matrix&&k==='Citation'?'Source':k;
  function filter(label:string,value:string,update:(s:string)=>void,get:(r:Row)=>string){
   const options=Array.from(new Set(data!.rows.map(get))).filter(Boolean);
   return options.length>0&&new Set(data!.rows.map(get)).size>1&&<label>{label}<select value={value} onChange={e=>{update(e.target.value);more(60)}}><option value="">All · {options.length}</option>{options.map(v=><option key={v} value={v}>{v}</option>)}</select></label>
  }
- return <section className="assays">
- <h3>Assay evidence</h3>
- {run&&new Set(data.rows.map(targetLabel)).size>1&&!target&&<p role="status">Multiple target identities. Choose the target and organism below before comparing measurements.</p>}
+ return <section className="assays measurements">
+ <div className="measureTitle"><h3>Assay evidence</h3>
+  <button className="toggleMatrix" aria-pressed={matrix} onClick={()=>setMatrix(!matrix)}>{matrix?'Compact records':'Full matrix'}</button>
+ </div>
  {data.notes&&<p>{data.notes}</p>}
- {!!data.excluded&&<p className="contextInfo">{data.excluded} {data.excluded===1?'annotation':'annotations'} without a numeric compound–target measurement {data.excluded===1?'remains':'remain'} in the graph and full export.</p>}
- {run&&<p className="contextInfo">All retrieved measurements · Independent of Overview filters. {data.coverage?.find(x=>/partial|unavailable|timeout|failed/i.test(x))||''}</p>}
- {changed&&<p role="alert">Source records changed. The last saved snapshot is protected. Download it below or export the current selection separately.</p>}
- {persisted&&<button onClick={()=>excel(run).catch(e=>say(String(e)))}>Download saved shortlist · Excel (last saved snapshot)</button>}
- <p role="status">{msg}</p>
- {data.rows.length===0?<p className="contextInfo">No numeric target assays returned. This does not establish inactivity. Try a protein name or a ChEMBL target ID with Protein selected. Check the original graph for other evidence.</p>:<>
- <p>Compare within one assay, target, organism, format and endpoint. Check qualifiers and protocol. No pooled ranking. Missing fields appear as —.</p>
- <small>Concentrations in nM use M × 10⁹, mM × 10⁶, µM × 10³ or pM ÷ 10³. Original values remain alongside. Coverage is limited to retrieved records.</small>
- <p className="contextInfo">{data.rows.filter(r=>r.Qualifier==='=').length} reported equalities · {data.rows.filter(r=>!r.Qualifier).length} missing qualifiers · {data.rows.filter(r=>r.Qualifier&&r.Qualifier!=='=').length} qualified · {preview.length?preview.filter(p=>!!p.smiles).length+' with valid structures':'Structure coverage pending or unavailable'}</p>
- <div className="assayFilters">{filter('Compound',compound,focus,r=>r.Compound)}{filter('Target and organism',target,aim,targetLabel)}{filter('Assay class',kind,group,r=>r.Class)}
- {filter('Assay format',format,chooseFormat,r=>r.Format)}{filter('Assay ID',assay,choose,r=>r.Assay)}{filter('Endpoint',endpoint,measure,r=>r.Endpoint)}
- {filter('Species',species,setSpecies,r=>r.Organism)}
- <label>Evidence quality<select value={quality} onChange={e=>{qualityFilter(e.target.value);more(60)}}>
-  <option value="">All measurements</option><option value="exact">Exact measurements only</option>
-  <option value="citation">Missing citation</option>
-  <option disabled={!preview.length} value="valid">Valid structures</option>
-  <option disabled={!preview.length} value="repeated">Repeated structures</option>
-  <option disabled={!preview.length} value="eligible">QSAR eligible individually</option>
- </select></label>
+ {changed&&<p role="alert">Source records changed. Your saved snapshot is protected. Download it separately or export the current checks.</p>}
+ {msg&&<p role="status" className="contextInfo">{msg}</p>}
+ {persisted&&<button onClick={()=>excel(run).catch(e=>say(String(e)))}>Saved shortlist · Excel{savedCount!=null?' ('+savedCount+')':''} · includes notes</button>}
+ {data.rows.length===0?<p className="contextInfo">No numeric target assays in this run. Activity is unknown. Check coverage and other graph links, or try an exact protein ID.</p>:<>
+ <p className="text-sm text-fg-muted">Compare within one target, species, assay, format and endpoint. Verify the protocol.</p>
+ {overviewTarget&&<div className="contextInfo">Evidence filters are independent.
+ {transfer.length===1?<button onClick={()=>{setSpecies('');aim(transfer[0]);subset(false);more(60)}}>Use target from Overview · {transfer[0]}</button>:
+ transfer.length?' Choose the species for this target.':' No measurements match the Overview target.'}</div>}
+ <div className="assayFilters">
+  {filter('Compound',compound,focus,r=>r.Compound)}
+  {new Set(data.rows.map(targetLabel)).size>1&&<label>Target and species
+    <select value={target} onChange={e=>{aim(e.target.value);more(60)}}>
+     <option value="">All · {targetOptions.length}</option>{targetOptions.map(t=><option key={t}>{t}</option>)}
+    </select></label>}
+  {filter('Assay class',kind,group,r=>r.Class)}
+  {filter('Endpoint',endpoint,measure,r=>r.Endpoint)}
+  <label>Evidence quality<select value={quality} onChange={e=>{qualityFilter(e.target.value);more(60)}}>
+   <option value="">All measurements</option><option value="exact">Reported =, no qualifier conflict</option>
+   <option value="citation">Missing citation</option>
+   <option disabled={!preview.length} value="valid">Valid structures</option>
+   <option disabled={!preview.length} value="repeated">Repeated structures</option>
+   <option disabled={!preview.length} value="eligible">QSAR eligible individually</option>
+  </select></label>
  </div>
+ <details className="methodFold"><summary>Assay filters and methods{assay?' · '+assay:''}{format?' · '+format:''}{species?' · '+species:''}</summary>
+ <div className="assayFilters">
+  {filter('Assay ID',assay,choose,r=>r.Assay)}
+  {filter('Assay format',format,chooseFormat,r=>r.Format)}
+  {filter('Target species',species,s=>{setSpecies(s);aim('')},r=>r.Organism)}
+ </div>
+ <p>Run totals · {data.rows.filter(r=>r.Qualifier==='=').length} equalities · {data.rows.filter(r=>!r.Qualifier).length} missing qualifiers · {data.rows.filter(r=>r.Qualifier&&r.Qualifier!=='=').length} qualified · {preview.length?preview.filter(p=>p.smiles).length+' with valid structures':'Structure coverage unavailable or pending'}</p>
+ <p>Concentrations in nM use M × 10⁹, mM × 10⁶, µM × 10³ or pM ÷ 10³. Bounds retain their direction. A dash indicates missing data. Results use this run, independently of graph filters.</p>
+ </details>
+ {targetOptions.length>1&&!target&&<p className="text-sm text-fg-muted">Multiple targets or species. Choose one before comparing results.</p>}
  <div className="evidenceActions" role="group" aria-label="Evidence view">
-  <button aria-pressed={!only} onClick={()=>{subset(false);more(60)}}>All records</button>
-  <button aria-pressed={only} onClick={()=>{subset(true);more(60)}}>Selected only</button>
-  <button onClick={()=>{qualityFilter('');setSpecies('');group('');chooseFormat('');choose('');focus('');aim('');measure('');more(60)}}>Clear filters</button>
+   <button aria-pressed={!only} onClick={()=>{subset(false);more(60)}}>All records</button>
+   <button aria-pressed={only} onClick={()=>{subset(true);more(60)}}>Selected only</button>
+   <button onClick={reset}>Clear filters</button>
  </div>
- <p aria-live="polite">{matching.length} matching of {data.rows.length} measurements · {chosen.length} selected across all pages</p>
- <p>{only?'Selected only ignores filters. All records restores your filtered list.':'All records uses the Evidence filters above.'}</p>
+ <p aria-live="polite" className="selectionStatus">{matching.length} matching of {data.rows.length} measurements · {chosen.length} selected · {hidden} outside filters{only?' · Showing all checks':''}</p>
  <div className="evidenceActions">
-  <button disabled={!matching.length||matching.every(x=>selected.has(x.id))} onClick={()=>{edit();select(new Set([...Array.from(selected),...matching.map(x=>x.id)]))}}>Select all matching</button>
-  <button disabled={!chosen.length} onClick={()=>{edit();select(new Set())}}>Clear selection</button>
+   <button disabled={!matching.length||matching.every(x=>selected.has(x.id))} onClick={()=>{edit();select(new Set([...Array.from(selected),...matching.map(x=>x.id)]))}}>{only?'Add all matching across pages':'Select all matching'}</button>
+   <button disabled={!chosen.length} onClick={()=>{edit();select(new Set())}}>Clear selection</button>
+   <button disabled={!matching.length||matching.length>1048575} onClick={()=>excel(run,{scope:'filtered',rows:matching.map(x=>x.i),fingerprint:data.fingerprint}).catch(e=>say(String(e)))}>Matching measurements ({matching.length}) · Excel</button>
+   <button className="primaryFile" disabled={!chosen.length||chosen.length>1048575} onClick={()=>excel(run,{scope:'selected',rows:chosen,fingerprint:data.fingerprint}).catch(e=>say(String(e)))}>Checked rows ({chosen.length}) · Excel</button>
  </div>
- <small>Evidence Excel uses table order across all pages. Filtered results use Evidence filters. Selected rows include hidden checks. Excel limit 1,048,575 rows. Saving and QSAR export accept up to 500 rows.</small>
- <div className="evidenceActions">
-  <button disabled={!matching.length||matching.length>1048575} onClick={()=>excel(run,{scope:'filtered',rows:matching.map(x=>x.i),fingerprint:data.fingerprint}).catch(e=>say(String(e)))}>Download filtered results (.xlsx) · {matching.length}</button>
-  <button disabled={!chosen.length||chosen.length>1048575} onClick={()=>excel(run,{scope:'selected',rows:chosen,fingerprint:data.fingerprint}).catch(e=>say(String(e)))}>Download selected rows (.xlsx) · {chosen.length}</button>
- </div>
- <SelectedAnalysis configured={configured} key={chosen.length>10?'large':chosen.join(',')} rows={checked.map(x=>x.r)}/>
+ {(matching.length>1048575||chosen.length>1048575)&&<p role="alert">Excel accepts up to 1,048,575 data rows. Narrow the export first.</p>}
+ {hidden>0&&<small>Checked rows include all {hidden} outside the active filters. No save needed.</small>}
  {cohort&&<div className="cohortBox">
-  <h4>QSAR cohort · exact concentrations</h4>
-  <p>Choose one target, species, class, protocol, format and endpoint. Verify missing metadata. Bounds stay in the evidence table. Matching isomeric structures are flagged and retained, including separate salt forms.</p>
-  {preview.length>0?<p>{preview.filter(x=>x.reason).length} ineligible · {preview.filter(x=>x.duplicate).length} rows with repeated structures across this run. Unselected rows appear in the manifest.</p>:<p>Checking structures…</p>}
-  {mixed&&<p role="alert">Review the selected rows. One or more are ineligible or belong to different cohorts.</p>}
-  <button disabled={!chosen.length||chosen.length>500||mixed} onClick={()=>run&&excel(run,{rows:chosen,fingerprint:data.fingerprint}).catch(e=>say(String(e)))}>Export cohort + manifest</button>
+   <h4>QSAR cohort · {chosen.length} / 500 selected</h4>
+   {preview.length?<p>{preview.filter(x=>x.reason).length} ineligible · {preview.filter(x=>x.duplicate).length} repeated structure rows in this run. Verify salts and stereochemistry. The manifest includes unselected rows.</p>:<p>{previewError?'Cohort review unavailable. Reopen this run.':'Checking structures…'}</p>}
+   {ineligible.length>0&&<p role="alert">{ineligible.length} ineligible selected · {Array.from(new Set(ineligible.map(x=>x.reason))).join(' · ')}</p>}
+   {conflicts.length>0&&<p role="alert">Eligible rows differ by {conflicts.join(', ')}. Select one compatible group.</p>}
+   <button disabled={!chosen.length||tooMany||mixed} onClick={()=>excel(run,{rows:chosen,fingerprint:data.fingerprint}).catch(e=>say(String(e)))}>Export cohort + manifest</button>
  </div>}
- {matched.length===0?<p>No measurements for this selection. Older runs may lack assay metadata.</p>:<div className="assayScroll" tabIndex={0} aria-label="Scrollable assay results">
- <table><thead><tr>{run&&<th scope="col">Select</th>}{cohort&&<th>Review</th>}{columns.map(k=><th key={k} scope="col" aria-sort={sort.field!==k?'none':sort.desc?'descending':'ascending'}><button className="sortEvidence" onClick={event=>{const scroller=event.currentTarget.closest(".assayScroll");if(scroller)scroller.scrollTop=0;order({field:k,desc:sort.field===k&&!sort.desc});more(60)}}>{k} {sort.field===k?(sort.desc?'↓':'↑'):'↕'}</button></th>)}</tr></thead><tbody>
- {matched.slice(0,limit).map(({r,i,id})=><tr key={id} className={selected.has(id)?"picked":""}>{run&&<td className="pickCell"><label><input aria-label={'Select measurement '+id} type="checkbox" checked={selected.has(id)} onChange={e=>toggle(id,e.target.checked)}/></label></td>}
- {cohort&&<td>{preview[i]&&<>{preview[i].reason||'Eligible'} {preview[i].duplicate?'· Repeated':''}<details><summary>Structure</summary><code>{preview[i].smiles||'Unavailable'}</code></details></>}</td>}
- {columns.map(k=><td key={k}>{k==='Compound'&&r[k].split(' · ').length>2?<details><summary>{r[k].split(' · ').slice(0,2).join(' · ')}</summary><code>{r[k]}</code></details>:k==='Citation'&&/^CHEMBL[0-9]+$/.test(r[k])?<a target="_blank" rel="noreferrer" href={'https://www.ebi.ac.uk/chembl/explore/document/'+r[k]}>{r[k]}</a>:r[k]||'—'}</td>)}</tr>)}</tbody></table></div>}
+ {matched.length===0?<p role="status" className="contextInfo">{only?'No rows checked. Switch to All records to select measurements.':'No measurements match these filters. Clear filters to see the run.'}</p>:<>
+ <div className="sortMobile"><label>Sort by <select value={sort.field} onChange={e=>setOrder(e.target.value,false)}><option value="">Source order</option>{fields.map(k=><option key={k}>{k}</option>)}</select></label>
+ <button disabled={!sort.field} onClick={()=>setOrder(sort.field,!sort.desc)}>{sort.desc?'Descending':'Ascending'}</button></div>
+ <div className={'assayScroll '+(matrix?'wideMatrix':'compactRecords')} tabIndex={0} role="region" aria-label="Scrollable assay results">
+ <table role="table" aria-label="Assay measurements"><thead role="rowgroup"><tr role="row"><th scope="col">Select</th>
+ {columns.map(k=><th key={k} scope="col" aria-sort={sort.field!==k?'none':sort.desc?'descending':'ascending'}><button className="sortEvidence" onClick={event=>{const scroller=event.currentTarget.closest(".assayScroll");if(scroller)scroller.scrollTop=0;setOrder(k,sort.field===k&&!sort.desc)}}>{columnName(k)} {sort.field===k?(sort.desc?'↓':'↑'):'↕'}</button></th>)}
+ {cohort&&<th scope="col">Review</th>}</tr></thead><tbody role="rowgroup">
+ {matched.slice(0,limit).map(({r,i,id})=><tr role="row" key={id} className={selected.has(id)?"picked":""}>
+   <td role="cell" className="pickCell"><label><input aria-label={'Select measurement '+id} type="checkbox" checked={selected.has(id)} onChange={e=>toggle(id,e.target.checked)}/></label></td>
+   {columns.map(k=><td role="cell" key={k} data-label={columnName(k)}><Cell field={k} r={r} compact={!matrix}/></td>)}
+   {cohort&&<td role="cell" data-label="Review">{preview[i]&&<>{preview[i].reason||'Eligible individually'} {preview[i].duplicate?'· Repeated':''}<details><summary>Structure</summary><code>{preview[i].smiles||'Unavailable'}</code></details></>}</td>}
+ </tr>)}</tbody></table></div></>}
  {matched.length>limit&&<button onClick={()=>more(limit+60)}>Show more</button>}
+ {chosen.length>0&&<SelectedAnalysis configured={configured} key={chosen.length>10?'large':chosen.join(',')} rows={checked.map(x=>x.r)}/>}
+ <h4 className="mt-4 font-semibold">Private shortlist · {chosen.length} / 500</h4>
  <label>Project<input value={project} maxLength={120} onChange={e=>{name(e.target.value);edit()}}/></label>
- <label>Private notes<textarea value={notes} maxLength={4000} onChange={e=>{note(e.target.value);edit()}}/></label>
+ <label>Shortlist notes<textarea value={notes} maxLength={4000} onChange={e=>{note(e.target.value);edit()}}/></label>
   {chosen.length>500&&<p role="alert">Remove {chosen.length-500} selections to save this project.</p>}
- <small>One saved selection per run, up to 500 rows. Saving replaces your previous selection for this run. The full workbook is unchanged.</small>
+ <small>Saving replaces the previous snapshot for this run. Saved Excel includes these notes. Full workbook unchanged.</small>
  <button disabled={saving||changed||!chosen.length||tooMany||!project.trim()||(!dirty&&!!persisted)} onClick={save}>
   {saving?'Saving…':persisted?'Replace saved shortlist':'Save shortlist'}
  </button>
  {dirty&&<small>Unsaved changes</small>}
-</>} </section>
+ </>}{!!data.excluded&&<small>{data.excluded} non-measurement annotations remain in the graph and full export.</small>}</section>
 }

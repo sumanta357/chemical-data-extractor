@@ -2,7 +2,6 @@
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 import Walkthrough from '@/components/Walkthrough';
-import RunRecord from '@/components/RunRecord';
 import {Projects} from '@/components/Evidence';
 import './lab.css';
 import SearchForm from '@/components/SearchForm';
@@ -59,7 +58,7 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
       .then(res=>{if(live)allow(res.ok)}).catch(()=>{if(live)allow(false)});
     return ()=>{live=false};
   },[viewer?.user_id,viewer?.signed_in]);
-  const [detailsFor, setDetailsFor] = useState('');
+  const [newSearch,showSearch]=useState(false);
   const [task, setTask] = useState('Explore');
   useEffect(()=>{
     const pricingRedirect = () => {
@@ -243,6 +242,7 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
     async (query: string, queryType: string, hops: number, resolved=false, lookupOnly=false) => {
       if (submitting.current) return;
       submitting.current = true;
+      showSearch(false);
       choose(null);
       stopPolling();
       // This number makes the call stale if the user views another search or
@@ -341,6 +341,7 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
   }, [stopPolling]);
 
   const handleViewSearch = useCallback(async (searchId: string) => {
+    showSearch(false);
     choose(null);
     // Keep the current poller alive until this load answers: if the network
     // fails, a running search must keep updating instead of freezing. The
@@ -470,9 +471,8 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
         {owner&&<a href="/admin/academics/" className="mb-3 block text-sm text-accent underline">Academy Dashboard</a>}
 
         {viewer?.signed_in&&<Projects key={viewer.user_id} />}
-        {activeTab==='search' && <header className="mt-6">
-          <p className="eyebrow">Research workspace</p>
-          <h1 className="text-2xl font-semibold text-fg">{hasResults?'Research results':'What are you investigating?'}</h1>
+        {activeTab==='search' && <header className="mt-3">
+          <h1 className={hasResults?'sr-only':'text-2xl font-semibold text-fg'}>{hasResults?'Research results':'What are you investigating?'}</h1>
           <div role="group" aria-label="Research task" className="taskBar">
             {['Explore','Find molecules','Build QSAR dataset','Explore pathways','Find patents'].map(t=>
               <button type="button" key={t} disabled={isRunning} aria-pressed={task===t} onClick={()=>setTask(t)}>{t}</button>)}
@@ -480,9 +480,10 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
         </header>}
 
         <div hidden={activeTab !== 'search'}>
-          <div className="mt-6 grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
-            {/* Query + assistant column */}
-            <div className="space-y-4 lg:col-span-4 lg:sticky lg:top-[4.5rem] 2xl:col-span-3">
+          <div className={hasResults?'mt-3 space-y-3':'mt-6 grid grid-cols-1 items-start gap-5 lg:grid-cols-12'}>
+            <div className={hasResults?'flex flex-wrap items-start gap-3':'space-y-4 lg:col-span-4 lg:sticky lg:top-[4.5rem] 2xl:col-span-3'}>
+              {hasResults&&<button className="panel p-3 text-sm font-semibold text-accent" aria-controls="search-form" aria-expanded={newSearch} onClick={()=>showSearch(!newSearch)}>{newSearch?'Close search':'New search'}</button>}
+              <div id="search-form" hidden={hasResults&&!newSearch} className={hasResults?'order-last w-full max-w-xl':''}>
               <SearchForm task={task} onSearch={handleSearch} isRunning={isRunning} />
               {choice && <section className="panel p-4 space-y-3 break-words">
                 <h2 role="status" className="font-semibold">Confirm {choice.query} · {choice.hops} hops</h2>
@@ -497,7 +498,8 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
                 <button className="block underline" onClick={()=>handleSearch(choice.query,choice.kind,choice.hops,false,true)}>Check identities again · no credit</button>
                 <button className="block underline" onClick={()=>choose(null)}>Cancel</button>
               </section>}
-              <details className="panel p-3"><summary className="cursor-pointer text-sm font-semibold">AI analyst</summary><AIAssistant
+              </div>
+              <details className="panel p-3 min-w-0 max-w-full open:w-full"><summary className="cursor-pointer text-sm font-semibold">Ask AI · General analyst</summary><AIAssistant
                 searchId={search && search.search_id !== 'error' ? search.search_id : null}
                 query={search?.query ?? null}
               /></details>
@@ -505,17 +507,12 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
 
             {/* Output column */}
             <div className="min-w-0 space-y-4 lg:col-span-8 2xl:col-span-9">
-              {hasResults && <ResultsView key={search!.search_id} search={{...search!,export_files:search!.export_files??[]}} task={task} signed={!!viewer?.signed_in} />}
-              {search && (hasResults ? <details key={'details-'+search.search_id} onToggle={e=>{if(e.currentTarget.open)setDetailsFor(search.search_id)}} className="panel p-4">
-                <summary className="cursor-pointer text-sm font-semibold">Run details · notes, receipt and diagnostics</summary>
-                {viewer?.signed_in && detailsFor===search.search_id && <RunRecord key={search.search_id} id={search.search_id}/>}
-                <ProgressView search={search} logLines={logLines} />
-              </details> : <ProgressView search={search} logLines={logLines} />)}
-              {!search && <section className="panel p-6">
-                <p className="eyebrow">Getting started</p>
-                <h2 className="mt-2 text-xl font-semibold">{task}</h2>
+              {hasResults&&<ResultsView key={search!.search_id} search={{...search!,export_files:search!.export_files??[]}} task={task} signed={!!viewer?.signed_in}>
+                <ProgressView search={search!} logLines={logLines}/>
+              </ResultsView>}
+              {search&&!hasResults&&<ProgressView search={search} logLines={logLines}/>}
+              {!search&&!choice&&<section className="panel p-6">
                 <p className="my-3 text-sm leading-6 text-fg-muted">{task==='Find molecules'?'Enter a protein name or ChEMBL target ID. Check species and assay context before selecting evidence.':task==='Build QSAR dataset'?'Start from a compound or protein. Choose one assay and review exclusions in Evidence.':task==='Explore pathways'?'Enter an accession or Reactome ID. Inspect mapped records and direct neighbors. This is pathway lookup, not enrichment.':task==='Find patents'?'Enter a compound name or publication number. Check relevance at source.':'Search a compound, protein or identifier. One hop shows direct links. A second hop follows links from those neighbors.'}</p>
-                <p className="text-xs text-fg-muted">Coverage varies by source.</p>
               <div className="mt-5 border-t border-line pt-4">
                 <h3 className="font-semibold">Watch a two-hop search</h3>
                 <p className="my-2 text-xs text-fg-muted">If the identity chooser appears, check the source ID, species and structure before running. This step may differ from the recording.</p>

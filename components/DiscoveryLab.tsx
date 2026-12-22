@@ -80,14 +80,14 @@ export default function DiscoveryLab({id,query}:{id:string;query:string}){
  const table=c && <div className="labScroll"><table><thead><tr>{['Compound','Tanimoto','MW','cLogP','TPSA','HBD','HBA','Ro5 flags'].map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>
  {visible.map(row=>{const score=c.similarities[row.id];return <tr key={row.id}><td><button title={row.smiles} onClick={()=>{select(row.id);show('Profile')}}>{identity(row.id)}</button></td><td><span className="tanimoto"><span className="tanimotoTrack" aria-hidden="true"><span className="tanimotoFill" style={{width:(score*100).toFixed(0)+'%'}}/></span><span className="tabular-nums">{score.toFixed(3)}</span></span></td><td>{row.mw}</td><td>{row.logp}</td><td>{row.psa}</td><td>{row.hbd}</td><td>{row.hba}</td><td>{row.eligible?row.flags.length?row.flags.join('; '):'None':'—'}</td></tr>})}</tbody></table></div>;
  return <section id="discovery" className="labPanel">
-  <header><div><div className="labKicker">Molecular workspace / {id}</div><h2>{query}</h2></div>
-   <div className="labSummary"><span><b>{compounds.length}</b>Structures</span><span><b>{data.targets.length}</b>Linked targets</span><span><b>{data.capped}</b>rows over cap</span></div>
-  </header>
+  <header><div><h2>Structure coverage</h2>
+    <p>{compounds.length} of up to 40 unique structures · {data.skipped-data.capped} missing or invalid rows · {data.capped} rows over cap{data.capped>0?' · Partial coverage':''}</p>
+    {data.warning&&<small>{data.warning}</small>}</div></header>
   <nav aria-label="Scientific analysis">{tabs.map(k=><button key={k} aria-pressed={tab===k} onClick={()=>show(k)}>{k}</button>)}</nav>
   <div className="labBody">
    <div className="labTools">{!!compounds.length&&<label>Reference structure<select value={selection} onChange={e=>{select(+e.target.value);three(false);setThreshold(0)}}><option value={-1}>Choose exact structure</option>{compounds.map(row=><option key={row.id} value={row.id}>{identity(row.id)}</option>)}</select></label>}
-    <small>{data.warning} {data.capped>0&&"Partial coverage · "} {data.skipped} rows excluded · up to 40 canonical structures · confirm identity before interpretation</small></div>
-   {!c&&!['Report','Literature','Targets'].includes(tab)&&<p>{compounds.length?'Select an identity before interpreting this result. See Evidence for all source records.':'No supported structures. See Evidence for measurements.'}</p>}
+   </div>
+   {!c&&!['Report','Literature','Targets'].includes(tab)&&<p>{compounds.length?'Choose a reference above to inspect its structure.':'No supported structures. See Evidence for measurements.'}</p>}
    {c&&(tab==='ADMET screen'||tab==='Profile')&&<div className="labGrid">
     <div className="plate"><div className="labTools">{['2D','3D'].map(k=><button key={k} aria-pressed={spin===(k==='3D')} onClick={()=>three(k==='3D')}>{k}</button>)}
      {svg&&<button onClick={()=>download(id+'-structure.svg',svg,'image/svg+xml')}>Save SVG</button>}</div>

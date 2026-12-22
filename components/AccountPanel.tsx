@@ -665,11 +665,11 @@ export default function AccountPanel({
     <button
       onClick={() => openAt('account')}
       className={cx(btnSecondary, 'shrink-0 whitespace-nowrap')}
-      aria-label={`Account: ${entitlement?.plan_name}, ${used} of ${limit} searches used`}
+      aria-label={`Account · ${entitlement?.plan_name} · ${entitlement?.searches_remaining??'—'} searches left`}
     >
       <UserIcon className="h-4 w-4" />
       <span className="tabular-nums">
-        {entitlement?.plan_name} · {used}/{limit || '—'}
+        {entitlement?.plan_name} · {entitlement?.searches_remaining??'—'} searches left
       </span>
     </button>
   ) : (

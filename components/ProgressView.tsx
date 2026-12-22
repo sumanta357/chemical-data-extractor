@@ -203,15 +203,8 @@ export default function ProgressView({ search, logLines }: Props) {
 
       </>}
       {/* Live log */}
-      <div className="border-t border-line bg-sunken">
-        <div className="flex items-center justify-between px-5 pt-3">
-          <h3 className="text-[11px] font-semibold uppercase tracking-[0.07em] text-fg-subtle">
-            Engine log
-          </h3>
-          {running && (
-            <span className="text-[11px] text-fg-subtle">Streaming live</span>
-          )}
-        </div>
+      <details className="border-t border-line bg-sunken" open={key==='failed'}>
+        <summary className="cursor-pointer px-5 py-3 text-xs font-semibold text-fg-muted">Engine log{running?' · Streaming live':''}</summary>
         <div
           ref={logRef}
           onScroll={onScroll}
@@ -244,7 +237,7 @@ export default function ProgressView({ search, logLines }: Props) {
             </div>
           ))}
         </div>
-      </div>
+      </details>
     </section>
   );
 }

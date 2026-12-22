@@ -70,7 +70,7 @@ async function reset(event, code) {
 async function table(kind) {
   const render = fixture('components/ResultsView.tsx','\nexport {CompoundTable};');
   const compounds = Array.from({length:102},(_,i)=>({
-    name:'C'+String(i).padStart(3,'0'),uid:'id'+i,grade:'B',potency_score:7,
+    name:'C'+String(i).padStart(3,'0'),uid:'id'+i,grade:null,datapoints:4,targets:[],potency_score:7,
     molecular_weight:i?String(i):'',evidence_count:2,target_count:1,
   }));
   const intel = {search_id:kind,filter:{target:'T',min_pchembl:5},feasibility:{compounds}};
@@ -85,6 +85,7 @@ async function table(kind) {
     assert.deepEqual(request,{...intel.filter,order:descending?expected.reverse():expected});
     buttons[1].onClick();
   }
+  view()('input')[0].onChange({target:{checked:true}});
   view()('button')[7].onClick();
   await view()('button')[0].onClick();
   assert.equal(request.order.at(-1),'id0');

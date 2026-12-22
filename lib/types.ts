@@ -103,6 +103,8 @@ export interface GraphEdgeData {
   label: string;
   relation: string;
   pchembl: string | null;
+  record?: number;
+  family?: string;
 }
 
 export interface GraphNode {
@@ -145,17 +147,18 @@ export interface TargetOption {
   affinity_count: number;
 }
 
-/** Grade for one compound at one target, with its evidence. */
+/** Measurements for one compound at one target, with its evidence. */
 export interface TargetGrade {
   uid: string;
   name: string;
-  grade: string;
-  label: string;
-  median: number;
+  grade: null;
+  label: null;
+  median: number | null;
   datapoints: number;
   evidence_count: number;
-  low: number;
-  high: number;
+  missing_assay_ids: number;
+  low: number | null;
+  high: number | null;
   compound_count?: number;
   families: { binding: FamilyStat; functional: FamilyStat; 'cell-based'?: FamilyStat; other?: FamilyStat };
 }
@@ -206,28 +209,30 @@ export interface DecisionIntel {
     note: string;
   };
   feasibility: {
-    grade: string;
+    grade: null;
     label: string | null;
     scored_compounds: number;
+    bounds_only: number;
+    missing_assay_ids: number;
     affinity_datapoints: number;
     evidence_count?: number;
-    median_pchembl?: number;
-    low?: number;
-    high?: number;
+    median_pchembl?: number | null;
+    low?: number | null;
+    high?: number | null;
     families?: { binding: FamilyStat; functional: FamilyStat; 'cell-based'?: FamilyStat; other?: FamilyStat };
     targets?: TargetGrade[];
     method: string;
     compounds: Array<{
       uid: string;
       name: string;
-      grade: string;
-      label: string;
-      potency_score: number;
+      grade: null;
+      label: null;
+      potency_score: number | null;
       datapoints: number;
       evidence_count?: number;
-      best_value: number;
-      low?: number;
-      high?: number;
+      best_value: number | null;
+      low?: number | null;
+      high?: number | null;
       target_count?: number;
       selectivity_gap?: number | null;
       targets?: TargetGrade[];
@@ -266,7 +271,9 @@ export interface DecisionIntel {
   };
   moa: {
     query: string;
-    targets: Array<{ uid?: string; name: string; best: MoaEvidence; count: number }>;
+    structure_count: number;
+    activity_count: number;
+    targets: Array<{ uid?: string; name: string; example: MoaEvidence; count: number }>;
     structures: Array<{ pdb_id: string; compound: string }>;
     potency_edges: MoaEvidence[];
     compounds: Array<{ uid: string; name: string; smiles: string }>;
@@ -330,6 +337,10 @@ interface MoaEvidence {
   compound_uid?: string;
   target: string;
   target_uid?: string;
+  organism?:string;
+  source?:string;
+  record_id?:string;
+  qualifier?:string;
   activity_type: string;
   family?: 'binding' | 'functional' | 'cell-based' | 'other';
   assay_id?: string;

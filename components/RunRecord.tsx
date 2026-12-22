@@ -10,7 +10,7 @@ type Coverage = {
   incomplete_values: number;
 };
 
-export default function RunRecord({ id }: { id: string }) {
+export default function RunRecord({ id,receiptOnly=false }: { id:string;receiptOnly?:boolean }) {
   const base = '/api/search/' + encodeURIComponent(id);
   const [draft, setDraft] = useState<{ project: string; note: string } | null>(null);
   const [message, setMessage] = useState('');
@@ -28,6 +28,7 @@ export default function RunRecord({ id }: { id: string }) {
     return ()=>ctl.abort();
   },[base]);
   useEffect(() => {
+    if (receiptOnly) return;
     const controller = new AbortController();
     async function load() {
       const headers = await authHeaders();
@@ -42,7 +43,7 @@ export default function RunRecord({ id }: { id: string }) {
     }
     load().catch(() => { if (!controller.signal.aborted) setMessage('Notes unavailable. Reopen this search to retry.'); });
     return () => controller.abort();
-  }, [base]);
+  }, [base,receiptOnly]);
 
   async function save() {
     setSaving(true);
@@ -72,6 +73,8 @@ export default function RunRecord({ id }: { id: string }) {
   const coverage=record?.coverage;
   const counts=Object.entries(coverage?.relations ?? {});
   const total=counts.reduce((sum,[,n])=>sum+n,0);
+  const receipt=record?<button type="button" onClick={download} className="my-3 rounded-md border border-accent bg-accent-soft px-3 py-2 font-medium text-accent">Download run receipt · JSON</button>:null;
+  if(receiptOnly)return <div className="text-sm">{receipt??(recordError?'Receipt unavailable.':'Checking receipt…')}<span role="status">{message}</span></div>;
   return <section aria-label="Evidence coverage and notebook" className="mt-4 text-sm">
     <h3 className="font-semibold">Evidence coverage · Full export</h3>
     {coverage ? <>
@@ -90,15 +93,15 @@ export default function RunRecord({ id }: { id: string }) {
       </p>
       {coverage.measurements.map(m=><span key={JSON.stringify([m.endpoint,m.unit])} className="mr-3 text-xs">{m.endpoint} ({m.unit}) · {m.rows} rows</span>)}
     </> : <p role="status">{recordError?'Original graph files unavailable. Reopen the run to retry.':'Checking graph files…'}</p>}
-    <details className="mt-3 rounded-lg border border-line bg-surface-2 px-4 py-3 text-sm">
-    <summary className="cursor-pointer font-semibold text-fg">Research notebook · Methods and files</summary>
-    <p className="mt-2 text-xs leading-5 text-fg-muted">Keep the original CSVs alongside the run record. It includes the query, depth, time, row counts and SHA-256 checksums before filtering. Live databases change. Missing links do not establish absence.</p>
-    {record && <button type="button" onClick={download} className="my-3 rounded-md border border-accent bg-accent-soft px-3 py-2 font-medium text-accent">Download run record · JSON</button>}
+    <div className="mt-3 rounded-lg border border-line bg-surface-2 px-4 py-3 text-sm">
+    <h3 className="font-semibold text-fg">Research notebook · Methods and files</h3>
+    <p className="mt-2 text-xs leading-5 text-fg-muted">Keep original CSVs with the query, depth, time and unfiltered counts in the receipt. SHA-256 checksums verify files. Live databases change. Missing links do not establish absence.</p>
+    {receipt}
     {draft && <fieldset disabled={saving} className="grid gap-3 border-t border-line pt-3">
       <label>Private project<input className={field} maxLength={80} value={draft.project} onChange={e=>{setDraft({...draft,project:e.target.value});setMessage('Unsaved changes');}} /></label>
-      <label>Research notes<textarea className={field} rows={3} maxLength={2000} value={draft.note} onChange={e=>{setDraft({...draft,note:e.target.value});setMessage('Unsaved changes');}} /></label>
+      <label>Private run notes<textarea className={field} rows={3} maxLength={2000} value={draft.note} onChange={e=>{setDraft({...draft,note:e.target.value});setMessage('Unsaved changes');}} /></label>
       <button type="button" className="justify-self-start rounded-md bg-accent px-4 py-2 font-semibold text-white" onClick={save}>{saving?'Saving…':'Save project and notes'}</button>
     </fieldset>}
     <p role="status" className="mt-2 text-xs text-fg-muted">{message}</p>
-  </details></section>;
+  </div></section>;
 }

@@ -13,10 +13,9 @@ const guides = [
 const questions = [
   ['How do I confirm an identity?', 'The recording predates the identity chooser. When prompted, compare the ChEMBL ID, organism, accessions and available structure. Choose once to start the search. Checking identities again is free.'],
   ['What does a plan include?', 'Open Pricing to compare search and AI allowances. A Single Search has no expiry. Time-limited paid plans end after 30 days without automatic renewal.'],
-  ['Which Excel file should I use?', 'Use Overview → Download filtered results (.xlsx) for all filtered, scored compounds in the displayed order. Download enriched_data.xlsx for the complete run. Evidence has separate filters. Download filtered results includes every matching measurement in sort order. Download selected rows includes even hidden checks without saving. Download saved shortlist uses the last saved snapshot. Export cohort + manifest adds a record of inclusion and exclusion decisions.'],
   ['Can I compare two IC50 values?', 'First match the exact target, species, assay ID, class, format and endpoint. Check the original protocol and qualifiers. A shared unit alone is insufficient. Keep bounds such as <10 nM separate from exact values.'],
-  ['What if a source is missing?', 'Expand Source coverage. A timeout, an unqueried source and a completed lookup with zero records mean different things. Older runs may have unknown coverage. Check the source and save the run receipt first. A new search uses a credit.'],
-  ['How do I keep a run?', 'Open Run details, then Research notebook. Save a private project and notes, and download the JSON run record alongside your files. Local exports normally expire after 24 hours and may be removed earlier. History and notes do not preserve the files.'],
+  ['What if a source is missing?', 'Expand Run details for source coverage. A timeout, an unqueried source and a completed lookup with zero records mean different things. Older runs may have unknown coverage. Check the source and save the run receipt first. A new search uses a credit.'],
+  ['How do I keep a run?', 'Open Run details, then Research notebook. Save a private project and notes, and download the JSON run receipt alongside your files. Local exports normally expire after 24 hours and may be removed earlier. History and notes do not preserve the files.'],
   ['What information leaves the workspace?', 'Search sends your query to data providers. Review the prompt and query context before confirming an AI request. Starting the optional Europe PMC lookup sends the search term there. Keep confidential data out of these requests.'],
 ];
 
@@ -42,6 +41,22 @@ export default function ResourcesPage() {
             </div>
           </div>
           <div className="min-w-0"><Walkthrough /></div>
+        </section>
+        <section id="search-depth" className="mt-8 scroll-mt-20">
+          <h2 className="text-lg font-semibold">Choosing search depth</h2>
+          <p className="mt-2 text-sm leading-relaxed text-fg-muted">One hop follows direct links from the starting record. Two hops follow links from those neighbours. More hops can add indirect associations and take longer. Depth never guarantees completeness. Check the identities and source coverage in Run details.</p>
+          <h2 className="mt-6 text-lg font-semibold">Which Excel file should I use?</h2>
+          <table className="w-full text-left text-sm">
+            <thead><tr><th scope="col" className="py-2">Download</th><th scope="col">What it includes</th></tr></thead>
+            <tbody>{[
+              ['Full research workbook','Original enriched_data.xlsx for the whole run, independent of filters and checks.'],
+              ['Overview · Filtered compounds','All matching scored compounds in table order, including property columns.'],
+              ['Evidence · Matching measurements','All pages in Evidence sort order, using its own filters.'],
+              ['Evidence · Checked rows','All checked measurements, including hidden checks. No save needed.'],
+              ['Evidence · Saved shortlist','Last saved selection with project and private notes. Review before sharing.'],
+              ['Build QSAR dataset · Cohort + manifest','One compatible checked cohort with structures, provenance and decisions for the rest of the run.']
+            ].map(([name,scope])=><tr key={name} className="border-t border-line"><th scope="row" className="py-3 pr-4 align-top font-medium">{name}</th><td className="py-3 text-fg-muted">{scope}</td></tr>)}</tbody>
+          </table>
         </section>
         <h2 className="mb-3 mt-8 text-lg font-semibold">PDF guides</h2>
         <ul className="space-y-3">
