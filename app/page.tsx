@@ -512,10 +512,10 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
               </ResultsView>}
               {search&&!hasResults&&<ProgressView search={search} logLines={logLines}/>}
               {!search&&!choice&&<section className="panel p-6">
-                <p className="my-3 text-sm leading-6 text-fg-muted">{task==='Find molecules'?'Enter a protein name or ChEMBL target ID. Check species and assay context before selecting evidence.':task==='Build QSAR dataset'?'Start from a compound or protein. Choose one assay and review exclusions in Evidence.':task==='Explore pathways'?'Enter an accession or Reactome ID. Inspect mapped records and direct neighbors. This is pathway lookup, not enrichment.':task==='Find patents'?'Enter a compound name or publication number. Check relevance at source.':'Search a compound, protein or identifier. One hop shows direct links. A second hop follows links from those neighbors.'}</p>
+                <p className="my-3 text-sm leading-6 text-fg-muted">{task==='Find molecules'?'Enter a protein name or ChEMBL target ID. Check species and assay context before selecting evidence.':task==='Build QSAR dataset'?'Start from a compound or protein. Choose one assay and review exclusions in Evidence.':task==='Explore pathways'?'Enter an accession or Reactome ID. Inspect mapped records and direct neighbors. This is pathway lookup, not enrichment.':task==='Find patents'?'Enter a compound name or publication number. Check relevance at source.':'Start with a compound, protein or identifier. Use Advanced to follow additional links. Coverage varies by source.'}</p>
               <div className="mt-5 border-t border-line pt-4">
                 <h3 className="font-semibold">Watch a two-hop search</h3>
-                <p className="my-2 text-xs text-fg-muted">If the identity chooser appears, check the source ID, species and structure before running. This step may differ from the recording.</p>
+                <p className="my-2 text-xs text-fg-muted">Recorded on an earlier version. The old sample card has been retired. Confirm the ID, species or structure if prompted.</p>
                 <p className="my-2 text-xs text-fg-muted">
                   1 · Aspirin ligand search &nbsp; 2 · Tubulin protein search
                   <br />Recorded locally with public examples. Search waits shortened.

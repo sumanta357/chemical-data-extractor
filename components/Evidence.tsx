@@ -57,13 +57,13 @@ function Cell({field,r,compact}:{field:string;r:Row;compact:boolean}){
  if(field==='Compound')return <><strong>{r['Compound Name']||r['Compound ID']}</strong>
    <small>{r['Compound ID']}</small></>;
  if(field==='Target')return <>{r['Target Name']||r['Target ID']} · {r.Organism||'Species unknown'}<small>{r['Target ID']}</small></>;
- if(field==='Assay')return <>{r.Class} · {r.Assay||'ID missing'}<small>{r.Format||'Format unknown'}{r['Assay organism']&&r['Assay organism']!==r.Organism?' · '+r['Assay organism']:''}</small></>;
+ if(field==='Assay')return <>{r.Class} · {r.Assay||'ID missing'}<small>{[r.Format?.toLowerCase()!==r.Class?.toLowerCase()&&(r.Format||'Format unknown'),r['Assay organism']!==r.Organism&&r['Assay organism']].filter(Boolean).join(' · ')}</small></>;
  if(field==='Value')return <><strong>{r.Endpoint||'Endpoint missing'} {resultText(r)}</strong>
    {r.nM&&r.Unit!=='nM'&&<small>{resultText(r,true)}</small>}
    {r.Basis!=='Reported'&&<small>{r.Basis}</small>}
    {r.Caution&&<small className="font-semibold">{r.Caution}</small>}</>;
  return <>{citation(r)}<small>{r.Source}</small>
-   <details><summary>Record {r['Edge record']}</summary><small>{r.Basis}</small>
+   <details><summary>Record {r['Edge record']}</summary><small>{r.Basis==='Reported'?r.Basis:''}</small>
      <div>Assay organism · {r['Assay organism']||'Unknown'}</div>
      <code>{r.SMILES||'SMILES unavailable'}</code>
    </details></>;

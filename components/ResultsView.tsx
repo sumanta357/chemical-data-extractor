@@ -132,14 +132,6 @@ function compact(n: number | null | undefined): string {
   return n.toLocaleString();
 }
 
-/** One line of a long PubChem statement, without cutting mid-word. */
-function shorten(text: string, max = 220): string {
-  const clean = (text || '').trim();
-  if (clean.length <= max) return clean;
-  const cut = clean.slice(0, max);
-  const space = cut.lastIndexOf(' ');
-  return `${(space > 60 ? cut.slice(0, space) : cut).trimEnd()}…`;
-}
 
 /* ── Shared pieces ───────────────────────────────────────────────────────── */
 
@@ -701,7 +693,7 @@ function CompoundTable({ intel, loading }: { intel: DecisionIntel; loading: bool
         disabled={loading || saving || !rows.length || rows.length>1048575} onClick={exportView}>
         {saving ? 'Preparing Excel…' : 'Filtered compounds ('+rows.length+') · Excel'}
       </button>
-      <label className="ml-3 text-sm"><input type="checkbox" checked={properties} onChange={e=>{
+      <label className="inline-flex items-center gap-1.5 sm:ml-3 text-sm"><input type="checkbox" checked={properties} onChange={e=>{
         showProperties(e.target.checked);
         if(!e.target.checked&&COMPOUND_COLUMNS.slice(6).some(c=>c.key===sortKey)){setSortKey('name');setSortDir('asc');setLimit(100)}
       }}/> Property columns</label>
@@ -1049,7 +1041,6 @@ function SupportingEvidence({ intel }: { intel: DecisionIntel | null }) {
         <SectionHead
           title="Reported statements" detail={intel.toxicity.caveat}
         />
-        {statements.length > 0 ? (
           <ul className="mt-2 space-y-2">
             {statements.map((s) => (
               <li key={s.uid} className="text-xs leading-relaxed text-fg-muted">
@@ -1057,22 +1048,17 @@ function SupportingEvidence({ intel }: { intel: DecisionIntel | null }) {
                 <span className="rounded border border-line bg-surface px-1 py-0.5 text-[10px] font-medium uppercase tracking-wide text-fg-subtle">
                   {s.section}
                 </span>{' '}
-                {shorten(s.statement)}
-                <span className="ml-1 text-[10px] text-fg-subtle">
-                  (PubChem record{s.citation ? `; ${s.citation}` : ''} — literature
-                  statement, not a test result)
+                {s.statement}
+                <span className="ml-1 text-xs text-fg-subtle">
+                  PubChem record{s.citation?' · '+s.citation:''}
                 </span>
               </li>
             ))}
           </ul>
-        ) : (
-          <p className="mt-2 text-xs text-fg-muted">{intel.toxicity.caveat}</p>
-        )}
       </details>:<p className="text-sm text-fg-muted">No toxicity statements retrieved in scope. Safety remains unknown.</p>}
       {intel.vendors.compounds.some(v=>v.vendors_url)&&<details className="methodFold"><summary>Look up suppliers in PubChem</summary>
         <SectionHead title="External registry links" detail="Availability has not been checked."
         />
-        {intel.vendors.compounds.length > 0 ? (
           <ul className="mt-2 divide-y divide-line">
             {intel.vendors.compounds.map((v) => (
               <li key={v.uid} className="flex items-center justify-between gap-3 py-1.5 text-xs">
@@ -1094,9 +1080,6 @@ function SupportingEvidence({ intel }: { intel: DecisionIntel | null }) {
               </li>
             ))}
           </ul>
-        ) : (
-          <p>No registry identifiers in scope.</p>
-        )}
       </details>}
     </div>
   );
@@ -1596,7 +1579,7 @@ export default function ResultsView({search,task,signed,children}:Props & {task:
         </div>
         {tab === 'files' && (
           <div role="tabpanel" id="panel-files" aria-labelledby="tab-files">
-            <p className="mb-3 text-sm">Whole run · filters and checks do not change these files. In “Inhibitor Activities”, check Relation Type and Activity Evidence before interpreting a response. Join by the recorded IDs.</p>
+            <p className="text-sm">Use recorded IDs to join tables. “Inhibitor Activities” can include other measured responses.</p>
             {signed&&<RunRecord id={search.search_id} receiptOnly/>}
             <Files search={{...search,export_files:files}} />
           </div>

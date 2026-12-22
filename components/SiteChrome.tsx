@@ -36,24 +36,22 @@ export function SiteHeader({ current, nav, accountSlot }: HeaderProps) {
   return (
     <header className="sticky top-0 z-40 border-b border-line bg-canvas/90 backdrop-blur-md">
       <div className="mx-auto w-full max-w-content px-4 sm:px-6">
-        <div className="flex h-14 items-center gap-3">
+        <div className="flex h-14 items-center gap-1 sm:gap-3">
           <Link
             href="/"
-            className="flex min-w-0 items-center gap-2.5 rounded-md"
+            className="flex shrink-0 sm:min-w-0 sm:shrink items-center gap-2.5 rounded-md"
             aria-label="Chemical Data Extractor — home"
           >
             <Mark />
-            {/* Phones truncate the name to "Chemical Data Ext…". Let it wrap
-                to a second line there instead, and keep one line on sm+. */}
-            <span className="min-w-0 text-[13px] font-semibold leading-tight tracking-tight text-fg sm:truncate sm:text-[15px] sm:leading-normal">
+            <span className="hidden min-w-0 truncate text-[15px] font-semibold tracking-tight text-fg sm:block">
               Chemical Data Extractor
             </span>
           </Link>
 
-          <div className="ml-auto flex items-center gap-2">
+          <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
             <nav
               aria-label="Sections"
-              className="hidden items-center gap-1 md:flex"
+              className="hidden items-center gap-1 lg:flex"
             >
               {nav}
               <span aria-hidden className="mx-1 h-5 w-px bg-line" />
@@ -70,7 +68,7 @@ export function SiteHeader({ current, nav, accountSlot }: HeaderProps) {
                 Resources
               </Link>
             </nav>
-            <span aria-hidden className="hidden h-5 w-px bg-line md:block" />
+            <span aria-hidden className="hidden h-5 w-px bg-line lg:block" />
             <Link href="/pricing/" className="shrink-0 rounded-md px-1 py-2 text-sm font-semibold text-accent hover:underline">Pricing</Link>
             <ThemeToggle />
             {accountSlot}
@@ -79,7 +77,7 @@ export function SiteHeader({ current, nav, accountSlot }: HeaderProps) {
 
         {/* On narrow screens the section tabs get their own row rather than
             competing with the theme switcher for the same line. */}
-        <div className="-mx-1 flex items-center gap-0.5 overflow-x-auto pb-2 sm:gap-1 md:hidden">
+        <div className="-mx-1 flex items-center gap-0.5 overflow-x-auto pb-2 sm:gap-1 lg:hidden">
           {nav}
           <span aria-hidden className="mx-0.5 h-4 w-px shrink-0 bg-line sm:mx-1" />
           <Link

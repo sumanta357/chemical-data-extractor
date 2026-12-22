@@ -1304,7 +1304,7 @@ def decision_intel(
         "vendors": vendors,
         "toxicity": toxicity,
         "not_assessed": [
-            "PubChem toxicity statements do not establish safety. No hERG or Ames prediction is computed here.",
+            "Predicted toxicity (hERG or Ames) is unavailable. PubChem statements alone cannot establish safety.",
             "These records do not establish assay quality, target selectivity or efficacy.",
         ],
     }

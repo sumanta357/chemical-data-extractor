@@ -32,7 +32,7 @@ export default function ResourcesPage() {
           <div className="min-w-0">
             <h2 id="start" className="text-lg font-semibold">Follow a search from query to evidence</h2>
             <p className="mt-2 text-sm leading-relaxed text-fg-muted">
-              Watch a two-hop search for Aspirin and Tubulin. A separate human EGFR example shows how to check comparable records and export a shortlist.
+              Watch a two-hop search for Aspirin and Tubulin in an earlier version. The old sample card has been retired. A separate human EGFR example shows how to check comparable records and export a shortlist.
             </p>
             <p className="mt-2 text-xs text-fg-muted">1 min 40 sec · English captions · Search waits shortened</p>
             <div className="mt-4 flex flex-wrap gap-3">

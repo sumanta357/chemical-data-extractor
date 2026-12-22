@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState, type FormEvent } from 'react';
-import { ChevronIcon, SearchIcon, SpinnerIcon } from '@/components/icons';
+import { SearchIcon, SpinnerIcon } from '@/components/icons';
 import {
   btnPrimary,
   cx,
@@ -114,11 +114,7 @@ export default function SearchForm({ onSearch, isRunning, task }: Props) {
   return (
     <form onSubmit={handleSubmit} className="panel p-5">
 
-      {/* Reference material, collapsed by default: it explains the two controls
-          below rather than being part of running a search. */}
-      <p className="text-xs leading-5 text-fg-muted">Each hop follows one more layer of links. Coverage varies by source. <a className="text-accent underline" href="/resources/#search-depth" target="_blank" rel="noreferrer">Search guide ↗</a></p>
-
-      <div className="mt-5">
+      <div className="mt-1">
         <label htmlFor="search-query" className="label">
           Query
         </label>
@@ -219,7 +215,7 @@ export default function SearchForm({ onSearch, isRunning, task }: Props) {
           </p>
         )}
       </details>
-      <p className="mt-3 text-xs text-fg-muted">Run search sends your query to scientific databases. Use public identifiers. More hops expand the graph without guaranteeing coverage.</p>
+      <p className="mt-3 text-xs text-fg-muted">Search sends your query to scientific databases. Use public identifiers. <a className="text-accent underline" href="/resources/#search-depth" target="_blank" rel="noreferrer">Search guide ↗</a></p>
       <button
         type="submit"
         disabled={!query.trim() || isRunning}
