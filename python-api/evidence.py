@@ -103,14 +103,21 @@ def measurement(edge, nodes, index):
             caution.append("No compatible conversion")
     except InvalidOperation:
         caution.append("Missing or non-positive numeric value")
-    source = "ChEMBL activity "+clean("activity_id") if clean("activity_id") else assay
+    provider = clean("source").strip()
+    activity = clean("activity_id")
+    if activity:
+        source = f"{provider or 'Unknown provider'} activity {activity}"
+    elif assay:
+        source = f"{provider or 'Unknown provider'} assay {assay}"
+    else:
+        source = f"{provider or 'Unknown provider'} · edges.csv record {index}"
     extra = {"Reported "+k:clean("raw_"+k) for k in ("value","relation","type","units")} if fallback else {}
     return {"Compound":identity(a),"Target":identity(b),"Organism":organism,
             "Class":category,"Assay":assay,"Endpoint":endpoint,"Value":value or clean("raw_text_value"),
             "Qualifier":qualifier,"Unit":unit,"nM":nm,"Caution":" · ".join(caution),
-            "Source":source or (clean("source")+" · " if clean("source") else "")+"edges.csv record "+str(index),"Citation":clean("document"),
+            "Source":source, "Citation":clean("document"),
             "Assay organism":clean("assay_organism"),"Assay type":kind,"Format":fmt,
-            "Basis":"Standardized fallback" if fallback else "Reported" if raw else "Standardized or legacy fields only",
+            "Provider":provider, "Basis":"Standardized fallback" if fallback else "Reported" if raw else "Standardized or legacy fields only",
             "Edge record":str(index),"Text value":clean("raw_text_value"),
             "Standard endpoint":clean("activity_type"),"Standard value":clean("activity_value"),
             "Standard unit":clean("units"),"Standard relation":clean("standard_relation"),
@@ -231,7 +238,10 @@ def restore_selection(data, saved):
             return saved
     lookup = {row["Edge record"]: i for i, row in enumerate(data["rows"])}
     ids = [lookup.get(row.get("Edge record")) for row in saved["rows"]]
-    if ids and all(i is not None and all(data["rows"][i].get(k)==v for k,v in row.items()) for i, row in zip(ids, saved["rows"])):
+    # The displayed attribution changed. Require both original files, edge
+    # number and every other field to match. Never rewrite a saved workbook.
+    if ids and all(i is not None and all(data["rows"][i].get(k)==v for k,v in row.items() if k!="Source")
+                   for i, row in zip(ids, saved["rows"])):
         return dict(saved, indices=ids, fingerprint=data["fingerprint"])
     return saved
 
@@ -266,7 +276,7 @@ def cohort_preview(rows):
             reason.append("missing assay format")
         if not row.get("Citation"):
             reason.append("missing citation")
-        result.append(dict(key=[row.get(k,"") for k in COHORT], smiles=structures[i],
+        result.append(dict(key=[row.get(k,"") for k in COHORT]+[row.get("Provider","")], smiles=structures[i],
                            duplicate=bool(structures[i] and counts[structures[i]]>1),
                            reason=", ".join(reason)))
     return result
@@ -298,7 +308,7 @@ def compound_workbook(rows):
     wb = Workbook(write_only=True)
     sheet = wb.create_sheet("Compound view")
     sheet.freeze_panes = "A2"
-    sheet.append(["Compound Name", "Grade", "Median pChEMBL", "Range", "Measurements", "Targets",
+    sheet.append(["Compound Name", "Known assay IDs", "Median pChEMBL", "Range", "Measurements", "Targets",
                   "MW (g/mol)", "XLogP3", "TPSA (Å²)", "H-bond donors", "H-bond acceptors",
                   "Rot. bonds", "Lipinski", "Compound ID", "SMILES", "Structure status"])
 
@@ -314,9 +324,9 @@ def compound_workbook(rows):
     for row in rows:
         lo, hi = row.get("low"), row.get("high")
         props = row.get("physchem") or {}
-        values = [row["name"], row["grade"], row["potency_score"],
+        values = [row["name"], row["evidence_count"], row["potency_score"],
                   f"{lo:.2f}–{hi:.2f}" if lo is not None and hi is not None else None,
-                  row["evidence_count"], row["target_count"], row.get("molecular_weight"),
+                  row["datapoints"], row["target_count"], row.get("molecular_weight"),
                   *(props.get(k) for k in ("xlogp","tpsa","hbd","hba","rotatable_bonds","lipinski_violations")),
                   row["uid"],row.get("smiles"),structure(row.get("smiles") or "")[1]]
         sheet.append([literal(value) for value in values])

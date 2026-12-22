@@ -1,25 +1,4 @@
-"""Decision intelligence layered on a finished search.
-
-Scientists do not act on raw table rows; they act on verdicts. This module
-turns the graph a search already produced (nodes.csv / edges.csv) into the
-four deliverables that justify paying for the tool:
-
-  * Compound Feasibility Verdict — an A–F efficacy grade from aggregated
-    affinity values, plus IP freedom status from the patent nodes.
-  * Dark Literature — prior-art overlap between compounds and patents, the
-    proxy for "this scaffold was tried and abandoned".
-  * Mechanism-of-Action Storyboard — the evidence blocks (targets, PDB
-    structures, potency, patents, publications) assembled into a narrative.
-  * Vendor Sourcing — which compounds can be bought, linked to PubChem's
-    vendor registry.
-
-Everything here is computed offline from the export files, so it is instant,
-deterministic, and works on ephemeral free-tier containers. Where real
-verdicts would need external data the engine does not have (EPA CompTox
-mutagenicity screens, full patent claim text), the field says so explicitly
-rather than inventing a number — a fabricated toxicity flag is worse than
-no flag. The graph is the only input.
-"""
+"""Descriptive views of a saved graph. Keep source observations separate from interpretation."""
 
 from __future__ import annotations
 
@@ -32,18 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
-# Grade bands on the pChEMBL scale (-log10 molar), the convention ChEMBL
-# itself uses: 9.0 is sub-nanomolar territory, 6.0 is around 1 uM.
-GRADE_BANDS: List[Tuple[float, str, str]] = [
-    (9.0, "A", "potent"),
-    (8.0, "B", "strong"),
-    (7.0, "C", "moderate"),
-    (6.0, "D", "weak"),
-    (0.0, "F", "negligible"),
-]
-
-# How many compounds to give individual verdicts for, worst excluded: the
-# response is read by a human scanning one screen.
+# Maximum compound examples in the activity preview.
 MAX_COMPOUND_VERDICTS = 8
 
 _YEAR_RE = re.compile(r"(19|20)\d{2}")
@@ -162,7 +130,7 @@ def _is_patent_document(uid: str, number: str) -> bool:
 import sys
 if str(Path(__file__).resolve().parent.parent / "api") not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "api"))
-from measurement_score import _AFFINITY_KINDS, _pchembl_value, assay_family
+from measurement_score import _AFFINITY_KINDS, _pchembl_value, assay_family, qualifier
 
 
 def _label(value: str) -> str:
@@ -171,25 +139,8 @@ def _label(value: str) -> str:
     return parts[-1] if parts else ""
 
 
-def _grade_for(score: float) -> Tuple[str, str]:
-    for floor, grade, word in GRADE_BANDS:
-        if score >= floor:
-            return grade, word
-    return "F", "negligible"  # pragma: no cover - bands end at 0.0
-
-
-# ── 1. Feasibility verdict ───────────────────────────────────────────────────
-
-
 def _affinity_records(edges: List[Dict[str, str]]) -> List[Dict[str, Any]]:
-    """Every usable affinity measurement, with its compound and target.
-
-    Every value is normalised through `_pchembl_value`, so a recorded ChEMBL
-    pChEMBL and a BindingDB nanomolar IC50 land on the same scale. A bare number
-    on a relation like HAS_STRUCTURE is not an affinity and never reaches the
-    grade. Censored values (>, <) and % inhibition are not affinity values and
-    are left out, not guessed at.
-    """
+    """Collect convertible observations. A common unit does not establish comparability."""
     records: List[Dict[str, Any]] = []
     for edge in edges:
         src = (edge.get(":START_ID") or "").strip()
@@ -214,39 +165,45 @@ def _affinity_records(edges: List[Dict[str, str]]) -> List[Dict[str, Any]]:
                 "value_text": (edge.get("activity_value") or "").strip(),
                 "units": (edge.get("units") or "").strip(),
                 "source": (edge.get("source") or "").strip(),
+                "organism": (edge.get("organism") or "").strip(),
+                "assay_organism": (edge.get("assay_organism") or "").strip(),
+                "format": (edge.get("assay_format") or "").strip(),
+                "assay_type": (edge.get("assay_type") or "").strip(),
+                "relation": qualifier(edge),
             }
         )
     return records
 
 
-def _evidence_count(records: List[Dict[str, Any]]) -> int:
-    """How many independent measurements support a grade.
-
-    Mirror sources (ChEMBL, BindingDB, Guide to Pharmacology) can repeat one
-    assay. When the export carries assay IDs, count unique ones. Otherwise
-    count unique activity-kind/value pairs so an identical mirror row does
-    not inflate the evidence.
-    """
-    assays = {r["assay"] for r in records if r.get("assay")}
-    if assays:
-        return len(assays)
-    return len({(r["kind"], round(r["value"], 2)) for r in records})
+def _counts(records):
+    """IDs are source scoped. An absent assay ID does not identify a replicate."""
+    ids = {(r["source"].casefold(), r["assay"]) for r in records if r["assay"]}
+    missing = sum(not r["assay"] for r in records)
+    return {"evidence_count": len(ids), "missing_assay_ids": missing}
 
 
-def _family_stats(records: List[Dict[str, Any]]) -> Dict[str, Any]:
-    out: Dict[str, Any] = {}
+def _stats(records):
+    # One observation can be shown as recorded. To pool rows, require a single
+    # fully described exact assay for the same compound and molecular target.
+    keys = ("compound", "target", "organism", "assay_organism", "family", "kind",
+            "format", "assay_type", "source", "assay", "relation")
+    if len(records) > 1:
+        first = records[0]
+        same = all(first[k].casefold() not in ("", "unknown", "none", "unclassified", "—")
+                   and all(r[k] == first[k] for r in records) for k in keys)
+        if not same or first["relation"] != "=" or first["family"] == "other":
+            return {"median": None, "low": None, "high": None}
+    values = [r["value"] for r in records]
+    if not values:
+        return {"median": None, "low": None, "high": None}
+    return {"median": round(_median(values), 2), "low": min(values), "high": max(values)}
+
+
+def _family_stats(records):
+    out = {}
     for family in ("binding", "functional", "cell-based", "other"):
-        vals = [r["value"] for r in records if r["family"] == family]
-        out[family] = (
-            {
-                "n": len(vals),
-                "median": round(_median(vals), 2),
-                "low": round(min(vals), 2),
-                "high": round(max(vals), 2),
-            }
-            if vals
-            else {"n": 0, "median": None, "low": None, "high": None}
-        )
+        group = [r for r in records if r["family"] == family]
+        out[family] = {"n": len(group), **_stats(group)}
     return out
 
 
@@ -318,13 +275,7 @@ def feasibility_verdict(
     min_pchembl: Optional[float] = None,
     properties: Optional[Dict[str, Dict[str, str]]] = None,
 ) -> Dict[str, Any]:
-    """Aggregate affinity values per compound and per compound x target.
-
-    A pooled grade hides selectivity: a compound that binds five kinases at
-    6.5 looks as weak as its best target allows. Each compound therefore
-    carries one grade per target (median, n, range, binding vs functional),
-    and a selectivity gap when it has two or more targets.
-    """
+    """Describe scored coverage without inferring efficacy or target preference."""
     names = {
         _row_uid(row): (row.get("name") or _row_uid(row)).strip()
         for row in nodes
@@ -341,27 +292,19 @@ def feasibility_verdict(
     if min_pchembl is not None:
         records = [r for r in records if r["value"] >= min_pchembl]
 
-    all_values = [r["value"] for r in records]
-    if not all_values:
-        reason = (
-            "No quantitative affinity values (pChEMBL, IC50, Ki) surfaced in "
-            "this graph, so no potency grade can be computed."
-            if not target and min_pchembl is None
-            else "No quantitative affinity values remain for this filter, so "
-            "no potency grade can be computed. Clear the filter or lower the "
-            "minimum pChEMBL."
-        )
-        return {
-            "grade": "N/A",
-            "label": None,
-            "scored_compounds": 0,
-            "affinity_datapoints": 0,
-            "method": "pchembl_median_per_target",
-            "compounds": [],
-            "targets": [],
-            "families": _family_stats([]),
-            "note": reason,
-        }
+    # Include bounded-only identities in the scope disclosure, without turning
+    # their limits into measurements eligible for the scored compound export.
+    bound_ids, other_ids = set(), set()
+    for edge in edges:
+        uid, dest = edge.get(":START_ID", ""), edge.get(":END_ID", "")
+        if not _has_prefix(uid, _COMPOUND_PREFIXES) or not _has_prefix(dest, _TARGET_PREFIXES):
+            continue
+        if (target and dest != target) or not edge.get("activity_value"):
+            continue
+        if qualifier(edge) in ("<", ">", "<=", ">=", "≤", "≥"):
+            bound_ids.add(uid)
+        else:
+            other_ids.add(uid)
 
     # ── Compound x target groups ────────────────────────────────────────
     by_pair: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
@@ -374,35 +317,22 @@ def feasibility_verdict(
 
     compounds: List[Dict[str, Any]] = []
     for uid, recs in by_compound.items():
-        score = _median([r["value"] for r in recs])
-        c_grade, c_word = _grade_for(score)
+        stats = _stats(recs)
         target_entries: List[Dict[str, Any]] = []
         seen_targets = {r["target"] for r in recs}
         for tgt in seen_targets:
             trecs = by_pair[(uid, tgt)]
-            tvals = [r["value"] for r in trecs]
-            tmedian = _median(tvals)
-            t_grade, t_word = _grade_for(tmedian)
             target_entries.append(
                 {
                     "uid": tgt,
                     "name": names.get(tgt, tgt),
-                    "grade": t_grade,
-                    "label": t_word,
-                    "median": round(tmedian, 2),
+                    "grade": None, "label": None,
                     "datapoints": len(trecs),
-                    "evidence_count": _evidence_count(trecs),
-                    "low": round(min(tvals), 2),
-                    "high": round(max(tvals), 2),
+                    **_counts(trecs), **_stats(trecs),
                     "families": _family_stats(trecs),
                 }
             )
-        target_entries.sort(key=lambda t: (-t["median"], t["name"]))
-        selectivity_gap = (
-            round(target_entries[0]["median"] - target_entries[1]["median"], 2)
-            if len(target_entries) >= 2
-            else None
-        )
+        target_entries.sort(key=lambda t: (t["name"], t["uid"]))
         row = compound_rows.get(uid, {})
         refs = _cross_refs(row) if row else {}
         props = (properties or {}).get(uid, {})
@@ -419,17 +349,15 @@ def feasibility_verdict(
             {
                 "uid": uid,
                 "name": names.get(uid, uid),
-                "grade": c_grade,
-                "label": c_word,
-                "potency_score": round(score, 2),
+                "grade": None, "label": None,
+                "potency_score": stats["median"],
                 "datapoints": len(recs),
-                "evidence_count": _evidence_count(recs),
-                "best_value": round(max(r["value"] for r in recs), 2),
-                "low": round(min(r["value"] for r in recs), 2),
-                "high": round(max(r["value"] for r in recs), 2),
+                **_counts(recs),
+                "best_value": stats["high"],
+                "low": stats["low"], "high": stats["high"],
                 "targets": target_entries,
                 "target_count": len(target_entries),
-                "selectivity_gap": selectivity_gap,
+                "selectivity_gap": None,
                 "families": _family_stats(recs),
                 "smiles": smiles,
                 "formula": formula,
@@ -448,59 +376,44 @@ def feasibility_verdict(
                 ),
             }
         )
-    compounds.sort(key=lambda c: (-c["potency_score"], c["name"]))
+    compounds.sort(key=lambda c: (c["name"], c["uid"]))
 
 
     # ── Target summaries ────────────────────────────────────────────────
     target_summaries: List[Dict[str, Any]] = []
-    for tgt in {r["target"] for r in records}:
-        trecs = [r for r in records if r["target"] == tgt]
-        tvals = [r["value"] for r in trecs]
-        tmedian = _median(tvals)
-        t_grade, t_word = _grade_for(tmedian)
+    per_target = {}
+    for rec in records:
+        per_target.setdefault(rec["target"], []).append(rec)
+    for tgt, trecs in per_target.items():
         tcompounds = {r["compound"] for r in trecs}
         target_summaries.append(
             {
                 "uid": tgt,
                 "name": names.get(tgt, tgt),
-                "grade": t_grade,
-                "label": t_word,
-                "median": round(tmedian, 2),
+                "grade": None, "label": None,
                 "datapoints": len(trecs),
-                "evidence_count": _evidence_count(trecs),
-                "low": round(min(tvals), 2),
-                "high": round(max(tvals), 2),
+                **_counts(trecs), **_stats(trecs),
                 "compound_count": len(tcompounds),
                 "families": _family_stats(trecs),
             }
         )
-    target_summaries.sort(key=lambda t: (-t["median"], t["name"]))
-
-    median = _median(all_values)
-    grade, word = _grade_for(median)
-
+    target_summaries.sort(key=lambda t: (t["name"], t["uid"]))
+    total = _stats(records)
     return {
-        "grade": grade,
-        "label": word,
+        "grade": None, "label": None,
         "scored_compounds": len(by_compound),
+        "bounds_only": len(bound_ids - other_ids - set(by_compound)),
         "affinity_datapoints": len(records),
-        "evidence_count": _evidence_count(records),
-        "median_pchembl": round(median, 2),
-        "low": round(min(all_values), 2),
-        "high": round(max(all_values), 2),
+        **_counts(records),
+        "median_pchembl": total["median"], "low": total["low"], "high": total["high"],
         "families": _family_stats(records),
-        "method": "pchembl_median_per_target",
-        "compounds": compounds,
-        "targets": target_summaries,
-        "note": (
-            "Grade is the median pChEMBL (-log10 molar) across the affinity "
-            "measurements in scope: A >= 9.0, B >= 8.0, C >= 7.0, D >= 6.0, "
-            "F below. Summaries may mix conditions. Compare like assays in Evidence. "
-            "Legacy classification uses endpoint heuristics. Cell-based responses are shown "
-            "separately. Only numeric values with a known unit or a recorded "
-            "pChEMBL are scored; % inhibition and censored values (>, <) are "
-            "left out."
-        ),
+        "method": "assay_context_v2",
+        "compounds": compounds, "targets": target_summaries,
+        "note": ("No quantitative affinity values in scope. Review bounds and other measurements in Evidence."
+                 if not records else
+                 "A log summary requires one observation or matching exact measurements for the same "
+                 "compound, target, species, source, assay, format and endpoint. Check the protocol. "
+                 "Legacy records may lack qualifiers or infer assay class from the endpoint."),
     }
 
 
@@ -1037,7 +950,7 @@ def _pdb_ref(value: str) -> Optional[str]:
 def moa_storyboard(
     nodes: List[Dict[str, str]], edges: List[Dict[str, str]], query: str
 ) -> Dict[str, Any]:
-    """Assemble the evidence blocks for a MoA narrative from the graph."""
+    """Count all observations before selecting examples in source order."""
     rows = {_row_uid(row): row for row in nodes}
 
     structures: List[Dict[str, Any]] = []
@@ -1057,9 +970,6 @@ def moa_storyboard(
                 structures.append({"pdb_id": ref, "compound": src_row.get("name", src)})
         pchembl = _pchembl_value(edge)
         if pchembl is not None:
-            kind = (edge.get("activity_type") or "").strip().upper().replace(" ", "")
-            if kind.startswith("P") and kind[1:] in _AFFINITY_KINDS:
-                kind = kind[1:]
             potency_edges.append(
                 {
                     "compound": src_row.get("name", src),
@@ -1069,7 +979,11 @@ def moa_storyboard(
                     "activity_type": (edge.get("activity_type") or "").strip(),
                     "family": assay_family(edge),
                     "assay_id": (edge.get("assay_id") or "").strip(),
-                    "value": edge.get("activity_value", "").strip(),
+                    "value": (edge.get("activity_value") or "").strip(),
+                    "organism": edge.get("organism") or tgt_row.get("organism") or "",
+                    "source": edge.get("source") or "",
+                    "record_id": edge.get("activity_id") or edge.get("document") or "",
+                    "qualifier": qualifier(edge) or "",
                     "units": (edge.get("units") or "").strip(),
                     "pchembl": pchembl,
                 }
@@ -1079,12 +993,11 @@ def moa_storyboard(
         if _has_prefix(tgt, _PATENT_PREFIXES) or _label(tgt_row.get(":LABEL", "")) == "PATENT":
             patents += 1
 
-    potency_edges.sort(key=lambda p: -p["pchembl"])
     targets: Dict[str, Dict[str, Any]] = {}
-    for p in potency_edges[:12]:
+    for p in potency_edges:
         entry = targets.setdefault(
             p["target_uid"],
-            {"uid": p["target_uid"], "name": p["target"], "best": p, "count": 0},
+            {"uid": p["target_uid"], "name": p["target"], "example": p, "count": 0},
         )
         entry["count"] += 1
 
@@ -1102,7 +1015,9 @@ def moa_storyboard(
         "query": query,
         "targets": list(targets.values()),
         "structures": structures[:8],
+        "structure_count": len({s["pdb_id"] for s in structures}),
         "potency_edges": potency_edges[:12],
+        "activity_count": len(potency_edges),
         "compounds": compounds,
         "publications": publications,
         "patents": patents,
@@ -1215,12 +1130,8 @@ def vendor_sourcing(nodes: List[Dict[str, str]]) -> Dict[str, Any]:
 
     return {
         "compounds": compounds,
-        "registry": "PubChem Substance (vendor xref: Sigma-Aldrich, Enamine, MolPort, WuXi...)",
-        "note": (
-            "Availability is resolved live from PubChem's vendor registry at "
-            "query time via the links; the graph itself does not store vendor "
-            "catalogues."
-        ),
+        "registry": "PubChem",
+        "note": "External lookup only. Verify identity and availability with the supplier.",
     }
 
 
@@ -1393,11 +1304,7 @@ def decision_intel(
         "vendors": vendors,
         "toxicity": toxicity,
         "not_assessed": [
-            "Predicted toxicity (hERG, Ames mutagenicity): not computed — this "
-            "bundle reports the statements PubChem publishes, not a model's "
-            "guess, and an invented flag would be worse than none.",
-            "ChEMBL target confidence and assay quality scores: not exported "
-            "on the graph edges, so every numeric measurement in scope is "
-            "weighted equally.",
+            "PubChem toxicity statements do not establish safety. No hERG or Ames prediction is computed here.",
+            "These records do not establish assay quality, target selectivity or efficacy.",
         ],
     }

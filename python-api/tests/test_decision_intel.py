@@ -61,27 +61,55 @@ class DecisionMath(unittest.TestCase):
         self.nodes = list(__import__("csv").DictReader(NODES_CSV.splitlines()))
         self.edges = list(__import__("csv").DictReader(EDGES_CSV.splitlines()))
 
-    def test_overall_grade_is_median_of_all_datapoints(self):
-        # Affinity set: {8.68, 8.48} (IC50 pChEMBLs) + 5.51. The 9.1 riding on
-        # a HAS_STRUCTURE edge is not an affinity and must be excluded.
+    def test_overall_counts_without_pooled_grade(self):
         result = decision.feasibility_verdict(self.nodes, self.edges)
-        self.assertEqual(result["grade"], "B")
+        self.assertIsNone(result["grade"])
         self.assertEqual(result["affinity_datapoints"], 3)
         self.assertEqual(result["scored_compounds"], 2)
 
-    def test_per_compound_grades_split_sharply(self):
+    def test_no_per_compound_letter_grades(self):
         result = decision.feasibility_verdict(self.nodes, self.edges)
         by_name = {c["name"]: c for c in result["compounds"]}
-        self.assertEqual(by_name["Dartacitinib"]["grade"], "B")  # median 8.58
-        self.assertEqual(by_name["Failtolinib"]["grade"], "F")   # 5.51
+        self.assertIsNone(by_name["Dartacitinib"]["grade"])
+        self.assertIsNone(by_name["Failtolinib"]["grade"])
         self.assertEqual(by_name["Dartacitinib"]["datapoints"], 2)
+
+    def test_assay_context_and_counts(self):
+        from evidence import measurement
+        a = {":START_ID":"COMPOUND:C", ":END_ID":"TARGET:X", ":TYPE":"MEASURED_ACTIVITY",
+             "assay_type":"B", "assay_format":"single protein", "organism":"Human",
+             "assay_organism":"Human", "assay_id":"A", "activity_type":"Ki",
+             "activity_value":"1", "units":"nM", "standard_relation":"=",
+             "source":"Fixture", "activity_id":"ACT1"}
+        same = dict(a, activity_value="10")
+        self.assertEqual(decision.feasibility_verdict([], [a, same])["median_pchembl"], 8.5)
+        b = dict(a, activity_type="IC50", assay_format="cell-based", assay_type="F",
+                 activity_value="10000", assay_id="B")
+        c = dict(b, **{":END_ID":"TARGET:Y"}, organism="Mouse", activity_value="100000", assay_id="C")
+        d = dict(a, **{":START_ID":"COMPOUND:D"}, standard_relation=">", activity_value="20")
+        result = decision.feasibility_verdict([], [a,b,c,d])
+        self.assertEqual((result["bounds_only"],result["scored_compounds"]), (1,1))
+        self.assertIsNone(result["median_pchembl"])
+        self.assertIsNone(result["compounds"][0]["selectivity_gap"])
+        self.assertIsNone(result["compounds"][0]["potency_score"])
+        self.assertIsNone(next(x for x in result["targets"] if x["uid"]=="TARGET:X")["median"])
+        self.assertEqual(measurement(a,{},1)["Source"], "Fixture activity ACT1")
+        self.assertIn("Unknown provider",measurement(dict(a,source=""),{},1)["Source"])
+        many = [a]*73
+        counts = decision.feasibility_verdict([],many)
+        self.assertEqual((counts["affinity_datapoints"],counts["evidence_count"]), (73,1))
+        shown = decision.moa_storyboard([],many,"fixture")
+        self.assertEqual((shown["activity_count"],len(shown["potency_edges"]),shown["targets"][0]["count"]), (73,12,73))
+        mixed = decision.feasibility_verdict([], [a,dict(a,source="Other"),dict(a,assay_id="")])
+        self.assertEqual((mixed["evidence_count"],mixed["missing_assay_ids"]), (2,1))
+        self.assertIsNone(mixed["median_pchembl"])
 
     def test_no_affinity_data_degrades_honestly(self):
         # Without a pChEMBL and without units a raw number cannot be placed on
         # the potency scale, so it must not be graded.
         edges = [dict(e, pchembl_value="", units="") for e in self.edges]
         result = decision.feasibility_verdict(self.nodes, edges)
-        self.assertEqual(result["grade"], "N/A")
+        self.assertIsNone(result["grade"])
         self.assertIn("No quantitative affinity", result["note"])
 
     def test_nanomolar_ic50_is_converted_to_pchembl(self):
@@ -101,12 +129,12 @@ COMPOUND:CHEMBL222,TARGET:EGFR,INHIBITS,IC50,2.1,nM,
         self.assertAlmostEqual(
             by_uid["COMPOUND:CHEMBL111"]["potency_score"], 1.71, places=2
         )
-        self.assertEqual(by_uid["COMPOUND:CHEMBL111"]["grade"], "F")
+        self.assertIsNone(by_uid["COMPOUND:CHEMBL111"]["grade"])
         self.assertAlmostEqual(
             by_uid["COMPOUND:CHEMBL222"]["potency_score"], 8.68, places=2
         )
-        self.assertEqual(by_uid["COMPOUND:CHEMBL222"]["grade"], "B")
-        self.assertLess(result["median_pchembl"], 9)
+        self.assertIsNone(by_uid["COMPOUND:CHEMBL222"]["grade"])
+        self.assertIsNone(result["median_pchembl"])
 
     def test_units_are_honoured_for_micromolar_and_log_values(self):
         edges = list(
@@ -137,7 +165,7 @@ COMPOUND:CHEMBL222,TARGET:EGFR,BINDS,pKi,7.4,,
         ]
         result = decision.feasibility_verdict(self.nodes, edges)
         self.assertAlmostEqual(result["median_pchembl"], 1.71, places=2)
-        self.assertEqual(result["compounds"][0]["grade"], "F")
+        self.assertIsNone(result["compounds"][0]["grade"])
 
     def test_moa_reads_activities_without_a_recorded_pchembl(self):
         edges = list(
@@ -149,7 +177,7 @@ COMPOUND:CHEMBL111,TARGET:EGFR,INHIBITS,IC50,2.1,nM,
         )
         result = decision.moa_storyboard(self.nodes, edges, "kinase y")
         self.assertEqual(result["targets"][0]["name"], "TARGET:EGFR")
-        self.assertAlmostEqual(result["targets"][0]["best"]["pchembl"], 8.68, places=2)
+        self.assertAlmostEqual(result["targets"][0]["example"]["pchembl"], 8.68, places=2)
 
     def test_document_age_never_decides_legal_status(self):
         for year in (2039,2042,2098):
@@ -368,7 +396,7 @@ COMPOUND:CHEMBL111,TARGET:EGFR,INHIBITS,IC50,2.1,nM,
                 tmp, "kinase y", exports_root=str(engine_app.EXPORTS_DIR)
             )
             self.assertIsNotNone(bundle)
-            self.assertEqual(bundle["feasibility"]["grade"], "B")
+            self.assertIsNone(bundle["feasibility"]["grade"])
             self.assertIsNone(
                 decision.decision_intel(
                     "/etc", "q", exports_root=str(engine_app.EXPORTS_DIR)
@@ -451,7 +479,7 @@ class DecisionEndpoint(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         body = res.json()
         self.assertEqual(body["search_id"], "ab12cd34")
-        self.assertEqual(body["feasibility"]["grade"], "B")
+        self.assertIsNone(body["feasibility"]["grade"])
         self.assertEqual(body["ip"]["status"], "documents_found")
         self.assertIn("dark_literature", body)
         self.assertIn("vendors", body)
@@ -542,14 +570,14 @@ COMPOUND:CHEMBL222,PATENT:US5444444-1995,PATENTED_IN,1.0,,,,,,,
         self.nodes = list(csv.DictReader(self.NODES.splitlines()))
         self.edges = list(csv.DictReader(self.EDGES.splitlines()))
 
-    def test_compound_gets_a_grade_per_target_and_a_selectivity_gap(self):
+    def test_incomplete_context_does_not_support_selectivity(self):
         result = decision.feasibility_verdict(self.nodes, self.edges)
         dart = next(c for c in result["compounds"] if c["name"] == "Dartacitinib")
         by_target = {t["name"]: t for t in dart["targets"]}
-        self.assertEqual(by_target["EGFR"]["grade"], "B")
-        self.assertEqual(by_target["EGFR"]["median"], 8.68)
+        self.assertIsNone(by_target["EGFR"]["grade"])
+        self.assertIsNone(by_target["EGFR"]["median"])
         self.assertEqual(by_target["JAK1"]["median"], 8.0)
-        self.assertAlmostEqual(dart["selectivity_gap"], 0.68, places=2)
+        self.assertIsNone(dart["selectivity_gap"])
         self.assertEqual(dart["target_count"], 2)
 
     def test_mirror_rows_do_not_inflate_evidence(self):
@@ -563,7 +591,8 @@ COMPOUND:CHEMBL222,PATENT:US5444444-1995,PATENTED_IN,1.0,,,,,,,
     def test_binding_and_functional_are_reported_separately(self):
         result = decision.feasibility_verdict(self.nodes, self.edges)
         dart = next(c for c in result["compounds"] if c["name"] == "Dartacitinib")
-        self.assertEqual(dart["families"]["functional"]["median"], 8.68)
+        self.assertIsNone(dart["families"]["functional"]["median"])
+        self.assertEqual(dart["families"]["functional"]["n"], 2)
         self.assertEqual(dart["families"]["binding"]["median"], 8.0)
         self.assertEqual(dart["families"]["binding"]["n"], 1)
 
@@ -574,7 +603,7 @@ COMPOUND:CHEMBL222,PATENT:US5444444-1995,PATENTED_IN,1.0,,,,,,,
         self.assertEqual(result["scored_compounds"], 1)
         self.assertEqual(result["compounds"][0]["name"], "Dartacitinib")
         self.assertEqual(result["targets"][0]["name"], "JAK1")
-        self.assertEqual(result["grade"], "B")
+        self.assertIsNone(result["grade"])
 
     def test_min_pchembl_drops_weak_compounds_and_keeps_counts(self):
         result = decision.feasibility_verdict(self.nodes, self.edges, min_pchembl=6.0)

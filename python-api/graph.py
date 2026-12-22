@@ -13,7 +13,7 @@ API_DIR = Path(__file__).resolve().parent.parent / "api"
 if str(API_DIR) not in sys.path:
     sys.path.insert(0, str(API_DIR))
 
-from measurement_score import _pchembl_value, activity_label  # noqa: E402
+from measurement_score import _pchembl_value, activity_label, assay_family  # noqa: E402
 
 NODE_LIMIT = 450
 EDGE_LIMIT = 1200
@@ -82,7 +82,7 @@ def build(export_dir, node_limit=NODE_LIMIT, edge_limit=EDGE_LIMIT):
     edges = []
     edge_total = 0
     with edges_file.open("r", encoding="utf-8-sig", newline="") as stream:
-        for row in csv.DictReader(stream):
+        for index, row in enumerate(csv.DictReader(stream), 1):
             source = (row.get(":START_ID") or "").strip()
             target = (row.get(":END_ID") or "").strip()
             if not source or not target:
@@ -105,6 +105,8 @@ def build(export_dir, node_limit=NODE_LIMIT, edge_limit=EDGE_LIMIT):
                     "target": target,
                     "label": edge_label[:48],
                     "relation": relation,
+                    "record": index,
+                    "family": assay_family(row) if (row.get("assay_type") or row.get("assay_format")) else "",
                     "pchembl": str(score) if score is not None else None,
                 }
             })

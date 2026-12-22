@@ -22,6 +22,20 @@ def test_restore_only_exact_unchanged_measurements():
     for changes in (dict(receipt={}), dict(receipt={**hashes, "SHA256 edges.csv": "c"}),
                     dict(rows=[]), dict(rows=[dict(row, Value="3")])):
         assert evidence.restore_selection(dict(data, **changes), saved) is saved
+    old = dict(saved, rows=[dict(row, Source="ChEMBL activity 7")])
+    revised = dict(data, rows=[dict(row, Source="Fixture activity 7", Provider="Fixture")])
+    assert evidence.restore_selection(revised, old)["indices"] == [0]
+    assert old["rows"][0]["Source"] == "ChEMBL activity 7"
+    assert evidence.restore_selection(dict(revised, receipt={}), old) is old
+
+
+def test_cohort_separates_providers_and_uses_recorded_attribution():
+    record = {":START_ID":"COMPOUND:C",":END_ID":"TARGET:T","assay_id":"A1","activity_id":"7","source":"Fixture"}
+    row = evidence.measurement(record, {}, 1)
+    assert row["Source"] == "Fixture activity 7"
+    assert evidence.measurement(dict(record,source=""),{},1)["Source"] == "Unknown provider activity 7"
+    first,second = evidence.cohort_preview([row,dict(row,Provider="Other")])
+    assert first["key"] != second["key"]
 
 
 def test_cap_and_identity(tmp_path):

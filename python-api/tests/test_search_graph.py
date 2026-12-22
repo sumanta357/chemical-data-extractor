@@ -115,6 +115,8 @@ class GraphEndpoint(unittest.TestCase):
         self.assertEqual(inhibited["source"], "COMPOUND:CHEMBL25")
         self.assertIn("30", inhibited["label"])
         self.assertEqual(inhibited["pchembl"], "7.52")
+        self.assertEqual(inhibited["record"], 1)
+        self.assertEqual(inhibited["family"], "")
 
     def test_running_search_has_no_graph_yet(self):
         engine_app.searches["gr4ph001"]["status"] = "running"

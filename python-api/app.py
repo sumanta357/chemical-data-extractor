@@ -1840,13 +1840,7 @@ async def search_decision_intel(
     target: str = None,
     min_pchembl: float = None,
 ):
-    """Instant decision intelligence for a finished search.
-
-    A feasibility verdict (efficacy grade from aggregated affinities), IP
-    freedom status from the surfaced patents, dark-literature prior-art
-    overlap, an MoA evidence storyboard, and vendor-sourcing links — all
-    computed offline from the export CSVs, so it is instant and adds no
-    egress. Owner-scoped like every other search endpoint.
+    """Owner-scoped measurements, patent document links and coverage from saved CSVs.
 
     `target` restricts every block to one target node and its compounds;
     `min_pchembl` keeps only affinity measurements at or above that value.
