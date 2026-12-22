@@ -4,6 +4,11 @@ import Walkthrough from '@/components/Walkthrough';
 import { ArrowRightIcon, DownloadIcon } from '@/components/icons';
 import { btnPrimary, btnSecondary } from '@/components/ui';
 
+export const metadata = {
+  title: 'Chemistry research guides and downloads | InSilicoFusion',
+  description: 'Work through a ligand search, compare protein assays, interpret source coverage and choose an Excel export. Includes a captioned demonstration and PDF guides.',
+};
+
 const guides = [
   ['User Tutorial', 'User-Tutorial', 'Choose a task and trace a measurement back to its source. Save notes and reopen a run from History.'],
   ['Quick Reference', 'Quick-Reference', 'Keep the search steps, comparison checks and recovery tips beside your results.'],
@@ -28,9 +33,26 @@ export default function ResourcesPage() {
         <h1 className="mt-1 text-2xl font-semibold tracking-tight text-fg sm:text-3xl">
           Research guides and downloads
         </h1>
+        <section aria-label="Worked examples" className="mt-5 grid gap-3 sm:grid-cols-2">
+          <Link className="panel p-5 hover:border-accent" href="/resources/compound-search/">
+            <h2 className="link text-lg font-semibold">Trace an aspirin record</h2>
+            <p className="mt-2 text-sm leading-relaxed text-fg-muted">Confirm a ligand, follow two hops and check which target is actually linked to the compound.</p>
+          </Link>
+          <Link className="panel p-5 hover:border-accent" href="/resources/assay-comparison/">
+            <h2 className="link text-lg font-semibold">Compare assay measurements</h2>
+            <p className="mt-2 text-sm leading-relaxed text-fg-muted">Choose a protein and species. Work through a unit conversion, a bound and a conflicting assay before exporting.</p>
+          </Link>
+        </section>
+        <nav className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-sm" aria-label="On this page">
+          <a className="link py-2" href="#start">Video</a>
+          <a className="link py-2" href="#search-depth">Search depth</a>
+          <a className="link py-2" href="#excel">Excel files</a>
+          <a className="link py-2" href="#pdf">PDF guides</a>
+          <a className="link py-2" href="#questions">Common questions</a>
+        </nav>
         <section className="panel mt-6 grid min-w-0 gap-5 p-5 md:grid-cols-2 md:items-center" aria-labelledby="start">
           <div className="min-w-0">
-            <h2 id="start" className="text-lg font-semibold">Follow a search from query to evidence</h2>
+            <h2 id="start" className="scroll-mt-32 text-lg font-semibold">Follow a search from query to evidence</h2>
             <p className="mt-2 text-sm leading-relaxed text-fg-muted">
               Watch a two-hop search for Aspirin and Tubulin in an earlier version. The old sample card has been retired. A separate human EGFR example shows how to check comparable records and export a shortlist.
             </p>
@@ -42,11 +64,11 @@ export default function ResourcesPage() {
           </div>
           <div className="min-w-0"><Walkthrough /></div>
         </section>
-        <section id="search-depth" className="mt-8 scroll-mt-20">
+        <section id="search-depth" className="mt-8 scroll-mt-32">
           <h2 className="text-lg font-semibold">Choosing search depth</h2>
           <p className="mt-2 text-sm leading-relaxed text-fg-muted">One hop follows direct links from the starting record. Two hops follow links from those neighbours. More hops can add indirect associations and take longer. Depth never guarantees completeness. Check the identities and source coverage in Run details.</p>
-          <h2 className="mt-6 text-lg font-semibold">Which Excel file should I use?</h2>
-          <table className="w-full text-left text-sm">
+          <h2 id="excel" className="mt-6 scroll-mt-32 text-lg font-semibold">Which Excel file should I use?</h2>
+          <table aria-labelledby="excel" className="w-full table-fixed text-left text-sm [overflow-wrap:anywhere] sm:table-auto">
             <thead><tr><th scope="col" className="py-2">Download</th><th scope="col">What it includes</th></tr></thead>
             <tbody>{[
               ['Full research workbook','Original enriched_data.xlsx for the whole run, independent of filters and checks.'],
@@ -58,7 +80,7 @@ export default function ResourcesPage() {
             ].map(([name,scope])=><tr key={name} className="border-t border-line"><th scope="row" className="py-3 pr-4 align-top font-medium">{name}</th><td className="py-3 text-fg-muted">{scope}</td></tr>)}</tbody>
           </table>
         </section>
-        <h2 className="mb-3 mt-8 text-lg font-semibold">PDF guides</h2>
+        <h2 id="pdf" className="mb-3 mt-8 scroll-mt-32 text-lg font-semibold">PDF guides</h2>
         <ul className="space-y-3">
           {guides.map(([title, file, description]) => (
             <li key={file} className="panel flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:gap-6">
@@ -73,7 +95,7 @@ export default function ResourcesPage() {
             </li>
           ))}
         </ul>
-        <h2 className="mb-3 mt-8 text-lg font-semibold">Common questions</h2>
+        <h2 id="questions" className="mb-3 mt-8 scroll-mt-32 text-lg font-semibold">Common questions</h2>
         {questions.map(([question, answer]) => (
           <details key={question} className="border-t border-line py-4 text-sm">
             <summary className="cursor-pointer font-semibold">{question}</summary>

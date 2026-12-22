@@ -22,6 +22,7 @@ start(){
  exit 1
 }
 start
+python3 scripts/check-public.py "$base"
 curl -fsS "$base/" | grep -qi 'Tubulin'
 curl -fsS "$base/pricing/" | grep -qi 'Plans and pricing'
 curl -fsS "$base/api/billing/plans" | python3 -c 'import sys,json; plans=json.load(sys.stdin)["plans"]; assert {p["id"] for p in plans}=={"free","single","starter","academic","pro","team"}; assert next(p["price_inr"] for p in plans if p["id"]=="single")==49'

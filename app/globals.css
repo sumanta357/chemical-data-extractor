@@ -219,7 +219,29 @@ select option {
     color: rgb(var(--fg-subtle));
   }
 
-  .link {
+  .reading {
+    overflow-wrap: anywhere;
+    line-height: 1.75;
+    color: rgb(var(--fg-muted));
+  }
+  .reading > * + * { margin-top: 1rem; }
+  .reading h2 {
+    margin-top: 2rem;
+    scroll-margin-top: 7rem;
+    font-size: 1.25rem;
+    line-height: 1.35;
+    font-weight: 600;
+    color: rgb(var(--fg));
+  }
+  .reading strong { color: rgb(var(--fg)); }
+  .reading ol { list-style: decimal; padding-left: 1.5rem; }
+  .reading li + li { margin-top: .65rem; }
+  .reading aside {
+    border-left: 3px solid rgb(var(--accent));
+    padding: 1rem;
+    background: rgb(var(--surface-2));
+  }
+  .reading a, .link {
     color: rgb(var(--accent));
     text-decoration: underline;
     text-decoration-color: rgb(var(--accent) / 0.4);

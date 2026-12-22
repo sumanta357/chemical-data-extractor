@@ -5,7 +5,7 @@ Static-export route resolution.
 The UI is built with `output: 'export'`, so every route becomes
 <route>/index.html on disk. The SPA handler must serve those directories
 (Admin directory, reset password, verify email) instead of falling through to
-the application shell, while unknown client routes still get the shell.
+the application shell. Unrecognized paths return a real 404.
 """
 
 import os
@@ -30,6 +30,9 @@ STATIC = Path(_TEST_DIR) / "ui-out"
     "<html>ACADEMIC_DIRECTORY</html>", encoding="utf-8")
 (STATIC / "reset-password" / "index.html").write_text(
     "<html>RESET_PASSWORD</html>", encoding="utf-8")
+(STATIC / "404.html").write_text("MISSING_PAGE", encoding="utf-8")
+(STATIC / "robots.txt").write_text("User-agent: *", encoding="utf-8")
+(STATIC / "sitemap.xml").write_text("<urlset/>", encoding="utf-8")
 os.environ["STATIC_DIR"] = str(STATIC)
 
 from fastapi.testclient import TestClient  # noqa: E402
@@ -61,10 +64,23 @@ class StaticRouteTests(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertIn("RESET_PASSWORD", res.text)
 
-    def test_unknown_client_route_still_gets_the_shell(self):
-        res = self.client.get("/some/client/route")
-        self.assertEqual(res.status_code, 200)
-        self.assertIn("APP_SHELL", res.text)
+    def test_missing_page_and_ads_txt_are_not_the_homepage(self):
+        for path in ("/some/client/route", "/ads.txt", "/missing.pdf"):
+            res = self.client.get(path)
+            self.assertEqual(res.status_code, 404)
+            self.assertIn("MISSING_PAGE", res.text)
+        self.assertIn("APP_SHELL", self.client.get("/?target=test").text)
+
+    def test_crawler_files_and_account_headers(self):
+        for path, text in (("/robots.txt", "User-agent:"), ("/sitemap.xml", "<urlset")):
+            res = self.client.get(path)
+            self.assertEqual(res.status_code, 200)
+            self.assertIn(text, res.text)
+            self.assertNotIn("text/html", res.headers["content-type"])
+            self.assertEqual(self.client.head(path).status_code, 200)
+        for path in ("/admin/academics/", "/reset-password", "/api/account/me"):
+            self.assertIn("noindex", self.client.get(path).headers["x-robots-tag"])
+        self.assertNotIn("x-robots-tag", self.client.get("/").headers)
 
     def test_api_routes_are_not_swallowed_by_the_static_handler(self):
         body = self.client.get("/api/billing/config").json()

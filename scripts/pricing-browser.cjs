@@ -12,6 +12,37 @@ const site='http://127.0.0.1:10000';
    page.on('pageerror',e=>errors.push(e.name));
    await page.route('**/*',r=>r.request().url().startsWith(site+'/')?r.continue():r.abort());
    await page.goto(site+'/');
+   const info=page.getByRole('navigation',{name:'Site information'});
+   const policy=info.getByRole('link',{name:'Privacy Policy'});
+   await policy.focus();
+   await page.keyboard.press('Enter');
+   await page.waitForURL('**/privacy/');
+   await page.getByRole('heading',{name:'Privacy Policy',exact:true}).waitFor();
+   await page.getByRole('link',{name:'Cookies and ads'}).click();
+   await page.waitForURL('**/privacy/#storage');
+   await page.getByText('Cookies, browser storage and advertising').waitFor();
+   const fits=async()=>assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),page.url());
+   await fits();
+   await info.getByRole('link',{name:'Contact'}).click();
+   await page.getByRole('link',{name:'support@insilicofusion.in'}).waitFor();
+   await fits();
+   await info.getByRole('link',{name:'About'}).click();
+   await page.getByRole('heading',{name:'About Chemical Data Extractor'}).waitFor();
+   await fits();
+   for(const [slug,title] of [['compound-search','Trace an aspirin record'],['assay-comparison','Compare assay measurements']]){
+     await info.getByRole('link',{name:'Research guides'}).click();
+     await page.getByRole('heading',{name:'Research guides and downloads'}).waitFor();
+     await fits();
+     await page.getByRole('link',{name:new RegExp(title)}).click();
+     await page.waitForURL('**/resources/'+slug+'/');
+     await page.getByRole('heading',{name:title,exact:true}).waitFor();
+     await fits();
+     if((width===390&&colorScheme==='dark')||(width===1360&&colorScheme==='light'))
+       await page.screenshot({path:'/out/'+slug+'-'+width+'.png',fullPage:true});
+   }
+   await page.getByRole('link',{name:/Chemical Data Extractor.*home/}).click();
+   await page.waitForURL(site+'/');
+   console.log('PASS public navigation, privacy and guides',width,colorScheme);
    const pricing=page.getByRole('link',{name:'Pricing',exact:true}).first();
    await pricing.focus();
    await page.keyboard.press('Enter');

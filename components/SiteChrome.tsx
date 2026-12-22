@@ -5,7 +5,7 @@ import type { ReactNode } from 'react';
 import ThemeToggle from '@/components/ThemeToggle';
 import { BookIcon, LogoMark } from '@/components/icons';
 
-type PageId = 'app' | 'resources';
+type PageId = 'app' | 'resources' | 'info';
 
 interface HeaderProps {
   /** Which section is current, for the nav's aria-current state. */
@@ -54,7 +54,7 @@ export function SiteHeader({ current, nav, accountSlot }: HeaderProps) {
               className="hidden items-center gap-1 lg:flex"
             >
               {nav}
-              <span aria-hidden className="mx-1 h-5 w-px bg-line" />
+              {nav && <span aria-hidden className="mx-1 h-5 w-px bg-line" />}
               <Link
                 href="/resources/"
                 aria-current={resourcesActive ? 'page' : undefined}
@@ -79,7 +79,7 @@ export function SiteHeader({ current, nav, accountSlot }: HeaderProps) {
             competing with the theme switcher for the same line. */}
         <div className="-mx-1 flex items-center gap-0.5 overflow-x-auto pb-2 sm:gap-1 lg:hidden">
           {nav}
-          <span aria-hidden className="mx-0.5 h-4 w-px shrink-0 bg-line sm:mx-1" />
+          {nav ? <span aria-hidden className="mx-0.5 h-4 w-px shrink-0 bg-line sm:mx-1" /> : <Link href="/" className="rounded-md px-2 py-2 text-sm font-medium">Search</Link>}
           <Link
             href="/resources/"
             aria-current={resourcesActive ? 'page' : undefined}
@@ -110,15 +110,15 @@ export function SiteFooter() {
               </span>
               <p className="text-sm font-semibold text-fg">Chemical Data Extractor</p>
             </div>
-            <p className="mt-1 text-xs text-fg-subtle">Multi-hop scientific graphs</p>
+            <p className="mt-1 text-xs text-fg-subtle">InSilicoFusion · Built by Sumanta</p>
           </div>
-          <div className="flex items-center gap-4 text-xs text-fg-subtle">
-            <Link href="/resources/" className="link">
-              Docs
-            </Link>
-            <span>
-              Built by <span className="font-medium text-fg-muted">Sumanta</span>
-            </span>
+          <div className="min-w-0">
+            <nav aria-label="Site information" className="flex flex-wrap gap-x-5 text-sm">
+              <Link href="/resources/" className="link py-3">Research guides</Link>
+              <Link href="/about/" className="link py-3">About</Link>
+              <Link href="/contact/" className="link py-3">Contact</Link>
+              <Link href="/privacy/" className="link py-3">Privacy Policy</Link>
+            </nav>
           </div>
         </div>
       </div>

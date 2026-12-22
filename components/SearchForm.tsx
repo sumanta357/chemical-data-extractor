@@ -27,18 +27,18 @@ const HOPS = [1, 2, 3, 4] as const;
 /* What one more hop buys you. Shown as the helper under the depth control
    because it is the only genuinely non-obvious choice on this screen. */
 const HOP_NOTES: Record<number, string> = {
-  1: 'Direct relationships only — e.g. Aspirin → COX-1. Fastest.',
+  1: 'Follow direct record links, such as a compound linked to a protein.',
   2: 'One step further — e.g. Aspirin → COX-1 → prostaglandin pathway.',
   3: 'Deep network — e.g. adds pathway-associated diseases.',
-  4: 'Maximum depth across all databases. Broadest and slowest.',
+  4: 'Follow up to four links. Coverage depends on the sources and run limits.',
 };
 
 /* One line per depth for the card header: what it adds, not how it is built. */
 const HOP_SCOPE: Record<number, string> = {
-  1: 'Direct bindings',
+  1: 'Direct links',
   2: 'Plus pathway partners',
   3: 'Plus linked targets',
-  4: 'Full network',
+  4: 'Up to four hops',
 };
 
 function formatDuration(seconds: number): string {
@@ -215,7 +215,7 @@ export default function SearchForm({ onSearch, isRunning, task }: Props) {
           </p>
         )}
       </details>
-      <p className="mt-3 text-xs text-fg-muted">Search sends your query to scientific databases. Use public identifiers. <a className="text-accent underline" href="/resources/#search-depth" target="_blank" rel="noreferrer">Search guide ↗</a></p>
+      <p className="mt-3 text-xs text-fg-muted">Search sends your query to scientific databases. Use public identifiers. <a className="text-accent underline" href="/resources/#search-depth" target="_blank" rel="noreferrer">Search guide ↗</a> · <a className="link" href="/privacy/#research" target="_blank" rel="noreferrer">Privacy ↗</a></p>
       <button
         type="submit"
         disabled={!query.trim() || isRunning}

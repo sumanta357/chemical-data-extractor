@@ -24,9 +24,11 @@ document.documentElement.style.colorScheme=t;
 }catch(e){document.documentElement.classList.add('dark')}})();`;
 
 export const metadata: Metadata = {
-  title: 'Chemical Data Extractor — Scientific Knowledge Graph Platform',
+  metadataBase: new URL('https://chem.insilicofusion.in'),
+  alternates: { canonical: './' },
+  title: 'Chemical Data Extractor | InSilicoFusion Chemistry',
   description:
-    'Multi-hop automated scientific discovery engine. Extract chemical compounds, bioactivities, protein targets, and pathways from 18 verified data sources.',
+    'Trace compound and protein records, check assay context and export cited evidence. Read public guides to chemical identity, graph links and measurements.',
 };
 
 export default function RootLayout({
@@ -39,7 +41,6 @@ export default function RootLayout({
     // before paint if the visitor prefers light.
     <html lang="en" className="dark" suppressHydrationWarning>
       <head>
-        <meta name="viewport" content="width=device-width, initial-scale=1" />
         <script dangerouslySetInnerHTML={{ __html: THEME_BOOTSTRAP }} />
       </head>
       <body className="min-h-screen bg-canvas font-sans text-fg antialiased">

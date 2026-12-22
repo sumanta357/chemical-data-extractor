@@ -1260,6 +1260,8 @@ def _format_size(size: int) -> str:
 @app.middleware("http")
 async def private_responses(request, call_next):
     response = await call_next(request)
+    if request.url.path.startswith(("/api/", "/admin/", "/confirm-email", "/reset-password")):
+        response.headers["X-Robots-Tag"] = "noindex, nofollow"
     if request.url.path.startswith(("/api/admin", "/admin/", "/api/search", "/api/shortlists")):
         response.headers["Cache-Control"]="private, no-store"
     return response
@@ -2421,10 +2423,9 @@ if (STATIC_DIR / "_next").is_dir():
     app.mount("/_next", StaticFiles(directory=str(STATIC_DIR / "_next")), name="next-assets")
 
 
-@app.get("/{full_path:path}", include_in_schema=False)
+@app.api_route("/{full_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
 async def spa(full_path: str):
-    """Serve the exported UI: real files when they exist, index.html for
-    client-side routes. API routes above match first."""
+    """Serve exported pages and assets. Search tabs and filters use the root URL."""
     if full_path.startswith("api/"):
         raise HTTPException(404, "Unknown API route")
     if full_path:
@@ -2442,6 +2443,12 @@ async def spa(full_path: str):
             resp = FileResponse(str(candidate / "index.html"), media_type="text/html")
             resp.headers["Cache-Control"] = "no-cache"
             return resp
+
+        # An absent crawler file or page must never look like the homepage.
+        missing = STATIC_DIR / "404.html"
+        if missing.is_file():
+            return FileResponse(str(missing), status_code=404, media_type="text/html")
+        raise HTTPException(404, "Page not found")
 
     index = STATIC_DIR / "index.html"
     if index.is_file():

@@ -1027,6 +1027,7 @@ export default function AccountPanel({
 
           {view === 'account' && !signedIn && authView === 'form' && (
             <form onSubmit={submitAuth} className="max-w-sm space-y-4">
+              <p className="text-xs text-fg-muted">How we use account and search data · <a className="link" href="/privacy/" target="_blank" rel="noreferrer">Privacy Policy ↗</a></p>
               {config?.auth_required && (
                 <p className={note('info')}>
                   {mode === 'signup'
