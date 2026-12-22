@@ -43,9 +43,9 @@ Select **Protein**, enter **Tubulin** and choose two hops. Open **Evidence** and
 
 ## Read coverage before drawing conclusions
 
-Use **Download filtered results (.xlsx)** in Overview for all filtered scored compounds in table order. The full workbook remains separate.
+Use **Filtered compounds · Excel** in Overview for all filtered scored compounds in table order. The full workbook remains separate.
 
-Expand **Source coverage** for first-hop connector outcomes and available warnings. A returned record does not establish complete retrieval. Distinguish an explicit zero result from a timeout, unavailable service, skipped connector or unknown status. A connector can also return no rows without confirming whether its upstream lookup succeeded.
+Expand **Run details** for recorded connector outcomes and available warnings. A returned record does not establish complete retrieval. Distinguish an explicit zero result from a timeout, unavailable service, skipped connector or unknown status. A connector can also return no rows without confirming whether its upstream lookup succeeded.
 
 The recorded Tubulin search had incomplete ChEMBL coverage. The comparison at the end of the walkthrough uses a separate human EGFR run. You may see different records on another date.
 
@@ -53,7 +53,7 @@ The recorded Tubulin search had incomplete ChEMBL coverage. The comparison at th
 
 ## Inspect the measurements
 
-Open **Evidence**. The assay table has its own filters. Overview filters do not constrain it. Inspect compound identity, target, organism, assay ID, class, format, assay organism, endpoint, qualifier, original unit, source and citation. Scroll sideways for the remaining columns. A dash means the value is unavailable.
+Open **Evidence**. The assay table has its own filters. Use the optional target transfer to bring over an Overview target. The full matrix separates fields for inspection. Inspect compound identity, target, organism, assay ID, class, format, assay organism, endpoint, qualifier, original unit, source and citation. Scroll sideways for the remaining columns. A dash means the value is unavailable.
 
 - Separate binding from functional and cell-based measurements. Leave unclassified rows unresolved until you can check the protocol.
 - Compare within the same assay and endpoint. Different protein constructs, cell lines, concentrations and incubation conditions may alter interpretation.
@@ -66,9 +66,9 @@ In a Protein search for **CHEMBL203**, check that the returned target is human e
 
 ## Save a private shortlist
 
-1. Tick individual measurements or use **Select all matching** across every page. **Download selected rows (.xlsx)** includes hidden checks without saving. **Download filtered results (.xlsx)** follows the current Evidence filters and sort, even in Selected only. Select **Selected only** to review the selection across filters.
+1. Tick individual measurements or use **Select all matching** across every page. **Checked rows · Excel** includes hidden checks without saving. **Matching measurements · Excel** follows the current Evidence filters and sort, even in Selected only. Select **Selected only** to review the selection across filters.
 2. Select up to 500 rows for a saved shortlist or cohort. Enter a project label and optional private notes. Select **Save shortlist**. A new save replaces the previous selection for that run. Save a local copy first if you need both versions.
-3. Select **Download saved shortlist · Excel**. Check Shortlist and Citations against the chosen source records. Inspect Project and Receipt before sharing the file.
+3. Select **Saved shortlist · Excel**. Check Shortlist and Citations against the chosen source records. Inspect Project and Receipt before sharing the file.
 
 # 4. Build a dataset or inspect the graph
 
@@ -96,7 +96,7 @@ Open **Patents** and filter the retrieved register. Distinguish a publication nu
 
 Open **Run details** and expand **Research notebook · Methods and files**. Add a private project and research notes, then choose **Save project and notes**. In **History**, filter by project and reopen the run. These notes and a shortlist are separate records.
 
-Choose **Download run record · JSON**. Store it with the original files and your selection rules. Match run identifiers, check row counts and verify file checksums before editing. A matching checksum verifies saved bytes. A new live search can return different records.
+Choose **Download run receipt · JSON**. Store it with the original files and your selection rules. Match run identifiers, check row counts and verify file checksums before editing. A matching checksum verifies saved bytes. A new live search can return different records.
 
 ## Preserve your files
 

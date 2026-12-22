@@ -29,11 +29,11 @@ For example, one two-hop Tubulin run had 171 compounds, 262 relations and 175 ac
 
 ## Private shortlist
 
-In Evidence, **All records** uses Evidence filters only. **Download filtered results (.xlsx)** follows that order across pages. **Select all matching** adds to earlier checks. **Download selected rows (.xlsx)** includes every check in table sort order, even hidden rows, without saving. Clear selection resets the checks. Direct downloads allow up to 1,048,575 rows. Saved shortlists and cohort selections allow 500.
+In Evidence, **All records** uses Evidence filters only. **Matching measurements · Excel** follows that order across pages. **Select all matching** adds to earlier checks. **Checked rows · Excel** includes every check in table sort order, even hidden rows, without saving. Clear selection resets the checks. Direct downloads allow up to 1,048,575 rows. Saved shortlists and cohort selections allow 500.
 
 Check structure status against the compound ID. Missing and invalid structures stay visible in general exports. The Cohort sheet includes canonical isomeric SMILES and numeric nM values alongside the original measurement. Review the manifest for exclusions and repeats.
 
-Check the rows in Evidence. Use **Selected only** to confirm the count across filters. Enter a project and save. **Download saved shortlist · Excel** exports the saved snapshot. Unsaved edits do not update that snapshot. A new save replaces the prior selection for the run.
+Check the rows in Evidence. Use **Selected only** to confirm the count across filters. Enter a project and save. **Saved shortlist · Excel** exports the saved snapshot. Unsaved edits do not update that snapshot. A new save replaces the prior selection for the run.
 
 | Sheet | Purpose |
 | --- | --- |
@@ -52,7 +52,7 @@ Use **Build QSAR dataset** and select eligible rows from the same assay group. C
 
 ## Run record
 
-Expand **Run details**, then **Research notebook**. Choose **Download run record · JSON**. Save the query parameters, timestamps, raw row counts and available SHA-256 hashes alongside the files. A matching hash verifies the file bytes. It cannot recreate a past database response.
+Expand **Run details**, then locate **Research notebook**. Choose **Download run receipt · JSON**. Save the query parameters, timestamps, raw row counts and available SHA-256 hashes alongside the files. A matching hash verifies the file bytes. It cannot recreate a past database response.
 
 # 3. Join graph and assay data
 
@@ -98,9 +98,9 @@ Open **Files** to check which exports this run provides. A view can display a su
 | vector_index_metadata.json | Inspect indexing metadata. This file alone is not a trained model. |
 | search_library.json | Review available search context. Live retrieval can change. |
 
-## Download filtered results (.xlsx)
+## Filtered compounds · Excel
 
-In Overview, sort the Compound table. Download filtered results (.xlsx) saves every filtered scored compound in that order, including rows below Show more. Blank properties remain blank. This separate workbook excludes private notes and does not change the original file.
+In Overview, sort the Compound table. Filtered compounds · Excel saves every filtered scored compound in that order, including rows below Show more. Blank properties remain blank. This separate workbook excludes private notes and does not change the original file.
 
 ## Open a network outside the workspace
 
