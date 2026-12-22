@@ -81,7 +81,7 @@
 .tanimotoFill { display: block; height: 100%; border-radius: 999px; background: rgb(var(--accent-solid)); }
 
 .runPaper { overflow-wrap: anywhere; }
-.runPaper .molPlate { height: 200px; }
+.runPaper .molPlate { height: 200px; background: white; border-radius: 8px; }
 .printBtn { float: right; }
 
 /* Evidence table and controls. */

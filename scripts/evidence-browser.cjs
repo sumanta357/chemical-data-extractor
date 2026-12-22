@@ -153,10 +153,16 @@ const host='http://127.0.0.1:10000';
      if(id===1){
        assert.ok(detail.includes('Other target')&&detail.includes('TARGET:2')&&detail.includes('Organism missing'));
        assert.ok(detail.includes('COMPOUND:B')&&!detail.includes('DDX17'));
+       const print=paper.getByRole('button',{name:'Print / Save PDF'});
+       assert.ok(await print.isEnabled());
+       assert.equal(await paper.locator('.molPlate').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(255, 255, 255)');
        await p.emulateMedia({media:'print'});
+       assert.ok(await paper.locator('h2').isVisible()&&await links.isVisible()&&await print.isHidden());
        await p.pdf({path:'/out/structure-'+width+'.pdf',format:'A4'});
        await p.emulateMedia({media:'screen'});
-       await paper.screenshot({path:'/out/structure-'+width+'.png'});
+       // Capture the whole report without scrolling its title under the sticky site navigation.
+       await p.evaluate(()=>window.scrollTo({top:0,behavior:'instant'}));
+       await p.screenshot({fullPage:true,clip:await paper.boundingBox(),path:'/out/structure-'+width+'.png'});
      }
      if(id===2)assert.ok(detail.includes('Activity remains unknown'));
    }
