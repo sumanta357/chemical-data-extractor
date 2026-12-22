@@ -4,7 +4,11 @@ import {authHeaders} from '@/lib/billing';
 
 import Molecule,{Geometry} from './Molecule';
 
-type Compound={id:number;name:string;aliases:string[];smiles:string;formula:string;sources:string[];mw:number;logp:number;psa:number;rot:number;hbd:number;hba:number;flags:string[];eligible:boolean;veber:boolean;logbb:number;esters:number;biliary:string|null;alerts:string[];similarities:number[]};
+type DirectTarget={
+ uid:string; name:string; organism?:string|null;
+ links:{source:string;relation:string}[];
+};
+type Compound={id:number;direct_targets?:DirectTarget[];name:string;aliases:string[];smiles:string;formula:string;sources:string[];mw:number;logp:number;psa:number;rot:number;hbd:number;hba:number;flags:string[];eligible:boolean;veber:boolean;logbb:number;esters:number;biliary:string|null;alerts:string[];similarities:number[]};
 type Study={reference?:number;warning?:string;capped:number;compounds:Compound[];skipped:number;rdkit:string;targets:{uid:string;name:string;organism:string;ids:number[]}[];groups:{target:string;assay:string;endpoint:string;unit:string;values:Record<string,number[]>}[]};
 type Paper={title:string;authors:string;year:string;journal:string;doi:string;link:string};
 const tabs=['Profile','ADMET screen','Compare','Targets','Literature','Report'];
@@ -35,10 +39,11 @@ function references(items:Paper[]){
  return items.map((p,i)=><article key={i}><a target="_blank" rel="noreferrer" href={p.link}>{i+1}. {p.title}</a><p>{p.authors} {p.journal} ({p.year}). {p.doi&&'DOI '+p.doi}</p></article>);
 }
 
-export default function DiscoveryLab({id,query}:{id:string;query:string}){
+export default function DiscoveryLab({id,query,partial}:{id:string;query:string;partial:boolean}){
  const base='/api/search/'+encodeURIComponent(id);
  const [data,setData]=useState<Study>(),[err,error]=useState(''),[selection,select]=useState(0),[tab,show]=useState('Profile');
- const [geometry,setGeometry]=useState<Geometry>(),[spin,three]=useState(false),[svg,diagram]=useState(''),[svgErr,diagramError]=useState(''),[geoErr,geoError]=useState('');
+ const [geometry,setGeometry]=useState<Geometry>(),[spin,three]=useState(false),[geoErr,geoError]=useState('');
+ const [drawing,setDrawing]=useState<{compound:Compound;svg?:string;error?:string}>();
  const [papers,results]=useState<Paper[]>(),[loading,busy]=useState(false),[litError,issue]=useState(''),[term,filter]=useState('');
  const [threshold,setThreshold]=useState(0);
  useEffect(()=>{
@@ -53,9 +58,9 @@ export default function DiscoveryLab({id,query}:{id:string;query:string}){
  const c=data ? data.compounds[selection] : undefined;
  useEffect(()=>{
    if(!c)return;
-   let live=true;diagramError('');diagram('');
+   let live=true;
    const url=base+'/molecule/'+c.id+'/';
-   request(url+'svg').then(r=>r.text()).then(x=>{if(live)diagram(x)}).catch(e=>{if(live)diagramError(String(e.message))});
+   request(url+'svg').then(r=>r.text()).then(x=>{if(live)setDrawing({compound:c,svg:x})}).catch(e=>{if(live)setDrawing({compound:c,error:String(e.message)})});
    return ()=>{live=false};
  },[c,base]);
  useEffect(()=>{
@@ -76,6 +81,7 @@ export default function DiscoveryLab({id,query}:{id:string;query:string}){
  const visible=c ? ranked.filter(row=>c.similarities[row.id]>=threshold) : [];
  const listed=papers?.filter(p=>[p.authors,p.journal,p.title,p.doi].join(' ').toLowerCase().includes(term.toLowerCase()))??[];
  const identity=(n:number)=>[compounds[n].name,...compounds[n].sources].join(' · ');
+ const {svg, error:svgErr}=drawing && drawing.compound===c ? drawing : {};
  const img=svg?<img className="molPlate" alt={c?.name+' 2D structure'} src={'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg)}/>:null;
  const table=c && <div className="labScroll"><table><thead><tr>{['Compound','Tanimoto','MW','cLogP','TPSA','HBD','HBA','Ro5 flags'].map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>
  {visible.map(row=>{const score=c.similarities[row.id];return <tr key={row.id}><td><button title={row.smiles} onClick={()=>{select(row.id);show('Profile')}}>{identity(row.id)}</button></td><td><span className="tanimoto"><span className="tanimotoTrack" aria-hidden="true"><span className="tanimotoFill" style={{width:(score*100).toFixed(0)+'%'}}/></span><span className="tabular-nums">{score.toFixed(3)}</span></span></td><td>{row.mw}</td><td>{row.logp}</td><td>{row.psa}</td><td>{row.hbd}</td><td>{row.hba}</td><td>{row.eligible?row.flags.length?row.flags.join('; '):'None':'—'}</td></tr>})}</tbody></table></div>;
@@ -87,7 +93,7 @@ export default function DiscoveryLab({id,query}:{id:string;query:string}){
   <div className="labBody">
    <div className="labTools">{!!compounds.length&&<label>Reference structure<select value={selection} onChange={e=>{select(+e.target.value);three(false);setThreshold(0)}}><option value={-1}>Choose exact structure</option>{compounds.map(row=><option key={row.id} value={row.id}>{identity(row.id)}</option>)}</select></label>}
    </div>
-   {!c&&!['Report','Literature','Targets'].includes(tab)&&<p>{compounds.length?'Choose a reference above to inspect its structure.':'No supported structures. See Evidence for measurements.'}</p>}
+   {!c&&!['Literature','Targets'].includes(tab)&&<p>{compounds.length?'Choose a reference above to inspect its structure.':'No supported structures. See Evidence for measurements.'}</p>}
    {c&&(tab==='ADMET screen'||tab==='Profile')&&<div className="labGrid">
     <div className="plate"><div className="labTools">{['2D','3D'].map(k=><button key={k} aria-pressed={spin===(k==='3D')} onClick={()=>three(k==='3D')}>{k}</button>)}
      {svg&&<button onClick={()=>download(id+'-structure.svg',svg,'image/svg+xml')}>Save SVG</button>}</div>
@@ -114,15 +120,32 @@ export default function DiscoveryLab({id,query}:{id:string;query:string}){
     {papers&&<input aria-label="Filter papers" placeholder="Filter titles, journals, DOI" value={term} onChange={e=>filter(e.target.value)}/>}
     {!!listed.length&&<button onClick={()=>download(id+'.ris',listed.map(p=>['TY  - JOUR','TI  - '+p.title,...p.authors.split(', ').map(a=>'AU  - '+a),'PY  - '+p.year,'JO  - '+p.journal,'DO  - '+p.doi,'UR  - '+p.link,'ER  - '].join('\r\n')).join('\r\n\r\n'),'application/x-research-info-systems')}>Export RIS</button>}</div>
     <p role="status">{litError||(papers?listed.length+' results':'')}</p>{references(listed)}</>}
-   {tab==='Report'&&<div className="runPaper">
-    <button className="printBtn" onClick={()=>window.print()}>Print / Save PDF</button>
-    <h2>{query} · Structure evidence</h2><p>Run {id} · RDKit {data.rdkit} · {compounds.length} structures retained · {data.skipped} rows excluded</p>
-    {c&&<><h3>{c.name} · {c.formula}</h3>{img}<p>{c.sources.join(', ')} · {c.smiles}</p><Signals c={c}/>
-     <h3>Compound comparison</h3>{table}</>}
-    <h3>Methods and limitations</h3><p>Canonical isomeric SMILES with exact deduplication. No salt stripping or tautomer standardization. Morgan radius 2, 2048 bits, Tanimoto ≥ {threshold.toFixed(2)}. RDKit Crippen logP, Lipinski counts and TPSA. Veber screen (PMID 12036371). Approximate Clark logBB = 0.152 cLogP − 0.0148 TPSA + 0.139 (PMID 10430548). Carboxylate mass screen extrapolated from human anions (PMC2758117). Structural alerts are not measured ADMET. Verify all source records.</p>
-    <h3>Direct links and assay coverage</h3><p>{data.targets.length} linked targets · {data.capped} rows over the structure cap. Counts indicate associations, not experimental validation.</p>
-    {data.targets.slice(0,10).map(x=><p key={x.uid}>{x.name} ({x.uid}) · {x.ids.length} connected structures</p>)}
-    {!!listed.length&&<><h3>Selected literature</h3>{references(listed)}</>}
+   {tab==='Report'&&c&&<div className="runPaper">
+    <button className="printBtn" disabled={!svg&&!svgErr} onClick={()=>window.print()}>Print / Save PDF</button>
+    <h2>Structure report · {c.name}</h2>
+    <p>Original search · {query} · Run {id}</p>
+    <p>{c.formula} · {c.sources.join(' · ')}</p>
+    <p>Canonical isomeric SMILES · <code>{c.smiles}</code></p>
+    {img||<p role="status">{svgErr?'2D diagram unavailable. See SMILES above.':'Loading 2D structure…'}</p>}
+    <section aria-label="Direct target associations">
+      <h3>Direct associations for this structure</h3>
+      {c.direct_targets===undefined?<p role="alert">Target data unavailable. Check the original graph.</p>:
+       c.direct_targets.length===0?<p>No direct target, protein or gene links recorded for this structure in this run. Activity remains unknown.</p>:<>
+        <p>{c.direct_targets.length} linked record{c.direct_targets.length===1?'':'s'} · Distinct IDs may describe the same biological target. Links alone do not establish binding or efficacy.</p>
+        {c.direct_targets.map(t=><article key={t.uid}>
+          <strong>{t.name}</strong> · {t.organism||'Organism missing'}
+          <small>{t.uid}</small>
+          {t.links.map(link=><small key={JSON.stringify(link)}>{link.source} · {link.relation||'Relationship type missing'}</small>)}
+        </article>)}
+       </>}
+    </section>
+    <p><strong>{partial||data.capped>0?'Partial coverage · ':''}Run scope</strong> · {compounds.length} retained structures · {data.skipped-data.capped} missing or invalid rows · {data.capped} rows over the 40-structure limit. Only recorded direct links are shown.</p>
+    <h3>Rule-based ADMET screen</h3><Signals c={c}/>
+    <h3>Similarity comparison across the run</h3>
+    <p>{visible.length} of {compounds.length} retained structures, including the reference. Similarity does not establish a shared target.</p>
+    {table}
+    <h3>Methods and limitations</h3><p>RDKit {data.rdkit} · Canonical isomeric SMILES with exact deduplication. No salt stripping or tautomer standardization. Morgan radius 2, 2048 bits, Tanimoto ≥ {threshold.toFixed(2)}. RDKit Crippen logP, Lipinski counts and TPSA. Veber screen (PMID 12036371). Approximate Clark logBB = 0.152 cLogP − 0.0148 TPSA + 0.139 (PMID 10430548). Carboxylate mass screen extrapolated from human anions (PMC2758117). Structural alerts are not measured ADMET. Verify all source records.</p>
+    {!!listed.length&&<><h3>Literature for the original search</h3><p>Europe PMC results for “{query}”. Verify relevance to the selected structure.</p>{references(listed)}</>}
    </div>}
   </div>
  </section>;

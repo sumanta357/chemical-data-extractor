@@ -133,6 +133,36 @@ const host='http://127.0.0.1:10000';
    const n=kind==='ligand'?0:65;
    const summary=section.locator('p[aria-live="polite"]').first();
    assert.ok((await summary.textContent()).includes('· '+n+' selected'),await summary.textContent());
+   await p.getByText('History',{exact:true}).filter({visible:true}).first().click();
+   await p.getByRole('button',{name:/DDX17/}).click();
+   await p.locator('#tab-structures').click();
+   const lab=p.locator('#panel-structures');
+   await lab.getByRole('button',{name:'Report',exact:true}).click();
+   const paper=lab.locator('.runPaper');
+   assert.equal(await paper.count(),0,'No report before a reference is chosen');
+   const picker=lab.getByLabel('Reference structure');
+   const links=paper.getByRole('region',{name:'Direct target associations'});
+   for(const [id,name,count] of [[0,'Example A',2],[1,'Example B',1],[2,'Example C',0],[0,'Example A',2]]){
+     await picker.selectOption(String(id));
+     await paper.getByRole('img',{name:name+' 2D structure'}).waitFor();
+     assert.equal(await paper.locator('h2').innerText(),'Structure report · '+name);
+     assert.ok((await paper.innerText()).includes('Original search · DDX17'));
+     assert.equal(await links.locator('article').count(),count);
+     const detail=await links.innerText();
+     if(id===0)assert.ok(/Human/.test(detail)&&/Mouse/.test(detail)&&!detail.includes('TARGET:2'));
+     if(id===1){
+       assert.ok(detail.includes('Other target')&&detail.includes('TARGET:2')&&detail.includes('Organism missing'));
+       assert.ok(detail.includes('COMPOUND:B')&&!detail.includes('DDX17'));
+       await p.emulateMedia({media:'print'});
+       await p.pdf({path:'/out/structure-'+width+'.pdf',format:'A4'});
+       await p.emulateMedia({media:'screen'});
+       await paper.screenshot({path:'/out/structure-'+width+'.png'});
+     }
+     if(id===2)assert.ok(detail.includes('Activity remains unknown'));
+   }
+   await picker.selectOption('-1');
+   assert.equal(await paper.count(),0);
+   console.log('PASS',width,'Structure report and print layout, mixed targets, switching and empty links');
    assert.deepEqual(errors,[]);
    console.log('PASS',kind,width,'bulk, hidden, sort, download, delayed save, reload, run change');
    await p.close();

@@ -26,6 +26,36 @@ class StructureTest(unittest.TestCase):
         self.assertEqual(len(discovery.conformer(smiles)['atoms']),21)
         self.assertIn('<svg',discovery.svg(smiles))
 
+    def test_report_associations_are_per_structure_before_target_limit(self):
+        with TemporaryDirectory() as d:
+            root=Path(d)
+            (root/'nodes.csv').write_text(
+                'uid:ID,name,smiles,organism\n'
+                'COMPOUND:A,Example,CCO,\nCOMPOUND:A2,Alias,OCC,\n'
+                'COMPOUND:B,Example,CCN,\nCOMPOUND:C,No link,CC,\n'
+                'TARGET:X,DDX17,,Homo sapiens\nGENE:X,DDX17,,Mouse\n'
+                'TARGET:Z,Estrogen receptor,,\n')
+            (root/'edges.csv').write_text(
+                ':START_ID,:END_ID,:TYPE\nCOMPOUND:A,TARGET:X,MEASURED_ACTIVITY\n'
+                'COMPOUND:A,TARGET:X,MEASURED_ACTIVITY\n'
+                'GENE:X,COMPOUND:A,ASSOCIATED_WITH\nCOMPOUND:A2,TARGET:X,ANNOTATED\n'
+                'TARGET:Z,COMPOUND:B,MEASURED_ACTIVITY\n'
+                'COMPOUND:C,PATHWAY:1,INDIRECT\nPATHWAY:1,TARGET:X,INDIRECT\n'+
+                ''.join(f'COMPOUND:A,PROTEIN:{i},RELATED\n' for i in range(101)))
+            study=discovery.analyze(root)
+            self.assertEqual(len(study['targets']),100)
+            a,b,c=[row['direct_targets'] for row in study['compounds']]
+            self.assertEqual(len(a),103)
+            by_id={t['uid']:t for t in a}
+            self.assertEqual(by_id['GENE:X']['organism'],'Mouse')
+            self.assertEqual(by_id['TARGET:X']['organism'],'Homo sapiens')
+            self.assertEqual(by_id['TARGET:X']['links'],[
+                dict(source='COMPOUND:A',relation='MEASURED_ACTIVITY'),
+                dict(source='COMPOUND:A2',relation='ANNOTATED')])
+            self.assertEqual([t['uid'] for t in b],['TARGET:Z'])
+            self.assertEqual(b[0]['organism'],'Organism missing')
+            self.assertEqual(c,[])
+
     def test_similarities_and_assay_boundaries(self):
         with TemporaryDirectory() as d:
             root=Path(d)

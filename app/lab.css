@@ -209,7 +209,7 @@
   .runPaper * { color: #111 !important; }
   .runPaper table { white-space: normal; font-size: 9pt; table-layout: fixed; }
   .runPaper td, .runPaper th, .runPaper td button { padding: 2px; font-size: 8pt; }
-  .runPaper tr { break-inside: avoid; }
+  .runPaper tr, .runPaper article { break-inside: avoid; }
   .runPaper .labScroll { overflow: visible; }
   .runPaper h3 { break-after: avoid; }
 }

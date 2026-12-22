@@ -1572,7 +1572,7 @@ export default function ResultsView({search,task,signed,children}:Props & {task:
           </div>
         )}
 
-        {signed && tab==='structures' && <div role="tabpanel" id="panel-structures" aria-labelledby="tab-structures"><DiscoveryLab id={search.search_id} query={search.query}/></div>}
+        {signed && tab==='structures' && <div role="tabpanel" id="panel-structures" aria-labelledby="tab-structures"><DiscoveryLab id={search.search_id} query={search.query} partial={!!search.error}/></div>}
         {signed && tab==='pathways' && <div role="tabpanel" id="panel-pathways" aria-labelledby="tab-pathways"><Pathways id={search.search_id}/></div>}
         <div role="tabpanel" id="panel-evidence" aria-labelledby="tab-evidence" hidden={tab!=='evidence'}>
           {signed?openedEvidence&&<Assays run={search.search_id} cohort={task==='Build QSAR dataset'} overviewTarget={target}/>:<p>Sign in to review measurements on your saved runs.</p>}

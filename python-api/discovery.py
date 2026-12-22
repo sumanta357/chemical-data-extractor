@@ -78,13 +78,20 @@ def analyze(folder):
     rows=list(compounds.values())
     for i,entry in enumerate(rows):
         entry['similarities']=[round(x,4) for x in DataStructs.BulkTanimotoSimilarity(fps[i],fps)]
-    targets=defaultdict(set)
+    # Preserve each source-to-target link before limiting the run-wide Targets view.
+    targets=defaultdict(lambda: defaultdict(set))
+    for compound in rows:
+        compound['direct_targets']=[]
     for edge in records(folder,'edges.csv'):
         a,b=edge.get(':START_ID',''),edge.get(':END_ID','')
         if b in ids: a,b=b,a
         if a not in ids or not b.startswith(('PROTEIN:','TARGET:','GENE:')): continue
-        i=ids[a]
-        targets[b].add(i)
+        targets[b][ids[a]].add((a, (edge.get(':TYPE') or '').strip()))
+    for uid, linked in sorted(targets.items()):
+        for i, links in linked.items():
+            rows[i]['direct_targets'].append(dict(
+                uid=uid, name=labels.get(uid,uid), organism=organisms.get(uid),
+                links=[dict(source=source,relation=relation) for source,relation in sorted(links)]))
     ranking=[dict(uid=k,name=labels.get(k,k),organism=organisms.get(k),ids=sorted(v)) for k,v in
              sorted(targets.items(),key=lambda p:(-len(p[1]),p[0]))]
     return dict(compounds=rows,skipped=skipped+capped,capped=capped,partial=bool(capped),targets=ranking[:100],rdkit=rdBase.rdkitVersion)

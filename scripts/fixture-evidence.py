@@ -26,4 +26,19 @@ if __name__ == "__main__":
         app.searches[sid]=dict(search_id=sid,query="Fixture "+kind,query_type=kind,created_at="2026-01-01T00:00:00Z",
             progress=100,status="completed",hops=2,owner_user_id=user["id"],export_dir=str(folder),log=[],elapsed_seconds=1,
             export_files=app._list_export_files(str(folder),sid))
+    # Synthetic graph for switching report references, independent of the measurement fixtures.
+    sid="abcdef03"
+    folder=app.EXPORTS_DIR/sid
+    folder.mkdir()
+    (folder/"nodes.csv").write_text(
+        "uid:ID,name,:LABEL,smiles,organism\n"
+        "COMPOUND:A,Example A,Compound,CCO,\nCOMPOUND:B,Example B,Compound,CCN,\n"
+        "COMPOUND:C,Example C,Compound,CC,\nTARGET:1,DDX17,Target,,Human\n"
+        "TARGET:2,Other target,Target,,\nGENE:3,DDX17,Gene,,Mouse\n")
+    (folder/"edges.csv").write_text(
+        ":START_ID,:END_ID,:TYPE\nCOMPOUND:A,TARGET:1,ASSOCIATED_WITH\n"
+        "GENE:3,COMPOUND:A,RELATED_TO\nCOMPOUND:B,TARGET:2,MEASURED_ACTIVITY\n")
+    app.searches[sid]=dict(search_id=sid,query="DDX17",query_type="protein",created_at="2026-01-02T00:00:00Z",
+        progress=100,status="completed",hops=3,owner_user_id=user["id"],export_dir=str(folder),log=[],elapsed_seconds=1,
+        export_files=app._list_export_files(str(folder),sid))
     uvicorn.run(app.app,host="127.0.0.1",port=10000,log_level="error",access_log=False)
