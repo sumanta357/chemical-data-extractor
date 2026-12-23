@@ -52,11 +52,17 @@ for path in sorted(routes):
     assert len(canonical) == 1 and canonical[0].rstrip("/") == (domain + path).rstrip("/"), (path, canonical)
     assert not any(t == "meta" and a.get("name") == "robots" and "noindex" in a.get("content", "")
                    for t, a in page.tags), path
-    assert all(src.startswith("/_next/") for src in page.values("script", "src")), path
+    head = Markup(html.split("</head>", 1)[0])
+    loader = "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-8239059612529621"
+    external = [src for src in page.values("script", "src") if not src.startswith("/_next/")]
+    assert external == [loader], (path, external)
+    assert any(t == "script" and a.get("src") == loader and "async" in a
+               and a.get("crossorigin") == "anonymous" for t, a in head.tags), path
     assert {"/privacy/", "/about/", "/contact/", "/resources/"} <= set(page.values("a", "href")), path
     if path in ("/contact/", "/privacy/"):
         assert "mailto:support@insilicofusion.in" in page.values("a", "href")
     if path == "/privacy/":
+        assert "We use Google AdSense" in html and "https://optout.aboutads.info/" in html
         assert "https://myadcenter.google.com/" in page.values("a", "href")
         assert all(word in html for word in ("Supabase", "Razorpay", "AdSense", "cookies", "deletion"))
 for path, page in pages.items():

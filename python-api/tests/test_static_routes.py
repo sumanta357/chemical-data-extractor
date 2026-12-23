@@ -82,6 +82,15 @@ class StaticRouteTests(unittest.TestCase):
             self.assertIn("noindex", self.client.get(path).headers["x-robots-tag"])
         self.assertNotIn("x-robots-tag", self.client.get("/").headers)
 
+    def test_sensitive_documents_block_third_party_scripts(self):
+        for path in ("/admin/academics/", "/reset-password?token=test", "/?code=test",
+                     "/?token_hash=test", "/missing-page/"):
+            headers = self.client.get(path).headers
+            self.assertEqual(headers["content-security-policy"], "script-src 'self' 'unsafe-inline'")
+            self.assertEqual(headers["referrer-policy"], "no-referrer")
+            self.assertIn("no-store", headers["cache-control"])
+        self.assertNotIn("content-security-policy", self.client.get("/").headers)
+
     def test_api_routes_are_not_swallowed_by_the_static_handler(self):
         body = self.client.get("/api/billing/config").json()
         self.assertIn("key_id", body)

@@ -11,7 +11,16 @@ const site='http://127.0.0.1:10000';
    const errors=[];
    page.on('pageerror',e=>errors.push(e.name));
    await page.route('**/*',r=>r.request().url().startsWith(site+'/')?r.continue():r.abort());
+   const loader='https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-8239059612529621';
+   let requests=0;
+   await page.route(url=>url.href===loader,route=>{
+     requests++;
+     return route.fulfill({contentType:'application/javascript',headers:{'access-control-allow-origin':'*'},
+       body:'window.testPublisherLoads=(window.testPublisherLoads||0)+1'});
+   });
    await page.goto(site+'/');
+   assert.equal(requests,1);
+   assert.equal(await page.evaluate(()=>window.testPublisherLoads),1);
    const info=page.getByRole('navigation',{name:'Site information'});
    const policy=info.getByRole('link',{name:'Privacy Policy'});
    await policy.focus();
@@ -65,13 +74,21 @@ const site='http://127.0.0.1:10000';
    await page.goto(site+'/#pricing');
    await page.waitForURL('**/pricing/');
    await page.getByText('Lab Pilot',{exact:true}).first().waitFor();
+   const beforePrivate=requests;
    await page.goto(site+'/reset-password/?error=expired');
    await page.getByRole('alert').first().waitFor();
    assert.equal(await page.locator('input[type=password]').count(),0);
    await page.goto(site+'/admin/academics/');
    await page.getByText('Owner session required.',{exact:false}).waitFor();
    assert.equal(await page.locator('table').count(),0);
+   assert.equal(requests,beforePrivate,'Third-party tag requested on recovery or admin');
+   for(const path of ['/confirm-email/','/?code=fixture','/#access_token=fixture','/missing-page/']){
+     await page.goto(site+path);
+     assert.equal(await page.evaluate(()=>window.testPublisherLoads||0),0,path);
+   }
    await page.goto(site+'/');
+   assert.equal(await page.evaluate(()=>window.testPublisherLoads),1);
+   console.log('PASS isolated AdSense loader and sensitive page restrictions',width,colorScheme);
    const video=page.locator('video').first();
    await video.focus();
    await page.keyboard.press('Space');
