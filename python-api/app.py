@@ -1265,7 +1265,8 @@ async def private_responses(request, call_next):
     # The shared export includes the publisher tag. Keep it off sensitive documents.
     if response.headers.get("content-type", "").startswith("text/html") and (
         response.status_code >= 400
-        or request.url.path.startswith(("/admin/", "/confirm-email", "/reset-password"))
+        or request.url.path.startswith(("/admin/", "/confirm-email", "/reset-password", "/404"))
+        or request.query_params.get("confirmed") == "1"
         or any(key in request.query_params for key in ("code", "token", "token_hash", "access_token"))
     ):
         response.headers["Content-Security-Policy"] = "script-src 'self' 'unsafe-inline'"

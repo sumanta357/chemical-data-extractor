@@ -84,7 +84,7 @@ class StaticRouteTests(unittest.TestCase):
 
     def test_sensitive_documents_block_third_party_scripts(self):
         for path in ("/admin/academics/", "/reset-password?token=test", "/?code=test",
-                     "/?token_hash=test", "/missing-page/"):
+                     "/?token_hash=test", "/?confirmed=1", "/missing-page/"):
             headers = self.client.get(path).headers
             self.assertEqual(headers["content-security-policy"], "script-src 'self' 'unsafe-inline'")
             self.assertEqual(headers["referrer-policy"], "no-referrer")

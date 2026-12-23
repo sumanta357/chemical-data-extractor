@@ -115,7 +115,12 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
   // or a link already opened once -- drop through to the ordinary page rather
   // than telling someone their verified address is invalid. They can sign in
   // there, which is exactly what they were going to do next.
-  const [callbackUnusable, setCallbackUnusable] = useState(false);
+  // Keep the first render identical to the static homepage. The URL flags
+  // were captured above before Supabase could consume the callback.
+  const [showConfirmation, setShowConfirmation] = useState(false);
+  useEffect(() => {
+    if (fromAuthCallback || fromSiteUrlConfirmation) setShowConfirmation(true);
+  }, [fromAuthCallback, fromSiteUrlConfirmation]);
 
   // Stop the active poller and invalidate any request it still has in flight.
   const stopPolling = useCallback(() => {
@@ -435,16 +440,13 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
   // the session out of the confirmation link. This renders for either entry
   // point: the dashboard Redirect URL (/?confirmed=1) and the dedicated
   // /confirm-email path when it has been added there.
-  const fromConfirmationLink =
-    fromAuthCallback || fromSiteUrlConfirmation;
-
-  if (fromConfirmationLink && !callbackUnusable) {
+  if (showConfirmation) {
     return (
       <div className="flex min-h-screen flex-col">
         <SiteHeader current="app" />
 
         <main className="flex flex-1 items-center justify-center px-4 py-12">
-          <ConfirmEmailPanel onNoSession={() => setCallbackUnusable(true)} />
+          <ConfirmEmailPanel onNoSession={() => setShowConfirmation(false)} />
         </main>
 
         <SiteFooter />

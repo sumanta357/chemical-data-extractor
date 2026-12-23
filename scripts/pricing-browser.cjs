@@ -82,8 +82,12 @@ const site='http://127.0.0.1:10000';
    await page.getByText('Owner session required.',{exact:false}).waitFor();
    assert.equal(await page.locator('table').count(),0);
    assert.equal(requests,beforePrivate,'Third-party tag requested on recovery or admin');
-   for(const path of ['/confirm-email/','/?code=fixture','/#access_token=fixture','/missing-page/']){
+   for(const path of ['/confirm-email/','/?code=fixture','/?confirmed=1','/#access_token=fixture','/missing-page/']){
      await page.goto(site+path);
+     if (path.startsWith('/?') || path.startsWith('/#')) {
+       await page.waitForLoadState('networkidle');
+       await page.getByRole('heading',{name:'What are you investigating?'}).waitFor();
+     }
      assert.equal(await page.evaluate(()=>window.testPublisherLoads||0),0,path);
    }
    await page.goto(site+'/');
