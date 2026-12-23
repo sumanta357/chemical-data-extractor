@@ -52,7 +52,9 @@ for path in sorted(routes):
     assert len(canonical) == 1 and canonical[0].rstrip("/") == (domain + path).rstrip("/"), (path, canonical)
     assert not any(t == "meta" and a.get("name") == "robots" and "noindex" in a.get("content", "")
                    for t, a in page.tags), path
-    head = Markup(html.split("</head>", 1)[0])
+    head_html = html.split("</head>", 1)[0]
+    head = Markup(head_html)
+    assert head_html.index("location.hash") < head_html.index("adsbygoogle.js"), path
     loader = "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-8239059612529621"
     external = [src for src in page.values("script", "src") if not src.startswith("/_next/")]
     assert external == [loader], (path, external)

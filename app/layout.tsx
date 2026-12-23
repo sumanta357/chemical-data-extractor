@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from 'next';
+import AdSense from '@/components/AdSense';
 import './globals.css';
 
 export const viewport: Viewport = {
@@ -42,18 +43,7 @@ export default function RootLayout({
     <html lang="en" className="dark" suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_BOOTSTRAP }} />
-        {/* The server cannot see an implicit sign-in token in the URL fragment. */}
-        <script dangerouslySetInnerHTML={{ __html: `if (/(?:^#|&)(?:access_token|refresh_token|id_token)=/.test(location.hash)) {
-          var policy = document.createElement('meta');
-          policy.httpEquiv = 'Content-Security-Policy';
-          policy.content = "script-src 'self' 'unsafe-inline'";
-          document.head.appendChild(policy);
-        }` }} />
-        <script
-          async
-          src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-8239059612529621"
-          crossOrigin="anonymous"
-        />
+        <AdSense />
       </head>
       <body className="min-h-screen bg-canvas font-sans text-fg antialiased">
         {children}
