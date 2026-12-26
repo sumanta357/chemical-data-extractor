@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from 'next';
 import AdSense from '@/components/AdSense';
 import './globals.css';
+import './workspace.css';
 
 export const viewport: Viewport = {
   width: 'device-width',

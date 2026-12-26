@@ -674,7 +674,7 @@ export default function AccountPanel({
     </button>
   ) : (
     <>
-      <button onClick={() => openAt('account')} className={cx(btnSecondary, 'shrink-0')}>
+      <button onClick={() => openAt('account')} className={cx(btnSecondary, 'signIn shrink-0')}>
         Sign in
       </button>
     </>

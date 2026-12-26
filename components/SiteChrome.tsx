@@ -23,8 +23,8 @@ interface HeaderProps {
  */
 function Mark() {
   return (
-    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent-soft">
-      <LogoMark className="h-6 w-6" />
+    <span className="brandIcon">
+      <LogoMark className="h-9 w-8" />
     </span>
   );
 }
@@ -34,21 +34,21 @@ export function SiteHeader({ current, nav, accountSlot }: HeaderProps) {
   const resourcesActive = current === 'resources';
 
   return (
-    <header className="sticky top-0 z-40 border-b border-line bg-canvas/90 backdrop-blur-md">
+    <header className="masthead sticky top-0 z-40 border-b border-line bg-canvas/90 backdrop-blur-md">
       <div className="mx-auto w-full max-w-content px-4 sm:px-6">
-        <div className="flex h-14 items-center gap-1 sm:gap-3">
+        <div className="toolbar flex h-14 items-center gap-1 sm:gap-3">
           <Link
             href="/"
             className="flex shrink-0 sm:min-w-0 sm:shrink items-center gap-2.5 rounded-md"
             aria-label="Chemical Data Extractor — home"
           >
             <Mark />
-            <span className="hidden min-w-0 truncate text-[15px] font-semibold tracking-tight text-fg sm:block">
+            <span className="wordmark hidden min-w-0 truncate text-[15px] font-semibold tracking-tight text-fg sm:block">
               Chemical Data Extractor
             </span>
           </Link>
 
-          <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
+          <div className="tools ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
             <nav
               aria-label="Sections"
               className="hidden items-center gap-1 lg:flex"
@@ -69,15 +69,15 @@ export function SiteHeader({ current, nav, accountSlot }: HeaderProps) {
               </Link>
             </nav>
             <span aria-hidden className="hidden h-5 w-px bg-line lg:block" />
-            <Link href="/pricing/" className="shrink-0 rounded-md px-1 py-2 text-sm font-semibold text-accent hover:underline">Pricing</Link>
-            <ThemeToggle />
+            <Link href="/pricing/" className="pricingNav shrink-0 rounded-md px-1 py-2 text-sm font-semibold text-accent hover:underline">Pricing</Link>
+            <ThemeToggle className="themePicker" />
             {accountSlot}
           </div>
         </div>
 
         {/* On narrow screens the section tabs get their own row rather than
             competing with the theme switcher for the same line. */}
-        <div className="-mx-1 flex items-center gap-0.5 overflow-x-auto pb-2 sm:gap-1 lg:hidden">
+        <div className="smallNav -mx-1 flex items-center gap-0.5 overflow-x-auto pb-2 sm:gap-1 lg:hidden">
           {nav}
           {nav ? <span aria-hidden className="mx-0.5 h-4 w-px shrink-0 bg-line sm:mx-1" /> : <Link href="/" className="rounded-md px-2 py-2 text-sm font-medium">Search</Link>}
           <Link

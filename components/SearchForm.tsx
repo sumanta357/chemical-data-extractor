@@ -1,7 +1,8 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
-import { SearchIcon, SpinnerIcon } from '@/components/icons';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { SearchIcon, SpinnerIcon, ArrowRightIcon } from '@/components/icons';
+import { TaskIcon } from './ResearchIntro';
 import {
   btnPrimary,
   cx,
@@ -12,6 +13,8 @@ import { authHeaders } from '@/lib/billing';
 
 interface Props {
   task?: string;
+  welcome?: boolean;
+  analystToggle?: React.ReactNode;
   onSearch: (query: string, queryType: string, hops: number) => void;
   isRunning: boolean;
 }
@@ -47,7 +50,11 @@ function formatDuration(seconds: number): string {
   return `${(seconds / 3600).toFixed(1)} h`;
 }
 
-export default function SearchForm({ onSearch, isRunning, task }: Props) {
+export default function SearchForm({ onSearch, isRunning, task, welcome, analystToggle }: Props) {
+  const [expanded, setExpanded] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  const examples = task==='Find molecules' ? ['EGFR','Tubulin','CHEMBL203']
+    : task==='Explore pathways' ? ['EGFR','P00533'] : ['Aspirin','EGFR','Tubulin'];
   const [query, setQuery] = useState('');
   const [queryType, setQueryType] = useState('auto');
   useEffect(()=>{setQueryType(task==='Find molecules'?'protein':'auto')},[task]);
@@ -111,19 +118,39 @@ export default function SearchForm({ onSearch, isRunning, task }: Props) {
     onSearch(query.trim(), queryType, hops);
   };
 
-  return (
-    <form onSubmit={handleSubmit} className="panel p-5">
+  const submit = (
+      <button
+        type="submit"
+        disabled={!query.trim() || isRunning}
+        className={cx(btnPrimary, welcome?'runButton':'mt-5 w-full')}
+      >
+        {isRunning ? (
+          <>
+            <SpinnerIcon className="h-4 w-4 animate-spin-slow" />
+            Running…
+          </>
+        ) : (
+          <>
+            Run search <ArrowRightIcon className="h-4 w-4" />
+          </>
+        )}
+      </button>
+  );
 
-      <div className="mt-1">
-        <label htmlFor="search-query" className="label">
+  return (
+    <form onSubmit={handleSubmit} className={welcome?'researchForm':'panel p-5'}>
+      <div className={welcome?'queryLine':''}>
+      <div className={welcome?'queryBox':'mt-1'}>
+        {welcome&&<SearchIcon className="h-5 w-5"/>}
+        <label htmlFor="search-query" className={welcome?"sr-only":"label"}>
           Query
         </label>
         <input
-          id="search-query"
+          ref={input} id="search-query"
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="tubulin, Aspirin, EGFR…"
+          placeholder={task==='Find molecules' ? 'Protein name or target ID' : task==='Find patents' ? 'Compound or publication number' : 'Compound, protein or ID'}
           autoComplete="off"
           spellCheck={false}
           disabled={isRunning}
@@ -131,8 +158,8 @@ export default function SearchForm({ onSearch, isRunning, task }: Props) {
         />
       </div>
 
-      <div className="mt-4">
-        <span id="query-type-label" className="label">
+      <div className={welcome?'typePicker':'mt-4'}>
+        <span id="query-type-label" className={welcome?'sr-only':'label'}>
           Query type
         </span>
         <div
@@ -155,8 +182,18 @@ export default function SearchForm({ onSearch, isRunning, task }: Props) {
         </div>
       </div>
 
-      <details className="mt-4">
-        <summary className="cursor-pointer text-sm font-semibold">Advanced · {hops} {hops===1?'hop':'hops'}</summary>
+      {welcome&&submit}
+      </div>
+      <div className={welcome?'queryOptions':''}>
+        {welcome&&<div className="suggestions"><span>Try</span>{examples.map(name=>
+          <button key={name} type="button" onClick={()=>{
+            setQuery(name);
+            setQueryType(name==='Aspirin'?'ligand':'protein');
+            input.current?.focus();
+          }}>{name}</button>)}</div>}
+      <div className={welcome?'depth':'mt-4'}>
+        <button type="button" aria-expanded={expanded} aria-controls="hop-options" onClick={()=>setExpanded(!expanded)} className="depthToggle">{welcome&&<TaskIcon name="settings"/>}Advanced · {hops} {hops===1?'hop':'hops'}</button>
+        <div id="hop-options" hidden={!expanded} className="depthOptions">
         <span id="hops-label" className="label">
           Expansion depth
         </span>
@@ -214,25 +251,12 @@ export default function SearchForm({ onSearch, isRunning, task }: Props) {
             Times are the median of your own finished searches at that depth.
           </p>
         )}
-      </details>
-      <p className="mt-3 text-xs text-fg-muted">Search sends your query to scientific databases. Use public identifiers. <a className="text-accent underline" href="/resources/#search-depth" target="_blank" rel="noreferrer">Search guide ↗</a> · <a className="link" href="/privacy/#research" target="_blank" rel="noreferrer">Privacy ↗</a></p>
-      <button
-        type="submit"
-        disabled={!query.trim() || isRunning}
-        className={cx(btnPrimary, 'mt-5 w-full')}
-      >
-        {isRunning ? (
-          <>
-            <SpinnerIcon className="h-4 w-4 animate-spin-slow" />
-            Running…
-          </>
-        ) : (
-          <>
-            <SearchIcon className="h-4 w-4" />
-            Run search
-          </>
-        )}
-      </button>
+        </div>
+      </div>
+      {analystToggle}
+      </div>
+      <p className="queryNotice mt-3 text-xs text-fg-muted">Use public identifiers. Searches go to scientific databases. <a className="text-accent underline" href="/resources/#search-depth" target="_blank" rel="noreferrer">Search guide ↗</a> · <a className="link" href="/privacy/#research" target="_blank" rel="noreferrer">Privacy ↗</a></p>
+      {!welcome&&submit}
     </form>
   );
 }

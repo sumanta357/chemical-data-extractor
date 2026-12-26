@@ -5,45 +5,41 @@
 /* ═══════════════════════════════════════════════════════════════════════════
    Theme tokens
 
-   Every colour in the product comes from one of these variables. Components
-   never hardcode a hex value, so Light and Dark are two deliberately designed
-   palettes rather than one palette inverted.
-
    Values are raw "R G B" triplets so Tailwind can apply opacity modifiers
    (bg-accent/10) on top of them.
    ═══════════════════════════════════════════════════════════════════════════ */
 
 :root,
 html.light {
-  /* Warm paper canvas. The neutral carries a little red and yellow, which is
-     what makes the violet accent read as deliberate rather than cold. */
-  --bg: 250 249 246;
-  --bg-sunken: 244 242 238;
+  /* Cool canvas with neutral white research surfaces. */
+  --sky: 206 227 255;
+  --bg: 245 248 253;
+  --bg-sunken: 239 244 251;
   --surface: 255 255 255;
-  --surface-2: 250 248 244;
-  --surface-3: 241 237 231;
+  --surface-2: 247 249 253;
+  --surface-3: 237 242 250;
 
   /* Hairlines. Two weights: the default rule, and the stronger one for an
      input edge or a pressed control. */
-  --line: 231 226 218;
-  --line-strong: 205 198 187;
+  --line: 223 230 241;
+  --line-strong: 185 200 220;
 
   /* Text. --fg is body copy, --fg-muted is secondary, --fg-subtle is for
      metadata that must still clear 4.5:1. */
-  --fg: 28 25 21;
-  --fg-muted: 90 82 71;
-  --fg-subtle: 110 101 89;
+  --fg: 16 32 61;
+  --fg-muted: 70 90 119;
+  --fg-subtle: 87 107 136;
 
-  /* Accent: one deep violet. It passes AA as text and under white labels. */
-  --accent: 76 29 149;
-  --accent-hover: 63 22 130;
-  --accent-solid: 91 33 182;
+  /* Accent: cobalt. It passes AA as text and under white labels. */
+  --accent: 36 88 214;
+  --accent-hover: 21 63 173;
+  --accent-solid: 33 86 213;
   --accent-on-solid: 255 255 255;
-  --accent-soft: 244 241 252;
-  --accent-line: 190 178 222;
+  --accent-soft: 234 241 255;
+  --accent-line: 180 204 255;
 
   /* Brand ink, for inline use of the mark. */
-  --logo-ink: 76 29 149;
+  --logo-ink: 36 88 214;
 
   /* Status. Each has a text tone and a tinted background so alerts read the
      same in both themes. */
@@ -60,42 +56,43 @@ html.light {
   --info-soft: 241 245 252;
   --info-line: 205 219 240;
 
-  --ring: 76 29 149;
-  --overlay: 24 20 16;
+  --ring: 40 91 224;
+  --overlay: 12 27 52;
 
-  --shadow-sm: 0 1px 2px rgb(28 25 21 / 0.05);
-  --shadow-md: 0 6px 20px rgb(28 25 21 / 0.06);
-  --shadow-lg: 0 20px 48px rgb(28 25 21 / 0.12);
+  --shadow-sm: 0 1px 2px rgb(16 32 61 / 0.05);
+  --shadow-md: 0 6px 20px rgb(16 32 61 / 0.06);
+  --shadow-lg: 0 20px 48px rgb(16 32 61 / 0.12);
 
   color-scheme: light;
 }
 
 html.dark {
-  /* Warm near-black. Surfaces step up in small, even increments so nesting
+  /* Deep navy. Surfaces step up in small, even increments so nesting
      still reads without glowing borders. */
-  --bg: 18 16 14;
-  --bg-sunken: 12 11 9;
-  --surface: 26 23 20;
-  --surface-2: 33 29 25;
-  --surface-3: 43 38 33;
+  --sky: 21 48 95;
+  --bg: 9 15 29;
+  --bg-sunken: 8 14 26;
+  --surface: 17 28 48;
+  --surface-2: 23 36 59;
+  --surface-3: 27 43 69;
 
-  --line: 54 48 42;
-  --line-strong: 78 70 61;
+  --line: 40 59 88;
+  --line-strong: 66 86 117;
 
-  --fg: 240 236 230;
-  --fg-muted: 178 169 158;
-  --fg-subtle: 150 141 130;
+  --fg: 231 239 255;
+  --fg-muted: 178 194 220;
+  --fg-subtle: 152 173 204;
 
-  /* Lighter violet: the accent has to carry on a dark canvas, and the button
+  /* Lighter cobalt: the accent has to carry on a dark canvas, and the button
      fill uses dark ink so its label stays high contrast. */
-  --accent: 197 169 255;
-  --accent-hover: 214 194 255;
-  --accent-solid: 167 139 250;
-  --accent-on-solid: 28 15 55;
-  --accent-soft: 42 33 58;
-  --accent-line: 80 64 108;
+  --accent: 147 185 255;
+  --accent-hover: 177 204 255;
+  --accent-solid: 144 182 255;
+  --accent-on-solid: 9 27 60;
+  --accent-soft: 24 47 88;
+  --accent-line: 66 100 154;
 
-  --logo-ink: 200 180 255;
+  --logo-ink: 159 188 255;
 
   --danger: 252 165 165;
   --danger-soft: 48 24 22;
@@ -110,8 +107,8 @@ html.dark {
   --info-soft: 22 31 48;
   --info-line: 50 70 105;
 
-  --ring: 197 169 255;
-  --overlay: 0 0 0;
+  --ring: 150 186 255;
+  --overlay: 1 6 18;
 
   --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.5);
   --shadow-md: 0 4px 16px rgb(0 0 0 / 0.45);
@@ -323,7 +320,7 @@ select option {
   animation: indeterminate 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
-/* One new log line, one soft fade. Nothing else animates on its own. */
+/* Fade in new log lines. */
 @keyframes lineIn {
   from {
     opacity: 0;

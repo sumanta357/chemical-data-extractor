@@ -1,7 +1,8 @@
 'use client';
 
 import { useState, useEffect, useRef, useCallback } from 'react';
-import Walkthrough from '@/components/Walkthrough';
+import { ResearchGuides } from '@/components/Walkthrough';
+import ResearchIntro, { TaskIcon } from '@/components/ResearchIntro';
 import {Projects} from '@/components/Evidence';
 import './lab.css';
 import SearchForm from '@/components/SearchForm';
@@ -59,6 +60,7 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
     return ()=>{live=false};
   },[viewer?.user_id,viewer?.signed_in]);
   const [newSearch,showSearch]=useState(false);
+  const [analystOpen, setAnalystOpen] = useState(false);
   const [task, setTask] = useState('Explore');
   useEffect(()=>{
     const pricingRedirect = () => {
@@ -434,6 +436,13 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
   );
 
   const hasResults = search?.status === 'completed';
+  const landing = !search && !choice;
+  const analystToggle = (
+    <button type="button" className="askToggle" aria-expanded={analystOpen}
+      aria-controls="workspace-analyst" onClick={()=>setAnalystOpen(open=>!open)}>
+      <TaskIcon name="analyst"/>Ask AI<span className="sr-only"> · General analyst</span>
+    </button>
+  );
 
   // Placed after every hook so none can be skipped by the early return. The
   // panel bootstraps the Supabase client itself, which is what lets it read
@@ -469,24 +478,24 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
         }
       />
 
-      <main className="mx-auto w-full max-w-content flex-1 px-4 py-7 sm:px-6 sm:py-9">
+      <main className={`workspace mx-auto w-full max-w-content flex-1 px-4 sm:px-6 ${landing&&activeTab==='search'?'welcome':'py-6'}`}>
         {owner&&<a href="/admin/academics/" className="mb-3 block text-sm text-accent underline">Academy Dashboard</a>}
 
         {viewer?.signed_in&&<Projects key={viewer.user_id} />}
-        {activeTab==='search' && <header className="mt-3">
-          <h1 className={hasResults?'sr-only':'text-2xl font-semibold text-fg'}>{hasResults?'Research results':'What are you investigating?'}</h1>
-          <div role="group" aria-label="Research task" className="taskBar">
-            {['Explore','Find molecules','Build QSAR dataset','Explore pathways','Find patents'].map(t=>
-              <button type="button" key={t} disabled={isRunning} aria-pressed={task===t} onClick={()=>setTask(t)}>{t}</button>)}
-          </div>
-        </header>}
-
         <div hidden={activeTab !== 'search'}>
-          <div className={hasResults?'mt-3 space-y-3':'mt-6 grid grid-cols-1 items-start gap-5 lg:grid-cols-12'}>
-            <div className={hasResults?'flex flex-wrap items-start gap-3':'space-y-4 lg:col-span-4 lg:sticky lg:top-[4.5rem] 2xl:col-span-3'}>
+          {landing ? <ResearchIntro task={task}/> : <h1 className="sr-only">{hasResults?'Research results':'What are you investigating?'}</h1>}
+          <div className="searchWorkspace">
+            <div className="searchControls">
+              <div role="group" aria-label="Research task" className="taskBar">
+                {['Explore','Find molecules','Build QSAR dataset','Explore pathways','Find patents'].map(t=>
+                  <button type="button" key={t} disabled={isRunning} aria-pressed={task===t} onClick={()=>setTask(t)}>
+                    <TaskIcon name={t}/>{t}
+                  </button>)}
+              </div>
+              <div className={hasResults?'flex flex-wrap items-start gap-3 mt-3':''}>
               {hasResults&&<button className="panel p-3 text-sm font-semibold text-accent" aria-controls="search-form" aria-expanded={newSearch} onClick={()=>showSearch(!newSearch)}>{newSearch?'Close search':'New search'}</button>}
               <div id="search-form" hidden={hasResults&&!newSearch} className={hasResults?'order-last w-full max-w-xl':''}>
-              <SearchForm task={task} onSearch={handleSearch} isRunning={isRunning} />
+              <SearchForm welcome={landing} analystToggle={landing ? analystToggle : null} task={task} onSearch={handleSearch} isRunning={isRunning} />
               {choice && <section className="panel p-4 space-y-3 break-words">
                 <h2 role="status" className="font-semibold">Confirm {choice.query} · {choice.hops} hops</h2>
                 <p className="text-sm">ChEMBL · {choice.status}. Matching names and synonyms from up to 75 candidates per type. Check species and structure. Choose one to run one search. No credit used yet.</p>
@@ -501,31 +510,21 @@ function Workspace({ changeOwner }: { changeOwner: (id: string | null) => void }
                 <button className="block underline" onClick={()=>choose(null)}>Cancel</button>
               </section>}
               </div>
-              <details className="panel p-3 min-w-0 max-w-full open:w-full"><summary className="cursor-pointer text-sm font-semibold">Ask AI · General analyst</summary><AIAssistant
+              {!landing && analystToggle}
+              <div id="workspace-analyst" hidden={!analystOpen}><AIAssistant
                 searchId={search && search.search_id !== 'error' ? search.search_id : null}
                 query={search?.query ?? null}
-              /></details>
+              /></div>
+              </div>
             </div>
 
             {/* Output column */}
-            <div className="min-w-0 space-y-4 lg:col-span-8 2xl:col-span-9">
+            <div className="min-w-0 space-y-4">
               {hasResults&&<ResultsView key={search!.search_id} search={{...search!,export_files:search!.export_files??[]}} task={task} signed={!!viewer?.signed_in}>
                 <ProgressView search={search!} logLines={logLines}/>
               </ResultsView>}
               {search&&!hasResults&&<ProgressView search={search} logLines={logLines}/>}
-              {!search&&!choice&&<section className="panel p-6">
-                <p className="my-3 text-sm leading-6 text-fg-muted">{task==='Find molecules'?'Enter a protein name or ChEMBL target ID. Check species and assay context before selecting evidence.':task==='Build QSAR dataset'?'Start from a compound or protein. Choose one assay and review exclusions in Evidence.':task==='Explore pathways'?'Enter an accession or Reactome ID. Inspect mapped records and direct neighbors. This is pathway lookup, not enrichment.':task==='Find patents'?'Enter a compound name or publication number. Check relevance at source.':'Start with a compound, protein or identifier. Use Advanced to follow additional links. Coverage varies by source.'}</p>
-              <div className="mt-5 border-t border-line pt-4">
-                <p className="mb-4 text-sm leading-6">Read the guides without signing in. <a className="link" href="/resources/compound-search/">Trace an aspirin record</a> or <a className="link" href="/resources/assay-comparison/">compare assay measurements</a>.</p>
-                <h2 className="font-semibold">Watch a two-hop search</h2>
-                <p className="my-2 text-xs text-fg-muted">Recorded on an earlier version. The sample download shown is no longer offered. Confirm the ID, species or structure if prompted.</p>
-                <p className="my-2 text-xs text-fg-muted">
-                  1 · Aspirin ligand search &nbsp; 2 · Tubulin protein search
-                  <br />Recorded locally with public examples. Search waits shortened.
-                </p>
-                <Walkthrough />
-              </div>
-              </section>}
+              {landing&&<ResearchGuides/>}
             </div>
           </div>
         </div>
