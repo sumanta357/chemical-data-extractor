@@ -176,4 +176,4 @@ homepage walkthrough in `public/walkthrough/`.
 > `public/` is copied into the UI build stage of the `Dockerfile`; if you add a
 > new directory of static assets, add it there too or it will not ship.
 
-Research workspace, separate cohort exports and owner setup are documented in [Workspace upgrade](docs/WORKSPACE.md).
+Research workspace, separate cohort exports and owner setup are documented in [Workspace upgrade](docs/WORKSPACE.md). See [large target searches on one CPU](docs/WORKSPACE.md#large-target-searches-on-one-cpu) for memory settings, activity limits and export checks.

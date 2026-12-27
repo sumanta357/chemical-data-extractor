@@ -41,3 +41,26 @@ Smoke-test both codecs, captions, transcript and the search form with media bloc
 For review we used one worker, LOCAL_ASSAY_PROPERTIES=1 and SEARCH_ENRICH_IMAGES=0. The opt-in RDKit path now covers named BindingDB ligand placeholders with existing usable SMILES as well as the prior ChEMBL path. Keep these settings explicit. Local descriptors are calculated, not PubChem observations. Check descriptor_source. Extra PubChem metadata, names, thumbnail images and XLogP may be absent. The input SMILES, compounds and relation rows stay in the export. Defaults remain unchanged. Two-hop expansion can yield thousands of unrelated or indirect rows. Prefer an exact target identifier. Do not treat molecular similarity, a matched name or an indirect edge as evidence of efficacy.
 
 BindingDB bounds embedded in a value appear separately in Evidence. The untouched string remains in the Standard value column. Missing endpoints are no longer assigned IC50 during import. Historical rows written by previous versions may carry defaults. Verify the original assay, units, relation, species and protocol before use. A run with no source entities now stops without emitting a synthetic PubChem compound or counting a successful search.
+
+### Large target searches on one CPU
+
+For a low-memory deployment, add these settings to the existing runtime environment file. Preserve your existing database settings, ports and volume mounts. The defaults for existing installs are unchanged.
+
+```env
+MAX_CONCURRENT_SEARCHES=1
+LOCAL_ASSAY_PROPERTIES=1
+SEARCH_ENRICH_IMAGES=0
+OPENBLAS_NUM_THREADS=1
+OMP_NUM_THREADS=1
+MKL_NUM_THREADS=1
+NUMEXPR_NUM_THREADS=1
+CHEMBL_ACTIVITY_LIMIT=10000
+```
+
+Use one worker process. The concurrency limit is per process. Allow memory for Ubuntu, Docker and the proxy outside the app. A container test with a 2 GiB limit does not guarantee that much free RAM on a 2 GB VM. Check peak use with a public test case before accepting simultaneous users.
+
+The activity limit controls the number of ChEMBL rows requested per exact Protein ID. The default is 3,000, configurable from 1 through 10,000. Broad target searches retain their existing limits. Large runs take more time and storage. An exact target lookup has a six-minute connector budget, including retries, within any shorter whole-job limit. A page gap or a reached cap leaves the retrieved rows available and marks coverage partial. The count is measurements, not unique compounds. Four hops is a maximum. Expansion ends when no eligible next identifiers remain. The per-hop shortlist stays at ten candidates.
+
+The local descriptor setting uses RDKit for eligible recorded structures. It can leave optional PubChem fields blank. Disabling images omits workbook thumbnails. Neither option changes the eight-sheet workbook layout. Use Run details to inspect unavailable sources and checks with zero matches separately. A patent search link alone does not count as a document.
+
+For a manual check use Protein, exact ID `CHEMBL2095182`, Advanced, 4 hops. Check page counts, per-hop query type, compound processing, graph save and Excel stages. Reopen the full workbook, compare Compounds to compound nodes and All Relations to edges.csv. The 16-column Activity Evidence sheet preserves separate measurements. Trace ChEMBL activity IDs and raw fields in edges.csv. Counts can change as sources update.

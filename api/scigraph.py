@@ -1724,22 +1724,35 @@ class DuckDBRepository:
             );
         """)
 
+    def _write_batches(self, sql, rows):
+        # DuckDB binds each column once per chunk instead of planning one statement per edge.
+        for i in range(0, len(rows), 500):
+            columns = [list(values) for values in zip(*rows[i:i+500])]
+            self.conn.execute(sql, columns)
+
     def save_entities_bulk(self, entities: List[Entity]):
         if not entities: return
         e_data = [(e.uid, str(e.entity_type), e.preferred_name, e.canonical_id, e.model_dump_json(), e.version) for e in entities]
-        self.conn.executemany("INSERT INTO entities VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (uid) DO UPDATE SET data = EXCLUDED.data, version = EXCLUDED.version", e_data)
+        self._write_batches(
+            "INSERT INTO entities SELECT unnest(?), unnest(?), unnest(?), unnest(?), unnest(?), unnest(?) "
+            "ON CONFLICT (uid) DO UPDATE SET data = EXCLUDED.data, version = EXCLUDED.version", e_data)
 
         xr_data = []
         for e in entities:
             for xr in e.cross_references:
                 xr_data.append((e.uid, str(xr.database), xr.accession))
         if xr_data:
-            self.conn.executemany("INSERT OR IGNORE INTO cross_references VALUES (?, ?, ?)", xr_data)
+            self._write_batches("INSERT OR IGNORE INTO cross_references SELECT unnest(?), unnest(?), unnest(?)", xr_data)
 
     def save_relations_bulk(self, relations: List[Relation]):
         if not relations: return
-        r_data = [(r.source_uid, r.target_uid, str(r.relation_type), r.model_dump_json()) for r in relations]
-        self.conn.executemany("INSERT INTO relations VALUES (?, ?, ?, ?) ON CONFLICT (source_uid, target_uid, relation_type) DO UPDATE SET data = EXCLUDED.data", r_data)
+        # This table has one row per graph edge. As before, the last payload wins.
+        # The full list of measurements goes directly to the file exporters.
+        indexed = {(r.source_uid, r.target_uid, str(r.relation_type)): r for r in relations}
+        r_data = [(*key, r.model_dump_json()) for key, r in indexed.items()]
+        self._write_batches(
+            "INSERT INTO relations SELECT unnest(?), unnest(?), unnest(?), unnest(?) "
+            "ON CONFLICT (source_uid, target_uid, relation_type) DO UPDATE SET data = EXCLUDED.data", r_data)
 
     def record_search(self, query: str, num_entities: int, num_relations: int):
         self.conn.execute("INSERT INTO search_history VALUES (?, ?, ?, ?)", (query, time.time(), num_entities, num_relations))
@@ -2057,11 +2070,14 @@ class ValidationFramework:
         return report
 
 
+_INCHIKEY = re.compile(r"^[A-Z]{14}-[A-Z]{10}-[A-Z]$", re.I)
+
+
 class QueryRouter:
     """Intelligent Query Router selecting target databases based on query pattern."""
 
     PATTERNS = [
-        (re.compile(r"^[A-Z]{14}-[A-Z]{10}-[A-Z]$", re.I), ["PubChem", "Patents"]),
+        (_INCHIKEY, ["PubChem", "Patents"]),
         (re.compile(r"^CHEMBL\d+$", re.I), ["ChEMBL", "PubChem", "BindingDB", "Guide to Pharmacology", "PDBe-KB", "Patents", "PubChem Toxicity"]),
         (re.compile(r"^(?:CID)?:?\d+$", re.I), ["PubChem", "ChEMBL", "BindingDB", "PDBe-KB", "Patents", "PubChem Toxicity"]),
         (re.compile(r"^GO:\d{7}$", re.I), ["GeneOntology"]),
@@ -2442,7 +2458,7 @@ class PatentConnector(BaseConnector):
         # documents about unrelated subjects, so a 2-hop run would import a
         # block of irrelevant patents for every structure it expanded into.
         is_structure_code = bool(re.match(r"^[0-9][A-Za-z0-9]{3}$", q_clean))
-        if not seen_patents and not is_structure_code and remaining() > 3:
+        if not seen_patents and not q_clean.isdigit() and not is_structure_code and remaining() > 3:
             found = await self._search_patents_by_keyword(
                 session, q_clean, entities, relations, budget=remaining())
             for e in entities:
@@ -2453,7 +2469,7 @@ class PatentConnector(BaseConnector):
 
         # Strategy 4: Google Patents search link (always generated as fallback).
         if not seen_patents:
-            self.coverage_status = "unknown · search link only, no confirmed document"
+            self.coverage_status = self.coverage_status or "unknown · search link only, no confirmed document"
             search_url = f"https://patents.google.com/?q={quote(q_clean)}&language=ENGLISH"
             search_ent = Entity(
                 uid=f"PATENTSEARCH:{hashlib.md5(q_clean.encode()).hexdigest()[:8]}",
@@ -2487,6 +2503,7 @@ class PatentConnector(BaseConnector):
         norm = re.sub(r"[\s,\-/.]", "", query).upper()
         url = f"https://patents.google.com/xhr/query?url=q%3D{quote(norm)}&exp="
         if time.time() < self._google_patents_cooldown_until:
+            self.coverage_status = "partial · patent lookup cooling down, search link only"
             return []
         try:
             cached, etag, last_mod = self.cache.get(url)
@@ -2518,6 +2535,7 @@ class PatentConnector(BaseConnector):
                             continue
                         if resp.status in (429, 503):
                             self._google_patents_cooldown_until = time.time() + 120
+                        self.coverage_status = f"partial · patent lookup HTTP {resp.status}, search link only"
                         logger.info(
                             f"[{self.NAME}] patent lookup for {query} returned HTTP "
                             f"{resp.status}; falling back to a search link"
@@ -2528,7 +2546,8 @@ class PatentConnector(BaseConnector):
                 self.cache.set(url, body, 604800)
                 payload = json.loads(body)
         except Exception as e:
-            logger.info(f"[{self.NAME}] patent lookup failed for {query}: {e}")
+            self.coverage_status = "partial · patent lookup failed, search link only"
+            logger.info(f"[{self.NAME}] patent lookup failed ({type(e).__name__})")
             return []
 
         records: List[Dict[str, Any]] = []
@@ -3429,7 +3448,7 @@ class PubChemConnector(BaseConnector):
         data = None
         url = None
         
-        if re.fullmatch(r"[A-Z]{14}-[A-Z]{10}-[A-Z]", q_clean, re.I):
+        if _INCHIKEY.fullmatch(q_clean):
             url = f"https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/inchikey/{q_clean.upper()}/property/IsomericSMILES,CanonicalSMILES,InChIKey,IUPACName,MolecularWeight,MolecularFormula/JSON"
             data = await self._safe_get(session, url)
         elif is_cid:
@@ -3479,6 +3498,9 @@ class PubChemConnector(BaseConnector):
             if data["PropertyTable"].get("Properties") == []:
                 self.coverage_status = "checked · no matches"
             for p in data["PropertyTable"]["Properties"]:
+                if _INCHIKEY.fullmatch(q_clean) and (p.get("InChIKey") or "").upper() != q_clean.upper():
+                    self.coverage_status = "partial · PubChem identity mismatch"
+                    continue
                 self.coverage_status = "records returned"
                 cid = str(p.get("CID"))
                 inchikey = p.get("InChIKey")
@@ -3921,7 +3943,10 @@ class ChEMBLConnector(BaseConnector):
                     complete = False
                     limit = 3000
                     if query_type == "protein" and target_chembl_id == query.upper():
-                        limit = max(1, min(10000, int(os.environ.get("CHEMBL_ACTIVITY_LIMIT", "3000"))))
+                        try:
+                            limit = max(1, min(10000, int(os.environ.get("CHEMBL_ACTIVITY_LIMIT", "3000"))))
+                        except ValueError:
+                            print("[ChEMBL] Invalid activity limit. Using 3000.", flush=True)
                     total = None
                     fields = ("activity_id,target_chembl_id,molecule_chembl_id,canonical_smiles,assay_chembl_id,"
                               "assay_type,bao_label,standard_type,standard_value,standard_units,standard_relation,"
@@ -3958,10 +3983,10 @@ class ChEMBLConnector(BaseConnector):
                             first_seen = mol_id not in seen_molecules
                             seen_molecules.add(mol_id)
                             std_type = act.get("standard_type") or "Activity"
-                            std_val = str(act.get("standard_value", ""))
-                            std_units = str(act.get("standard_units", ""))
-                            pchembl = str(act.get("pchembl_value", ""))
-                            assay_id = str(act.get("assay_chembl_id", ""))
+                            std_val = str(act["standard_value"]) if act.get("standard_value") is not None else ""
+                            std_units = str(act["standard_units"]) if act.get("standard_units") is not None else ""
+                            pchembl = str(act["pchembl_value"]) if act.get("pchembl_value") is not None else ""
+                            assay_id = str(act["assay_chembl_id"]) if act.get("assay_chembl_id") is not None else ""
                             smiles = act.get("canonical_smiles", "")
 
                             inhibitor_ent = Entity(
@@ -4745,6 +4770,7 @@ class RecursiveGraphExpander:
         self.query_type: str = query_type
         self.original_query: str = ""
         self._followup_types: Dict[str, str] = {}
+        self._queried = set()
 
     async def expand(self, initial_query: Union[str, List[str]], query_type: str = None):
         qt = query_type or self.query_type
@@ -4780,8 +4806,10 @@ class RecursiveGraphExpander:
                     print(f"    Next hop: {len(current_queries)} selected from {len(next_queries)} candidates", flush=True)
 
     def _followup(self, frontier, text, kind):
-        _offer(frontier, text)
         key = (text or "").strip()
+        if (key, kind) in self._queried:
+            return
+        _offer(frontier, key)
         if key in frontier:
             previous = self._followup_types.setdefault(key, kind)
             if previous != kind:
@@ -4790,6 +4818,7 @@ class RecursiveGraphExpander:
     async def _expand_query(self, q: str, session: "aiohttp.ClientSession", qt: str, hop: int, next_queries: Dict[str, float]) -> bool:
         """Run one query through its routed connectors. Adds follow-up queries to next_queries."""
         q_start = time.time()
+        self._queried.add((q, qt))
         target_names = QueryRouter.route(q)
         if re.fullmatch(r"CHEMBL\d+", q, re.I):
             if qt == "protein":
@@ -4869,6 +4898,11 @@ class RecursiveGraphExpander:
             if isinstance(res, tuple):
                 ents, rels = res
                 for e in ents:
+                    # A known node may still resolve an exact key to an unqueried CID.
+                    if _INCHIKEY.fullmatch(q) and e.canonical_id == q.upper() and e.entity_type == EntityType.COMPOUND:
+                        cid = e.get_cross_ref(DatabaseSource.PUBCHEM)
+                        if cid and cid.isdigit():
+                            self._followup(next_queries, cid, "ligand")
                     if e.uid not in self.visited_uids:
                         self.visited_uids.add(e.uid)
                         self.resolver.resolve(e)
@@ -5006,7 +5040,6 @@ class SMILESEnricher:
 
         async def enrich_one(e):
             chembl_id = e.get_cross_ref(DatabaseSource.CHEMBL) or (e.canonical_id if e.canonical_id.startswith("CHEMBL") else None)
-            pubchem_id = e.get_cross_ref(DatabaseSource.PUBCHEM) or (e.canonical_id if e.canonical_id.startswith("CID") or e.canonical_id.isdigit() else None)
 
             # Optional small-server path for structures already returned by ChEMBL.
             # Preserve source SMILES and never substitute RDKit logP for PubChem XLogP.
