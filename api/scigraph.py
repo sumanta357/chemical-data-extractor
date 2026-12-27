@@ -2061,6 +2061,7 @@ class QueryRouter:
     """Intelligent Query Router selecting target databases based on query pattern."""
 
     PATTERNS = [
+        (re.compile(r"^[A-Z]{14}-[A-Z]{10}-[A-Z]$", re.I), ["PubChem", "Patents"]),
         (re.compile(r"^CHEMBL\d+$", re.I), ["ChEMBL", "PubChem", "BindingDB", "Guide to Pharmacology", "PDBe-KB", "Patents", "PubChem Toxicity"]),
         (re.compile(r"^(?:CID)?:?\d+$", re.I), ["PubChem", "ChEMBL", "BindingDB", "PDBe-KB", "Patents", "PubChem Toxicity"]),
         (re.compile(r"^GO:\d{7}$", re.I), ["GeneOntology"]),
@@ -2358,6 +2359,7 @@ class PatentConnector(BaseConnector):
         def remaining() -> float:
             return self.BUDGET_SECONDS - (time.monotonic() - started)
 
+        self.coverage_status = None
         # Skip EC number and pathway prefix queries
         if q_upper.startswith("EC:") or q_upper.startswith("RHEA:") or q_upper.startswith("REACTOME:"):
             return entities, relations
@@ -2450,9 +2452,8 @@ class PatentConnector(BaseConnector):
                 return entities, relations
 
         # Strategy 4: Google Patents search link (always generated as fallback).
-        # This is built locally, so it is emitted even when the budget is gone:
-        # a patent search link is a real result, an empty connector is not.
         if not seen_patents:
+            self.coverage_status = "unknown · search link only, no confirmed document"
             search_url = f"https://patents.google.com/?q={quote(q_clean)}&language=ENGLISH"
             search_ent = Entity(
                 uid=f"PATENTSEARCH:{hashlib.md5(q_clean.encode()).hexdigest()[:8]}",
@@ -3428,7 +3429,10 @@ class PubChemConnector(BaseConnector):
         data = None
         url = None
         
-        if is_cid:
+        if re.fullmatch(r"[A-Z]{14}-[A-Z]{10}-[A-Z]", q_clean, re.I):
+            url = f"https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/inchikey/{q_clean.upper()}/property/IsomericSMILES,CanonicalSMILES,InChIKey,IUPACName,MolecularWeight,MolecularFormula/JSON"
+            data = await self._safe_get(session, url)
+        elif is_cid:
             # Direct CID lookup
             url = f"https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/{q_clean}/property/IsomericSMILES,CanonicalSMILES,InChIKey,IUPACName,MolecularWeight,MolecularFormula/JSON"
             data = await self._safe_get(session, url)
@@ -3752,6 +3756,12 @@ class ChEMBLConnector(BaseConnector):
     NAME = "ChEMBL"
     TIMEOUT = 55.0
 
+    @classmethod
+    def budget(cls, query, kind):
+        # Exact protein IDs may have multiple slow activity pages.
+        return 360.0 if kind == "protein" and re.fullmatch(r"CHEMBL\d+", query, re.I) else cls.TIMEOUT
+
+
     @staticmethod
     def _symbol_score(target, term):
         components = target.get("target_components") or []
@@ -3770,13 +3780,13 @@ class ChEMBLConnector(BaseConnector):
         issues = []
         # Use a shorter internal deadline than the graph worker. Keep finished
         # pages if another target or page stalls. Never swallow cancellation.
-        deadline = time.monotonic() + self.TIMEOUT - 5
+        deadline = time.monotonic() + self.budget(query, query_type) - 5
         async def fetch(path):
             left = deadline - time.monotonic()
             if left <= 0:
                 return None
             try:
-                return await asyncio.wait_for(self._safe_get(session,path,timeout=18.0), left)
+                return await asyncio.wait_for(self._safe_get(session,path,timeout=30.0 if "/activity.json" in path else 18.0), left)
             except asyncio.TimeoutError:
                 return None
 
@@ -3789,9 +3799,9 @@ class ChEMBLConnector(BaseConnector):
             if re.match(r"^CHEMBL\d+$", query, re.I):
                 mol_url = f"https://www.ebi.ac.uk/chembl/api/data/molecule/{query.upper()}.json"
                 m_data = await fetch(mol_url)
-                if not m_data or not m_data.get("molecule_chembl_id"):
+                mol_list = [m_data] if m_data and m_data.get("molecule_chembl_id") == query.upper() else []
+                if not mol_list:
                     issues.append("molecule lookup unavailable")
-                mol_list = [m_data] if m_data and "molecule_chembl_id" in m_data else []
             else:
                 mol_url = f"https://www.ebi.ac.uk/chembl/api/data/molecule/search.json?q={quote(query)}&limit=5"
                 mol_data = await fetch(mol_url)
@@ -3909,15 +3919,33 @@ class ChEMBLConnector(BaseConnector):
                     # actual returned count rather than assuming a full page.
                     offset = 0
                     complete = False
-                    while offset < 3000:
-                        page_url = act_url + ("&limit=20" if offset == 0 else
-                                              f"&limit={min(500,3000-offset)}&offset={offset}")
+                    limit = 3000
+                    if query_type == "protein" and target_chembl_id == query.upper():
+                        limit = max(1, min(10000, int(os.environ.get("CHEMBL_ACTIVITY_LIMIT", "3000"))))
+                    total = None
+                    fields = ("activity_id,target_chembl_id,molecule_chembl_id,canonical_smiles,assay_chembl_id,"
+                              "assay_type,bao_label,standard_type,standard_value,standard_units,standard_relation,"
+                              "pchembl_value,target_organism,assay_organism,document_chembl_id,value,relation,units,type,text_value")
+                    reason = "activity page unavailable"
+                    while offset < limit:
+                        size = min(20 if not offset else 500, limit - offset)
+                        start = f"&offset={offset}" if offset else ""
+                        page_url = f"{act_url}&limit={size}{start}&order_by=activity_id&only={fields}"
                         act_data = await fetch(page_url)
-                        if not act_data or "activities" not in act_data:
+                        if not act_data or not isinstance(act_data.get("activities"), list):
+                            if time.monotonic() >= deadline:
+                                reason = "activity deadline reached"
                             break
+                        meta = act_data.get("page_meta") or {}
+                        if total is None:
+                            total = meta.get("total_count")
                         activities = act_data["activities"]
+                        if (meta.get("offset", offset) != offset or meta.get("total_count", total) != total
+                                or any(a.get("target_chembl_id", target_chembl_id) != target_chembl_id for a in activities)):
+                            reason = "inconsistent activity page"
+                            break
                         if not activities:
-                            complete = True
+                            complete = not meta.get("next") and total in (None, offset)
                             break
                         for position, act in enumerate(activities, offset):
                             mol_id = act.get("molecule_chembl_id")
@@ -3980,13 +4008,18 @@ class ChEMBLConnector(BaseConnector):
                             )
                             relations.append(rel)
                         offset += len(activities)
-                        meta = act_data.get("page_meta") or {}
-                        if "next" in meta and not meta["next"]:
-                            complete = True
+                        count = f"{offset}/{total}" if total is not None else str(offset)
+                        print(f"[Progress] ChEMBL activities · {count} retrieved", flush=True)
+                        if ("next" in meta and not meta["next"]) or total == offset:
+                            complete = total in (None, offset) and not meta.get("next")
+                            if not complete:
+                                reason = "inconsistent activity count"
                             break
                     if not complete:
-                        issues.append("activity page incomplete")
-                        print(f"[ChEMBL] {target_chembl_id} · Partial coverage after {offset} activity records. Page limit, timeout or source error.",flush=True)
+                        if offset >= limit:
+                            reason = f"activity limit {limit} reached"
+                        issues.append(reason)
+                        print(f"[ChEMBL] {target_chembl_id} · Partial coverage after {offset} activity records. {reason}.", flush=True)
 
         if issues:
             self.coverage_status = ("partial · " if entities else "incomplete · ") + ", ".join(dict.fromkeys(issues))
@@ -4711,10 +4744,11 @@ class RecursiveGraphExpander:
         self.visited_uids: Set[str] = set()
         self.query_type: str = query_type
         self.original_query: str = ""
-        self._name_score_cache: dict = {}
+        self._followup_types: Dict[str, str] = {}
 
     async def expand(self, initial_query: Union[str, List[str]], query_type: str = None):
         qt = query_type or self.query_type
+        kinds = {}
         async with aiohttp.ClientSession() as session:
             if isinstance(initial_query, list):
                 current_queries = [q for q in initial_query if q]
@@ -4728,48 +4762,61 @@ class RecursiveGraphExpander:
             for hop in range(self.max_hops):
                 if not current_queries: break
                 hop_elapsed = time.time() - hop_start
-                n_connectors = len(self.connectors)
+                self._followup_types = {}
                 n_queries = len(current_queries)
                 print(f"\n  \u2554\u2550\u2550 Hop {hop+1}/{self.max_hops} \u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2557")
-                print(f"  \u2551  Queries: {n_queries}  |  Active Connectors: {n_connectors}  |  \u23f1 {hop_elapsed:.0f}s elapsed  \u2551")
+                print(f"  \u2551  Queries: {n_queries}  |  Configured connectors: {len(self.connectors)}  |  \u23f1 {hop_elapsed:.0f}s elapsed  \u2551")
                 print(f"  \u255a\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u255d")
                 logger.info("Expanding hop %d of %d (%d terms)", hop+1, self.max_hops, n_queries)
 
                 next_queries: Dict[str, float] = {}
-                # Process queries in small batches so concurrent connector fan-out
-                # (and its memory footprint) stays bounded on small containers,
-                # and so log lines stream steadily instead of going silent.
-                queue = list(current_queries)
-                batch_size = 4
-                while queue:
-                    batch = queue[:batch_size]
-                    queue = queue[batch_size:]
-                    for q in batch:
-                        found = await self._expand_query(q, session, qt, hop, next_queries)
-                    print(f"    Batch progress: {len(next_queries)} follow-up candidates so far (hop {hop+1})")
-
-                # Bound concurrent load for the next hop, keeping the most
-                # meaningful candidates rather than an arbitrary slice.
+                for idx, q in enumerate(current_queries, 1):
+                    kind = qt if hop == 0 else kinds.get(q, "auto")
+                    print(f"[Progress] Hop {hop+1}/{self.max_hops} · query {idx}/{n_queries} · {kind}", flush=True)
+                    await self._expand_query(q, session, kind, hop, next_queries)
+                kinds = self._followup_types
                 current_queries = _select_frontier(next_queries, self.max_entities_per_hop)
+                if hop + 1 < self.max_hops:
+                    print(f"    Next hop: {len(current_queries)} selected from {len(next_queries)} candidates", flush=True)
+
+    def _followup(self, frontier, text, kind):
+        _offer(frontier, text)
+        key = (text or "").strip()
+        if key in frontier:
+            previous = self._followup_types.setdefault(key, kind)
+            if previous != kind:
+                self._followup_types[key] = "auto"
 
     async def _expand_query(self, q: str, session: "aiohttp.ClientSession", qt: str, hop: int, next_queries: Dict[str, float]) -> bool:
         """Run one query through its routed connectors. Adds follow-up queries to next_queries."""
         q_start = time.time()
         target_names = QueryRouter.route(q)
+        if re.fullmatch(r"CHEMBL\d+", q, re.I):
+            if qt == "protein":
+                target_names = [n for n in target_names if n not in ("PubChem", "PubChem Toxicity")]
+            elif qt == "ligand":
+                target_names = [n for n in target_names if n not in ("Guide to Pharmacology", "PDBe-KB")]
+        elif qt == "ligand" and q.isdigit():
+            target_names = ["PubChem", "PubChem Toxicity", "Patents"]
         q_active = [self.connectors[n] for n in target_names if n in self.connectors]
         if not q_active: q_active = list(self.connectors.values())[:3]
         print(f"    Searching '{q}' via {len(q_active)} connectors...", flush=True)
         self._query_number = getattr(self, "_query_number", 0) + 1
         prefix = f"Hop {hop+1} · query {self._query_number}"
-        for name, connector in self.connectors.items():
-            if connector not in q_active:
-                print(f"[Source] {prefix} · {name} | not queried", flush=True)
+        skipped = [name for name, connector in self.connectors.items() if connector not in q_active]
+        if skipped:
+            print(f"[Skipped] {prefix} | {json.dumps(skipped)}", flush=True)
+
+        def budget(c):
+            if isinstance(c, ChEMBLConnector):
+                return c.budget(q, qt)
+            return getattr(c, "TIMEOUT", 25.0)
 
         async def search_one(c):
             try:
                 if hasattr(c,"coverage_status"):
                     c.coverage_status = None
-                result = await asyncio.wait_for(c.search(session,q,qt),getattr(c,"TIMEOUT",25.0))
+                result = await asyncio.wait_for(c.search(session,q,qt),budget(c))
                 entities, relations = result
                 status = getattr(c,"coverage_status",None)
                 if not status:
@@ -4788,7 +4835,10 @@ class RecursiveGraphExpander:
         if not tasks:
             return False
         try:
-            done, pending = await asyncio.wait(tasks,timeout=self.QUERY_TIMEOUT)
+            deadline = self.QUERY_TIMEOUT
+            if any(isinstance(c, ChEMBLConnector) and budget(c) > c.TIMEOUT for c in q_active):
+                deadline = max(deadline, ChEMBLConnector.budget(q, qt) + 5)
+            done, pending = await asyncio.wait(tasks,timeout=deadline)
         finally:
             for task in tasks:
                 if not task.done():
@@ -4823,8 +4873,10 @@ class RecursiveGraphExpander:
                         self.visited_uids.add(e.uid)
                         self.resolver.resolve(e)
                         if e.entity_type in (EntityType.COMPOUND, EntityType.DRUG, EntityType.PROTEIN, EntityType.TARGET, EntityType.ENZYME, EntityType.STRUCTURE):
+                            kind = ("ligand" if e.entity_type in (EntityType.COMPOUND, EntityType.DRUG)
+                                    else "auto" if e.entity_type == EntityType.STRUCTURE else "protein")
                             for xr in e.cross_references:
-                                _offer(next_queries, xr.accession)
+                                self._followup(next_queries, xr.accession, kind)
                             # For protein/target/enzyme entities, also add the preferred name and canonical_id
                             # so PDBe-KB can search RCSB PDB by human-readable protein/gene name
                             if e.entity_type in (EntityType.PROTEIN, EntityType.TARGET, EntityType.ENZYME):
@@ -4852,9 +4904,9 @@ class RecursiveGraphExpander:
 
                                 if can_expand:
                                     if name and len(name) > 1 and not re.match(r"^CHEMBL\d+$", name, re.I):
-                                        _offer(next_queries, name)
+                                        self._followup(next_queries, name, "protein")
                                     if cid and len(cid) > 1 and cid != name and not re.match(r"^CHEMBL\d+$", cid, re.I):
-                                        _offer(next_queries, cid)
+                                        self._followup(next_queries, cid, "protein")
                 for r in rels:
                     self.resolver.add_relation(r)
 
@@ -4945,98 +4997,118 @@ class SMILESEnricher:
 
     @classmethod
     async def enrich(cls, entities: List[Entity], cache: KnowledgeCache):
-        async with aiohttp.ClientSession() as session:
-            for e in entities:
-                if e.entity_type not in (EntityType.COMPOUND, EntityType.DRUG) and not e.uid.startswith("COMPOUND:"):
-                    continue
+        compounds = [e for e in entities if e.entity_type in (EntityType.COMPOUND, EntityType.DRUG)
+                     or e.uid.startswith("COMPOUND:")]
+        total = len(compounds)
+        if not total:
+            return
+        limiter = TokenBucketRateLimiter(3, capacity=1)
 
-                chembl_id = e.get_cross_ref(DatabaseSource.CHEMBL) or (e.canonical_id if e.canonical_id.startswith("CHEMBL") else None)
-                pubchem_id = e.get_cross_ref(DatabaseSource.PUBCHEM) or (e.canonical_id if e.canonical_id.startswith("CID") or e.canonical_id.isdigit() else None)
+        async def enrich_one(e):
+            chembl_id = e.get_cross_ref(DatabaseSource.CHEMBL) or (e.canonical_id if e.canonical_id.startswith("CHEMBL") else None)
+            pubchem_id = e.get_cross_ref(DatabaseSource.PUBCHEM) or (e.canonical_id if e.canonical_id.startswith("CID") or e.canonical_id.isdigit() else None)
 
-                # Optional small-server path for structures already returned by ChEMBL.
-                # Preserve source SMILES and never substitute RDKit logP for PubChem XLogP.
-                generic_name = e.preferred_name in (f"Compound {chembl_id}", f"Inhibitor/Ligand {chembl_id}")
-                bindingdb = e.uid.startswith("COMPOUND:BINDINGDB:") and e.preferred_name.startswith("Ligand ")
-                if (os.getenv("LOCAL_ASSAY_PROPERTIES") == "1"
-                        and (bindingdb or (chembl_id and generic_name))
-                        and e.attributes.get("smiles") and len(e.attributes["smiles"]) <= 500):
+            # Optional small-server path for structures already returned by ChEMBL.
+            # Preserve source SMILES and never substitute RDKit logP for PubChem XLogP.
+            generic_name = e.preferred_name in (f"Compound {chembl_id}", f"Inhibitor/Ligand {chembl_id}")
+            bindingdb = e.uid.startswith("COMPOUND:BINDINGDB:") and e.preferred_name.startswith("Ligand ")
+            if (os.getenv("LOCAL_ASSAY_PROPERTIES") == "1"
+                    and (bindingdb or (chembl_id and generic_name))
+                    and e.attributes.get("smiles") and len(e.attributes["smiles"]) <= 500):
+                try:
+                    from rdkit import Chem
+                    from rdkit.Chem import Descriptors, rdMolDescriptors as rd
+                    mol = Chem.MolFromSmiles(e.attributes["smiles"])
+                    if mol and 0 < mol.GetNumAtoms() <= 100 and all(a.GetAtomicNum() for a in mol.GetAtoms()):
+                        e.attributes.update({
+                            "formula": rd.CalcMolFormula(mol),
+                            "molecular_weight": str(round(Descriptors.MolWt(mol), 3)),
+                            "descriptor_source": ("RDKit from BindingDB SMILES" if bindingdb
+                                                  else "RDKit from ChEMBL SMILES"),
+                            "assay_tpsa": str(round(rd.CalcTPSA(mol), 2)),
+                            "assay_hbd": str(rd.CalcNumHBD(mol)),
+                            "assay_hba": str(rd.CalcNumHBA(mol)),
+                            "assay_rot": str(rd.CalcNumRotatableBonds(mol)),
+                            "assay_inchikey": Chem.MolToInchiKey(mol)
+                        })
+                        return
+                except (ImportError, ValueError, RuntimeError):
+                    pass
+
+            # 1. ChEMBL Enrichment
+            if chembl_id:
+                url = f"https://www.ebi.ac.uk/chembl/api/data/molecule/{chembl_id}.json"
+                cached, etag, last_mod = cache.get(url)
+                data = None
+                if cached:
+                    try: data = json.loads(cached)
+                    except Exception: pass
+                if not data:
                     try:
-                        from rdkit import Chem
-                        from rdkit.Chem import Descriptors, rdMolDescriptors as rd
-                        mol = Chem.MolFromSmiles(e.attributes["smiles"])
-                        if mol and 0 < mol.GetNumAtoms() <= 100 and all(a.GetAtomicNum() for a in mol.GetAtoms()):
-                            e.attributes.update({
-                                "formula": rd.CalcMolFormula(mol),
-                                "molecular_weight": str(round(Descriptors.MolWt(mol), 3)),
-                                "descriptor_source": ("RDKit from BindingDB SMILES" if bindingdb
-                                                      else "RDKit from ChEMBL SMILES"),
-                                "assay_tpsa": str(round(rd.CalcTPSA(mol), 2)),
-                                "assay_hbd": str(rd.CalcNumHBD(mol)),
-                                "assay_hba": str(rd.CalcNumHBA(mol)),
-                                "assay_rot": str(rd.CalcNumRotatableBonds(mol)),
-                                "assay_inchikey": Chem.MolToInchiKey(mol)
-                            })
-                            continue
-                    except (ImportError, ValueError, RuntimeError):
-                        pass
+                        await limiter.acquire()
+                        async with session.get(url, timeout=aiohttp.ClientTimeout(total=4)) as resp:
+                            if resp.status == 200:
+                                text = await resp.text()
+                                cache.set(url, text, 86400)
+                                data = json.loads(text)
+                    except Exception: pass
+                if data:
+                    structs = data.get("molecule_structures") or {}
+                    props = data.get("molecule_properties") or {}
+                    pref_name = data.get("pref_name")
+                    if pref_name and (generic_name or not e.preferred_name):
+                        e.preferred_name = pref_name
+                        generic_name = False
+                    if not e.attributes.get("smiles") and structs.get("canonical_smiles"):
+                        e.attributes["smiles"] = structs.get("canonical_smiles")
+                    if props.get("full_molformula"):
+                        e.attributes["formula"] = props.get("full_molformula")
+                    if props.get("full_mwt"):
+                        e.attributes["molecular_weight"] = str(props.get("full_mwt"))
 
-                # 1. ChEMBL Enrichment
-                if chembl_id:
-                    url = f"https://www.ebi.ac.uk/chembl/api/data/molecule/{chembl_id}.json"
-                    cached, etag, last_mod = cache.get(url)
-                    data = None
-                    if cached:
-                        try: data = json.loads(cached)
-                        except Exception: pass
-                    if not data:
-                        try:
-                            async with session.get(url, timeout=aiohttp.ClientTimeout(total=4)) as resp:
-                                if resp.status == 200:
-                                    text = await resp.text()
-                                    cache.set(url, text, 86400)
-                                    data = json.loads(text)
-                        except Exception: pass
-                    if data:
-                        structs = data.get("molecule_structures") or {}
-                        props = data.get("molecule_properties") or {}
-                        pref_name = data.get("pref_name")
-                        if pref_name and (generic_name or not e.preferred_name):
-                            e.preferred_name = pref_name
-                            generic_name = False
-                        if not e.attributes.get("smiles") and structs.get("canonical_smiles"):
-                            e.attributes["smiles"] = structs.get("canonical_smiles")
-                        if props.get("full_molformula"):
-                            e.attributes["formula"] = props.get("full_molformula")
-                        if props.get("full_mwt"):
-                            e.attributes["molecular_weight"] = str(props.get("full_mwt"))
+            # 2. PubChem SMILES & Title Enrichment via POST (avoids URL issues with /, \, #)
+            smiles = e.attributes.get("smiles")
+            if smiles:
+                post_url = "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/smiles/property/Title,IUPACName,MolecularWeight,MolecularFormula/JSON"
+                cache_key = f"PUBCHEM_SMILES_POST:{hashlib.md5(smiles.encode()).hexdigest()}"
+                cached, etag, last_mod = cache.get(cache_key)
+                data = None
+                if cached:
+                    try: data = json.loads(cached)
+                    except Exception: pass
+                if not data:
+                    try:
+                        await limiter.acquire()
+                        async with session.post(post_url, data={"smiles": smiles}, timeout=aiohttp.ClientTimeout(total=6)) as resp:
+                            if resp.status == 200:
+                                text = await resp.text()
+                                cache.set(cache_key, text, 86400)
+                                data = json.loads(text)
+                    except Exception: pass
+                if data and "PropertyTable" in data and data["PropertyTable"].get("Properties"):
+                    p = data["PropertyTable"]["Properties"][0]
+                    title = p.get("Title") or p.get("IUPACName")
+                    if title and (generic_name or e.preferred_name.startswith("COMPOUND:")):
+                        e.preferred_name = title
+                    if not e.attributes.get("formula") and p.get("MolecularFormula"):
+                        e.attributes["formula"] = p.get("MolecularFormula")
+                    if not e.attributes.get("molecular_weight") and p.get("MolecularWeight"):
+                        e.attributes["molecular_weight"] = str(p.get("MolecularWeight"))
 
-                # 2. PubChem SMILES & Title Enrichment via POST (avoids URL issues with /, \, #)
-                smiles = e.attributes.get("smiles")
-                if smiles:
-                    post_url = "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/smiles/property/Title,IUPACName,MolecularWeight,MolecularFormula/JSON"
-                    cache_key = f"PUBCHEM_SMILES_POST:{hashlib.md5(smiles.encode()).hexdigest()}"
-                    cached, etag, last_mod = cache.get(cache_key)
-                    data = None
-                    if cached:
-                        try: data = json.loads(cached)
-                        except Exception: pass
-                    if not data:
-                        try:
-                            async with session.post(post_url, data={"smiles": smiles}, timeout=aiohttp.ClientTimeout(total=6)) as resp:
-                                if resp.status == 200:
-                                    text = await resp.text()
-                                    cache.set(cache_key, text, 86400)
-                                    data = json.loads(text)
-                        except Exception: pass
-                    if data and "PropertyTable" in data and data["PropertyTable"].get("Properties"):
-                        p = data["PropertyTable"]["Properties"][0]
-                        title = p.get("Title") or p.get("IUPACName")
-                        if title and (generic_name or e.preferred_name.startswith("COMPOUND:")):
-                            e.preferred_name = title
-                        if not e.attributes.get("formula") and p.get("MolecularFormula"):
-                            e.attributes["formula"] = p.get("MolecularFormula")
-                        if not e.attributes.get("molecular_weight") and p.get("MolecularWeight"):
-                            e.attributes["molecular_weight"] = str(p.get("MolecularWeight"))
+        async with aiohttp.ClientSession() as session:
+            print(f"[Progress] Compound properties · 0/{total} processed", flush=True)
+            last = time.monotonic()
+            failures = 0
+            for index in range(0, total, 3):
+                batch = compounds[index:index+3]
+                results = await asyncio.gather(*(enrich_one(e) for e in batch), return_exceptions=True)
+                failures += sum(isinstance(result, Exception) for result in results)
+                done = index + len(batch)
+                if done == total or done % 150 == 0 or time.monotonic() - last >= 5:
+                    print(f"[Progress] Compound properties · {done}/{total} processed", flush=True)
+                    last = time.monotonic()
+            if failures:
+                print(f"[Source] Properties | Partial · {failures} processing errors", flush=True)
 
 
 # ==============================================================================
@@ -5175,10 +5247,16 @@ def run_automated_search(query: str, workspace_dir: str = "./scigraph_data", exp
     if dropped_relations:
         print(f"[Source] Graph | Partial · {dropped_relations} unresolved, ambiguous or self links excluded")
 
-    repo.save_entities_bulk(entities)
-    if relations:
+    print(f"[Progress] Saving graph · {len(entities)} entities, {len(relations)} relations", flush=True)
+    repo.conn.begin()
+    try:
+        repo.save_entities_bulk(entities)
         repo.save_relations_bulk(relations)
-    repo.record_search(query, len(entities), len(relations))
+        repo.record_search(query, len(entities), len(relations))
+        repo.conn.commit()
+    except Exception:
+        repo.conn.rollback()
+        raise
 
     progress.tick("Expansion")
     progress.step_done(f"{len(entities)} entities, {len(relations)} relations")
@@ -5196,8 +5274,8 @@ def run_automated_search(query: str, workspace_dir: str = "./scigraph_data", exp
         print(f"  {idx}. [{e.entity_type}] {e.preferred_name} (ID: {e.canonical_id}){syn_str}{xr_str}{bio_str}")
 
     if relations:
-        print("\nExtracted Bioactivity Relationships & Inhibitors:")
-        for r in relations:
+        print(f"\nRelationships: {len(relations)} (showing up to 5, full graph in exports)")
+        for r in relations[:5]:
             src_ent = next((e.preferred_name for e in entities if e.uid == r.source_uid), r.source_uid)
             tgt_ent = next((e.preferred_name for e in entities if e.uid == r.target_uid), r.target_uid)
             act_str = f" ({r.attributes.get('activity_type', '')}={r.attributes.get('activity_value', '')} {r.attributes.get('units', '')})" if r.attributes.get('activity_type') else ""

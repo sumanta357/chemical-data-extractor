@@ -134,6 +134,14 @@ def coverage(state):
     for line in lines:
         if not isinstance(line,str):
             continue
+        if line.startswith("[Skipped] "):
+            prefix, _, names = line[10:].partition(" | ")
+            try:
+                skipped = json.loads(names)
+            except ValueError:
+                continue
+            if isinstance(skipped, list):
+                result.extend(f"{prefix} · {name} | not queried" for name in skipped if isinstance(name, str))
         if line.strip().startswith("[Source] "):
             result.append(line.strip()[9:150])
         if "[ChEMBL]" in line:

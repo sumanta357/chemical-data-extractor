@@ -633,6 +633,12 @@ def _require_search_owner(search_id: str, state: dict, http_request: Optional[Re
 
 
 def _public_line(line):
+    if isinstance(line, str) and line.startswith("[Skipped] "):
+        prefix, _, names = line[10:].partition(" | ")
+        try:
+            return f"{prefix} · {len(_json.loads(names))} sources not queried"
+        except (ValueError, TypeError):
+            return "Source routing details unavailable"
     return re.sub(r"(?<!\w)(?:[A-Za-z]:[\\/]|/|gs://)\S+", "[path]", str(line))
 
 
@@ -950,7 +956,7 @@ async def _run_search_locked(search_id: str, query: str, query_type: str, hops: 
             folder = Path(export_dir)
             if not _usable_graph(folder):
                 raise ValueError("Missing graph output")
-            ready = await _build_workbook(folder)
+            ready = await _build_workbook(folder, state)
             if not ready:
                 state["log"].append("[Source] Workbook | Partial · Retry Excel above the results. No search charged.")
                 state["error"] = _PARTIAL_BOOK
@@ -1077,10 +1083,12 @@ def _update_progress(state: dict, line: str):
         state["step_label"] = step.group(3).strip().rstrip(":")
         state["progress"] = line.strip()
         return
-    if "╔══ Hop" in line:
+    if line.startswith("[Progress] "):
+        state["progress"] = line[11:150]
+    elif "╔══ Hop" in line:
         state["progress"] = line.strip()
     elif "Pipeline finished" in line or "finished successfully" in line:
-        state["progress"] = "✅ Complete!"
+        state["progress"] = "Graph ready · preparing workbook"
     elif "Error" in line or "error" in line.lower():
         state["progress"] = f"⚠️ {line.strip()[:100]}"
 
@@ -1159,7 +1167,7 @@ def _valid_book(path):
         return False
 
 
-async def _build_workbook(folder):
+async def _build_workbook(folder, state=None):
     """Publish only validated output. Never rewrite a historical workbook."""
     import tempfile
     dest = folder/"enriched_data.xlsx"
@@ -1171,9 +1179,20 @@ async def _build_workbook(folder):
             for name in ("nodes.csv","edges.csv"):
                 await asyncio.to_thread(shutil.copyfile,folder/name,staging/name)
             proc = await asyncio.create_subprocess_exec(*_enrich_command(tmp),cwd=str(ENGINE_DIR),
-                stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.DEVNULL)
+                stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
+
+            async def read_stages():
+                async for raw in proc.stdout:
+                    if state is None or not raw.startswith(b"[Progress] "):
+                        continue
+                    line = raw.decode("utf-8", errors="replace").strip()
+                    if re.fullmatch(r"\[Progress\] Excel · (compounds \d+/\d+|images|publications|writing workbook)", line):
+                        state["log"].append(line)
+                        _update_progress(state, line)
+                return await proc.wait()
+
             try:
-                code = await asyncio.wait_for(proc.wait(),timeout=max(1,int(os.getenv("ENRICH_TIMEOUT_SECONDS","1800"))))
+                code = await asyncio.wait_for(read_stages(),timeout=max(1,int(os.getenv("ENRICH_TIMEOUT_SECONDS","1800"))))
             finally:
                 if proc.returncode is None:
                     proc.kill()
@@ -3640,8 +3659,10 @@ def _truncate_completed_logs():
         with closing(sqlite3.connect(str(SEARCH_DB), timeout=10)) as conn, conn:
             import evidence
             for sid, raw in conn.execute("SELECT search_id,log FROM searches WHERE status IN ('completed','failed') AND length(log)>10000"):
-                warnings = evidence.coverage({"log": _load_json_column(raw, [], text_as_list=True)})
-                compact = ["[Log truncated for storage optimization]"] + ["[Source] "+s for s in warnings]
+                lines = _load_json_column(raw, [], text_as_list=True)
+                skipped = [line for line in lines if isinstance(line, str) and line.startswith("[Skipped] ")]
+                warnings = evidence.coverage({"log": [line for line in lines if not str(line).startswith("[Skipped] ")]})
+                compact = ["[Log truncated for storage optimization]"] + ["[Source] "+s for s in warnings] + skipped
                 conn.execute("UPDATE searches SET log=? WHERE search_id=?", (_json.dumps(compact),sid))
             conn.execute("""
                 DELETE FROM searches

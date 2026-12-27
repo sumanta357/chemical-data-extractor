@@ -479,8 +479,7 @@ def enrich_compounds(nodes, edges):
 
     print(f"  Found {len(compound_nodes)} compound nodes")
 
-    for uid, node in compound_nodes.items():
-        name = node.get("name", "").strip()
+    def fetch_properties(node):
         existing_smiles = node.get("smiles", "").strip()
 
         if existing_smiles:
@@ -489,7 +488,7 @@ def enrich_compounds(nodes, edges):
                 for src, dst in [("assay_tpsa","tpsa"), ("assay_rot","rotbonds"), ("assay_hbd","hbd"),
                                  ("assay_hba","hba"), ("assay_inchikey","inchikey")]:
                     node["_enriched_"+dst] = node.get(src,"")
-                continue
+                return 0
             # A compound with SMILES still needs its physical properties. The
             # card and the workbook show them for every compound.
             cid = node.get("canonical_id", "").replace("CID:", "").strip()
@@ -498,11 +497,23 @@ def enrich_compounds(nodes, edges):
                 result = _pubchem_smiles_properties(existing_smiles)
             if result:
                 _apply_pubchem_props(node, result)
-                enriched += 1
-            continue
+                return 1
+        return 0
 
-        # No name-only fallback. A missing structure is preferable to a namesake.
-        continue
+    # Keep the queued work bounded, even with thousands of ChEMBL rows.
+    from concurrent.futures import ThreadPoolExecutor
+    rows = list(compound_nodes.values())
+    total = len(rows)
+    print(f"[Progress] Excel · compounds 0/{total}", flush=True)
+    last = time.monotonic()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for start in range(0, total, 12):
+            batch = rows[start:start+12]
+            enriched += sum(pool.map(fetch_properties, batch))
+            done = start + len(batch)
+            if done == total or done % 300 == 0 or time.monotonic() - last >= 5:
+                print(f"[Progress] Excel · compounds {done}/{total}", flush=True)
+                last = time.monotonic()
 
     print(f"  Enriched {enriched} compounds with PubChem data")
     return compound_nodes
@@ -1150,10 +1161,12 @@ def _run_pipeline(skip_images: bool = False):
         img_count = 0
     else:
         print("\n🖼️  Downloading 2D structure images...")
+        print("[Progress] Excel · images", flush=True)
         img_count = download_structure_images(compound_nodes)
 
     # 4. Enrich publications
     print("\n📄 Enriching publications (CrossRef)...")
+    print("[Progress] Excel · publications", flush=True)
     pub_nodes = enrich_publications(nodes)
     pub_enriched = sum(1 for n in pub_nodes.values() if n.get("_crossref_title"))
 
@@ -1163,6 +1176,7 @@ def _run_pipeline(skip_images: bool = False):
 
     # 6. Write Excel
     print("\n📊 Writing Excel workbook...")
+    print("[Progress] Excel · writing workbook", flush=True)
     wb = openpyxl.Workbook()
     # Remove default empty sheet
     if "Sheet" in wb.sheetnames:
