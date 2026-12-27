@@ -43,23 +43,24 @@ def records(folder, name):
         yield from csv.DictReader(stream)
 
 
-def supported_molecule(smiles):
-    if not smiles or len(smiles)>500:
+def supported_molecule(smiles, max_atoms=100, max_length=500):
+    if not smiles or len(smiles)>max_length:
         return None
     with rdBase.BlockLogs():
         params=Chem.SmilesParserParams()
         params.parseName=False
         m=Chem.MolFromSmiles(smiles,params)
-    if not m or not 0<m.GetNumAtoms()<=100 or any(a.GetAtomicNum()==0 for a in m.GetAtoms()):
+    if not m or not 0<m.GetNumAtoms()<=max_atoms or any(a.GetAtomicNum()==0 for a in m.GetAtoms()):
         return None
     return m
 
 
 def compound_detail(smiles, three_d):
     """Render the recorded molecule only, independent of the comparison set."""
-    mol=supported_molecule(smiles)
+    # One 2D drawing is much cheaper than a bulk comparison or a conformer.
+    mol=supported_molecule(smiles, max_atoms=250, max_length=2000)
     if mol is None:
-        raise HTTPException(422, "No supported structure recorded for this ID. Check the source record.")
+        raise HTTPException(422, "Missing, invalid or unsupported SMILES. Single views allow up to 250 atoms and 2,000 characters.")
     canonical=Chem.MolToSmiles(mol, isomericSmiles=True)
     if three_d:
         return conformer(canonical)

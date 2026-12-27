@@ -336,6 +336,10 @@ def test_large_private_snapshot_and_exact_molecules(run, kind):
     for i in ("44","45"):
         assert client.get(profile+i).status_code==422
     assert client.get(profile+"46").status_code==404
+    with nodes.open("a") as out:
+        out.write(f"COMPOUND:47,Large,Compound,{'C'*118},\n")
+    assert "<svg" in client.get(profile+"47").json()["svg"]
+    assert client.get(profile+"47&three_d=true").status_code==422
     body=dict(rows=list(range(1247)),fingerprint=rows["fingerprint"],project="My project",notes="My notes")
     for invalid in ([],[1,1],[-1],[1247],list(range(10001))):
         assert client.put(base+"shortlist",json=dict(body,rows=invalid)).status_code==422

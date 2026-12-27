@@ -15,18 +15,21 @@ export function RecordLink({uid,kind,children}:{uid:string;kind?:'document'|'ass
  else if(/^PROTEIN:(UNIPROT:)?([OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9]([A-Z][A-Z0-9]{2}[0-9]){1,2})(-[0-9]+)?$/.test(uid))
    url='https://www.uniprot.org/uniprotkb/'+id+'/entry';
  else if(/^COMPOUND:(PUBCHEM|CID):[0-9]+$/.test(uid)) url='https://pubchem.ncbi.nlm.nih.gov/compound/'+id;
- else if(/^PMID:[0-9]+$/.test(uid)) url='https://pubmed.ncbi.nlm.nih.gov/'+id+'/';
+ else if(/^PUBLICATION:EUROPEPMC:PMC[0-9]+$/.test(uid)) url='https://europepmc.org/article/PMC/'+id;
+ else if(/^PUBLICATION:OPENALEX:W[0-9]+$/.test(uid)) url='https://openalex.org/'+id;
+ else if(/^(PUBLICATION:)?PMID:[0-9]+$/.test(uid)) url='https://pubmed.ncbi.nlm.nih.gov/'+id+'/';
  const label=children||uid;
  return url?<a className="underline" target="_blank" rel="noopener noreferrer" href={url}>{label} ↗</a>:<>{label}</>;
 }
 
 export default function CompoundLink(props:Props){
  const [open,show]=useState(false);
+ const trigger=useRef<HTMLButtonElement>(null);
  return <>
-  <button type="button" className="compoundLink text-left text-accent underline" aria-haspopup="dialog" onClick={()=>show(true)}>
+  <button ref={trigger} type="button" className="compoundLink text-left text-accent underline" aria-haspopup="dialog" onClick={()=>show(true)}>
    {props.children||props.name}
   </button>
-  {open&&createPortal(<CompoundDialog {...props} close={()=>show(false)}/>,document.body)}
+  {open&&createPortal(<CompoundDialog {...props} close={()=>{show(false);trigger.current?.focus({preventScroll:true})}}/>,document.body)}
  </>;
 }
 
@@ -57,14 +60,15 @@ function CompoundDialog({run,uid,name,details,savedRecord,close}:Props&{close:()
    load().catch(e=>{if(!ctl.signal.aborted)fail(String(e.message))});
    return ()=>ctl.abort();
  },[mode,run,uid,savedRecord,profile,model]);
- return <dialog className="labPanel compoundDialog" ref={dialog} aria-label="Compound details" onCancel={close}>
-  <div className="flex items-center justify-between gap-2"><h3>{name}</h3>
-   <button type="button" onClick={close}>Close compound details</button></div>
+ return <dialog className="labPanel compoundDialog" ref={dialog} aria-label="Compound details" onClose={e=>{if(!e.currentTarget.open)close()}}>
+  <div className="flex items-start justify-between gap-2"><h3 className="min-w-0">{name.length>88?uid:name}</h3>
+   <button type="button" aria-label="Close compound details" className="shrink-0" onClick={()=>dialog.current?.close()}>Close</button></div>
+  {name.length>88&&<details><summary className="cursor-pointer">Full compound name</summary>{name}</details>}
   <p><RecordLink uid={uid}/>{savedRecord!==undefined&&' · Saved measurement '+savedRecord}</p>
   <div className="labTools">{['2D','3D'].map(k=><button key={k} type="button" aria-pressed={mode===k}
-    onClick={()=>{fail('');change(k)}}>{k}</button>)}</div>
+    onClick={()=>{if(k!==mode){fail('');change(k)}}}>{k}</button>)}</div>
   <div className="plate">{error?<p role="alert">{error}</p>:mode==='3D'?
-   model?<><Molecule model={model}/><p>Generated conformer · not an experimental binding pose.</p></>:<p role="status">Generating coordinates…</p>:
+   model?<Molecule model={model}/>:<p role="status">Generating coordinates…</p>:
    profile?<img className="molPlate" alt={name+' 2D structure'} src={'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(profile.svg)}/>:<p role="status">Loading structure…</p>}
   </div>
   {profile&&<><p><b>{profile.formula}</b> · MW {profile.mw} Da · cLogP {profile.logp} · TPSA {profile.psa} Å² · HBD {profile.hbd} · HBA {profile.hba} · {profile.rot} rotatable bonds</p>

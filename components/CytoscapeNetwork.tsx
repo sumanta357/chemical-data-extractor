@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import CompoundLink,{RecordLink} from './CompoundLink';
 import type cytoscape from 'cytoscape';
 import { AlertIcon, ChevronIcon, DownloadIcon, SpinnerIcon } from '@/components/icons';
 import { cx, note } from '@/components/ui';
@@ -40,6 +41,7 @@ type LayoutId = (typeof LAYOUTS)[number]['id'];
 const LABEL_LIMIT = 14;
 
 interface Props {
+  signed: boolean;
   search: SearchState;
   files: ExportFile[];
   /** Keep only this target node and the edges that touch it. */
@@ -315,7 +317,7 @@ function applyParallelOffsets(cy: CyCore) {
 }
 
 export default function CytoscapeNetwork({
-  search,
+  signed, search,
   files,
   targetId = '',
   minPchembl = null,
@@ -636,6 +638,7 @@ export default function CytoscapeNetwork({
     document.body.style.overflow = 'hidden';
     dialogRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
+      if(e.target instanceof Element && e.target.closest('dialog[open]'))return;
       if (e.key === 'Escape') {
         setExpanded(false);
         return;
@@ -1029,7 +1032,10 @@ export default function CytoscapeNetwork({
                 {selectedNode.type}
               </span>
               <p className="mt-1.5 break-words text-sm font-medium text-fg">
-                {selectedNode.name}
+                {signed&&selectedNode.id.startsWith('COMPOUND:')?
+                  <CompoundLink key={selectedNode.id} run={search.search_id} uid={selectedNode.id} name={selectedNode.name}>
+                    {selectedNode.name} · Structure
+                  </CompoundLink>:<RecordLink uid={selectedNode.id}>{selectedNode.name}</RecordLink>}
               </p>
               {selectedNode.canonical_id && (
                 <p className="mt-0.5 break-all font-mono text-[11px] text-fg-subtle">

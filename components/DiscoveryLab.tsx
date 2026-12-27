@@ -2,6 +2,7 @@
 import {useState,useEffect} from 'react';
 import {authHeaders} from '@/lib/billing';
 
+import {RecordLink} from './CompoundLink';
 import Molecule,{Geometry} from './Molecule';
 
 type DirectTarget={
@@ -113,7 +114,7 @@ export default function DiscoveryLab({id,query,partial}:{id:string;query:string;
 
    {tab==='Targets'&&<><h3>Target evidence</h3><p>Direct protein, target and gene neighbors ranked by distinct connected structures. Counts measure coverage, not binding strength or causality. Results are capped at 100.</p>
      {!data.targets.length&&<div className="labEmpty">No direct compound-to-target links in the structure set.</div>}
-     {data.targets.map(x=><article key={x.uid}><strong>{x.name} · {x.ids.length} structures</strong><small>{x.uid} · {x.organism}</small>
+     {data.targets.map(x=><article key={x.uid}><strong>{x.name} · {x.ids.length} structures</strong><small><RecordLink uid={x.uid}/> · {x.organism}</small>
        <div className="labTools">{x.ids.map(i=><button key={i} onClick={()=>{select(i);show('Profile')}}>{compounds[i].name}</button>)}</div></article>)}</>}
    {tab==='Literature'&&<><h3>Literature and citations</h3><p>Send the search term “{query}” to Europe PMC for up to 15 title and abstract matches. Check relevance and primary sources before citation.</p>
     <div className="labTools"><button disabled={loading} onClick={searchPapers}>{loading?'Searching…':'Search Europe PMC'}</button>
@@ -134,7 +135,7 @@ export default function DiscoveryLab({id,query,partial}:{id:string;query:string;
         <p>{c.direct_targets.length} linked record{c.direct_targets.length===1?'':'s'} · Distinct IDs may describe the same biological target. Links alone do not establish binding or efficacy.</p>
         {c.direct_targets.map(t=><article key={t.uid}>
           <strong>{t.name}</strong> · {t.organism||'Organism missing'}
-          <small>{t.uid}</small>
+          <small><RecordLink uid={t.uid}/></small>
           {t.links.map(link=><small key={JSON.stringify(link)}>{link.source} · {link.relation||'Relationship type missing'}</small>)}
         </article>)}
        </>}

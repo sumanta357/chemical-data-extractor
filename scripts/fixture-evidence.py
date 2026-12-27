@@ -20,7 +20,9 @@ if __name__ == "__main__":
         if session=="guest":
             return None
         return billing_store.get_user_by_id((other if session=="other" else user)["id"])
+    require=app._billing.auth.current_user_required
     app._billing.auth.current_user_optional=test_session
+    app._billing.auth.current_user_required=lambda request:test_session(request) or require(request)
     # Optional read-only replay of a public engine run in this disposable container.
     if Path("/public-run/enriched_data.xlsx").is_file():
         import shutil
@@ -28,7 +30,7 @@ if __name__ == "__main__":
         folder=app.EXPORTS_DIR/sid
         shutil.copytree("/public-run",folder)
         app.searches[sid]=dict(search_id=sid,query="CHEMBL2095182",query_type="protein",
-            created_at="2026-01-01T00:00:00Z",progress=100,status="completed",hops=4,
+            created_at="2026-01-01T00:00:00Z",progress=100,status="completed",hops=4,elapsed_seconds=None,
             owner_user_id=user["id"],export_dir=str(folder),log=[],
             export_files=app._list_export_files(str(folder),sid))
     for sid,kind in [("abcdef01","ligand"),("abcdef02","protein")]:

@@ -793,7 +793,7 @@ function TargetCoverage({intel}:{intel:DecisionIntel}) {
   return <details className="methodFold">
     <summary>Measurements by target ({groups.length})</summary>
     <ul className="divide-y divide-line">{groups.map(t=><li className="py-2 text-sm" key={t.uid}>
-      <b>{t.name}</b> · {t.uid} · {intel.targets.find(x=>x.uid===t.uid)?.organism||'Species unknown'}
+      <b>{t.name}</b> · <RecordLink uid={t.uid}/> · {intel.targets.find(x=>x.uid===t.uid)?.organism||'Species unknown'}
       <p>{evidenceWord(t.datapoints)} · {t.evidence_count} known assay IDs · {t.missing_assay_ids} rows without assay ID</p>
       <p className="text-fg-muted">{familyLine(t.families)}</p>
     </li>)}</ul>
@@ -1540,6 +1540,7 @@ export default function ResultsView({search,task,signed,children}:Props & {task:
         {openedNetwork && (
           <div role="tabpanel" id="panel-network" aria-labelledby="tab-network" hidden={tab !== 'network'}>
             <CytoscapeNetwork
+              signed={signed}
               search={search}
               files={files}
               targetId={target}
