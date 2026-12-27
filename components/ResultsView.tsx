@@ -1,4 +1,5 @@
 'use client';
+import CompoundLink,{RecordLink} from './CompoundLink';
 import DiscoveryLab from './DiscoveryLab';
 import Assays from './Evidence';
 import Pathways from './Pathways';
@@ -463,7 +464,7 @@ function CompoundCards({
                         key={t.uid}
                         className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 text-[11px]"
                       >
-                        <span>{t.name} · {t.uid}</span>
+                        <span>{t.name} · <RecordLink uid={t.uid}/></span>
                         <span>{evidenceWord(t.datapoints)} · {t.evidence_count} assay IDs</span>
                       </li>
                     ))}
@@ -627,7 +628,7 @@ const COMPOUND_COLUMNS: CompoundColumn[] = [
 ];
 
 /** Sortable table of every scored compound in scope, with its properties. */
-function CompoundTable({ intel, loading }: { intel: DecisionIntel; loading: boolean }) {
+function CompoundTable({ intel, loading, signed }: { intel: DecisionIntel; loading: boolean; signed:boolean }) {
   const compounds = intel.feasibility.compounds;
   const [limit, setLimit] = useState(100);
   const [saving, setSaving] = useState(false);
@@ -766,7 +767,8 @@ function CompoundTable({ intel, loading }: { intel: DecisionIntel; loading: bool
                           'sticky left-0 z-10 bg-surface shadow-[1px_0_0_rgb(var(--line))]'
                       )}
                     >
-                      {pinned?<button aria-expanded={detail===c.uid} className="text-left text-accent underline" onClick={()=>inspect(detail===c.uid?'':c.uid)}>{col.render(c)}</button>:col.render(c)}
+                      {pinned&&signed?<CompoundLink run={intel.search_id} uid={c.uid} name={c.name}
+                        details={<CompoundCards compounds={[c]}/>}>{col.render(c)}</CompoundLink>:pinned?<button aria-expanded={detail===c.uid} className="text-left text-accent underline" onClick={()=>inspect(detail===c.uid?'':c.uid)}>{col.render(c)}</button>:col.render(c)}
                     </td>
                   );
                 })}
@@ -804,7 +806,7 @@ function Overview({
   loading,
   error,
   onRetry,
-  onShowPatents, onEvidence,
+  onShowPatents, onEvidence, signed,
 }: {
   intel: DecisionIntel | null;
   patents: SearchPatents | null;
@@ -813,6 +815,7 @@ function Overview({
   onRetry: () => void;
   onShowPatents: () => void;
   onEvidence: () => void;
+  signed:boolean;
 }) {
   if (loading && !intel) {
     return (
@@ -848,7 +851,7 @@ function Overview({
     <div className="space-y-4">
       <SectionHead title="Compounds in scope" detail={f.scored_compounds+' with a log activity value · '+f.bounds_only+' with bounds only'}
         action={<button className="btnSecondary text-sm font-semibold text-accent underline" onClick={onEvidence}>Review assay evidence</button>}/>
-      {f.scored_compounds>0 ? <CompoundTable intel={intel} loading={loading}/> :
+      {f.scored_compounds>0 ? <CompoundTable signed={signed} intel={intel} loading={loading}/> :
         <p role="status" className="text-sm">{f.note} {intel.filter.target||intel.filter.min_pchembl!=null?'Try clearing the graph filters.':''}</p>}
       <p className="text-sm text-fg-muted">{evidenceWord(f.affinity_datapoints)} on the log scale · {f.evidence_count??0} known assay IDs · {f.missing_assay_ids} rows without an assay ID</p>
       <TargetCoverage intel={intel}/>
@@ -1522,7 +1525,7 @@ export default function ResultsView({search,task,signed,children}:Props & {task:
         </div>)}
         {tab === 'overview' && (
           <div role="tabpanel" id="panel-overview" aria-labelledby="tab-overview">
-            <Overview
+            <Overview signed={signed}
               intel={intel}
               patents={patents}
               loading={intelBusy}

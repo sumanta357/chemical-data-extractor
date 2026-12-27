@@ -14,7 +14,23 @@ if __name__ == "__main__":
     billing_store.create_order("order_fixture",user["id"],"single",4900,"fixture")
     app._billing.activate_for_payment(dict(id="pay_fixture",order_id="order_fixture",amount=4900,
                                           status="captured",currency="INR"))
-    app._billing.auth.current_user_optional=lambda request:billing_store.get_user_by_id(user["id"])
+    other=billing_store.create_supabase_user("other","other@example.invalid",email_verified=True)
+    def test_session(request):
+        session=request.cookies.get("fixture-session","owner")
+        if session=="guest":
+            return None
+        return billing_store.get_user_by_id((other if session=="other" else user)["id"])
+    app._billing.auth.current_user_optional=test_session
+    # Optional read-only replay of a public engine run in this disposable container.
+    if Path("/public-run/enriched_data.xlsx").is_file():
+        import shutil
+        sid="abcdef04"
+        folder=app.EXPORTS_DIR/sid
+        shutil.copytree("/public-run",folder)
+        app.searches[sid]=dict(search_id=sid,query="CHEMBL2095182",query_type="protein",
+            created_at="2026-01-01T00:00:00Z",progress=100,status="completed",hops=4,
+            owner_user_id=user["id"],export_dir=str(folder),log=[],
+            export_files=app._list_export_files(str(folder),sid))
     for sid,kind in [("abcdef01","ligand"),("abcdef02","protein")]:
         folder=app.EXPORTS_DIR/sid
         folder.mkdir()

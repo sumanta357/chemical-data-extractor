@@ -29,7 +29,7 @@ For example, one two-hop Tubulin run had 171 compounds, 262 relations and 175 ac
 
 ## Private shortlist
 
-In Evidence, **All records** uses Evidence filters only. **Matching measurements · Excel** follows that order across pages. **Select all matching** adds to earlier checks. **Checked rows · Excel** includes every check in table sort order, even hidden rows, without saving. Clear selection resets the checks. Direct downloads allow up to 1,048,575 rows. Saved shortlists and cohort selections allow 500.
+In Evidence, **All records** uses Evidence filters only. **Matching measurements · Excel** follows that order across pages. **Select all matching** adds to earlier checks. **Checked rows · Excel** includes every check in table sort order, even hidden rows, without saving. Clear selection resets the checks. Direct downloads allow up to 1,048,575 rows. Save up to 10,000 measurements per run under Private shortlists. Opening a project shows the saved rows and notes. Only Download saved Excel creates a file. The QSAR cohort limit is 500.
 
 Check structure status against the compound ID. Missing and invalid structures stay visible in general exports. The Cohort sheet includes canonical isomeric SMILES and numeric nM values alongside the original measurement. Review the manifest for exclusions and repeats.
 

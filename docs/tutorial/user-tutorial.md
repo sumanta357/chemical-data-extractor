@@ -67,7 +67,7 @@ In a Protein search for **CHEMBL203**, check that the returned target is human e
 ## Save a private shortlist
 
 1. Tick individual measurements or use **Select all matching** across every page. **Checked rows · Excel** includes hidden checks without saving. **Matching measurements · Excel** follows the current Evidence filters and sort, even in Selected only. Select **Selected only** to review the selection across filters.
-2. Select up to 500 rows for a saved shortlist or cohort. Enter a project label and optional private notes. Select **Save shortlist**. A new save replaces the previous selection for that run. Save a local copy first if you need both versions.
+2. Select up to 10,000 measurements for a saved shortlist or 500 for a QSAR cohort. Enter a project label and optional private notes. Select **Save shortlist**. A new save replaces the previous selection for that run. Save a local copy first if you need both versions.
 3. Select **Saved shortlist · Excel**. Check Shortlist and Citations against the chosen source records. Inspect Project and Receipt before sharing the file.
 
 # 4. Build a dataset or inspect the graph

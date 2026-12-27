@@ -213,3 +213,14 @@
   .runPaper .labScroll { overflow: visible; }
   .runPaper h3 { break-after: avoid; }
 }
+
+dialog.labPanel.compoundDialog {
+  width: min(94vw, 44rem); max-height: 88dvh; margin: auto; padding: 1rem;
+  overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere;
+}
+.compoundDialog::backdrop { background: rgb(8 18 35 / .62); }
+.compoundDialog .plate { margin: .6rem 0; }
+.assays button.compoundLink {
+  margin: 0; padding: .25rem 0; color: rgb(var(--accent)); background: none;
+  font-size: inherit; overflow-wrap: anywhere; white-space: normal;
+}

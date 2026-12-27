@@ -1603,9 +1603,12 @@ def save_annotation(search_id: str, request: Request, data: Annotation):
     return research.annotation(SEARCH_DB, owner, search_id)
 
 
+SHORTLIST_LIMIT = 10_000
+
+
 class Selection(BaseModel):
     previous_revision: Optional[str] = Field(default=None,max_length=64)
-    rows: list[int] = Field(max_length=500)
+    rows: list[int] = Field(min_length=1, max_length=SHORTLIST_LIMIT)
     project: str = Field(max_length=120)
     notes: str = Field(max_length=4000)
     fingerprint: str = Field(max_length=64)
@@ -1676,7 +1679,12 @@ def run_evidence(search_id: str, request: Request):
     import evidence
     data = _evidence(search_id, request)
     saved = evidence.snapshot(SEARCH_DB, _private_user(request), search_id)
-    data["saved"] = evidence.restore_selection(data, saved)
+    data["shortlist_limit"] = SHORTLIST_LIMIT
+    if saved:
+        restored = evidence.restore_selection(data, saved)
+        data["saved"] = {k: restored[k] for k in ("indices","project","notes","fingerprint")}
+    else:
+        data["saved"] = None
     data["revision"] = evidence.revision(saved)
     return JSONResponse(data, headers={"Cache-Control": "private, no-store"})
 
@@ -1709,13 +1717,51 @@ def private_list(request: Request):
                         headers={"Cache-Control":"private, no-store"})
 
 
-@app.get("/api/shortlists/{search_id}/excel")
-def private_excel(search_id: str, request: Request):
+def _saved_shortlist(search_id, request):
     import evidence
     saved = evidence.snapshot(SEARCH_DB, _private_user(request), search_id)
     if not saved:
         raise HTTPException(404, "No saved selection")
-    return evidence.download(saved)
+    return saved
+
+
+@app.get("/api/shortlists/{search_id}")
+def private_snapshot(search_id: str, request: Request, offset: int = Query(0, ge=0)):
+    import evidence
+    saved = _saved_shortlist(search_id, request)
+    rows = saved["rows"]
+    return JSONResponse(dict(project=saved["project"], notes=saved.get("notes", ""),
+                             total=len(rows), offset=offset,
+                             rows=[evidence.molecular_fields(r) for r in rows[offset:offset+60]]),
+                        headers={"Cache-Control":"private, no-store"})
+
+
+@app.get("/api/shortlists/{search_id}/excel")
+def private_excel(search_id: str, request: Request):
+    import evidence
+    return evidence.download(_saved_shortlist(search_id, request))
+
+
+@app.get("/api/search/{search_id}/compound")
+def compound_detail(search_id: str, request: Request, uid: str = Query(min_length=1,max_length=512),
+                    three_d: bool=False, saved_record: Optional[str]=None):
+    import discovery, evidence
+    if saved_record is not None:
+        # Never substitute a current structure for a saved measurement.
+        rows = _saved_shortlist(search_id, request)["rows"]
+        hits = [r.get("SMILES","") for row in rows if row.get("Edge record")==saved_record
+                for r in [evidence.molecular_fields(row)] if r.get("Compound ID")==uid]
+    else:
+        state = _owned_run(search_id, request)
+        folder = Path(state.get("export_dir") or ".").resolve()
+        if state["status"] != "completed" or EXPORTS_DIR.resolve() not in folder.parents:
+            raise HTTPException(409, "Run unavailable")
+        hits = [(row.get("smiles") or "").strip() for row in discovery.records(folder,"nodes.csv")
+                if row.get("uid:ID")==uid and uid.startswith("COMPOUND:")]
+    if len(hits)!=1:
+        raise HTTPException(404, "Unique compound record unavailable")
+    return JSONResponse(discovery.compound_detail(hits[0], three_d),
+                        headers={"Cache-Control":"private, no-store"})
 
 
 @app.get("/api/search/{search_id}/discovery")

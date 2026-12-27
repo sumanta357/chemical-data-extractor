@@ -211,8 +211,8 @@ def chosen_rows(data, ids, fingerprint):
 
 def save(path, owner, run, data, selection):
     ids = selection.rows
-    if not selection.project.strip() or len(ids)>500:
-        raise HTTPException(422,"Name the project and select 1–500 measurements.")
+    if not selection.project.strip():
+        raise HTTPException(422,"Name the project before saving.")
     rows = chosen_rows(data, ids, selection.fingerprint)
     payload = dict(data,indices=ids,rows=rows,
                    notes=selection.notes,project=selection.project)
@@ -256,8 +256,8 @@ def restore_selection(data, saved):
 
 def projects(path, owner):
     with closing(database(path)) as db:
-        return [dict(run=k,project=json.loads(v)["project"]) for k,v in
-                db.execute("SELECT run,payload FROM private_evidence WHERE owner=?",(owner,))]
+        return [dict(run=k,project=v) for k,v in
+                db.execute("SELECT run, json_extract(payload,'$.project') FROM private_evidence WHERE owner=?", (owner,))]
 
 
 COHORT = ("Target", "Organism", "Class", "Assay", "Endpoint", "Format", "Assay organism")

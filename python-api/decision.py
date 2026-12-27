@@ -370,7 +370,7 @@ def feasibility_verdict(
                     else ""
                 ),
                 "chembl_url": (
-                    f"https://www.ebi.ac.uk/chembl/compound_report_card/{chembl}/"
+                    f"https://www.ebi.ac.uk/chembl/explore/compound/{chembl}"
                     if chembl
                     else ""
                 ),

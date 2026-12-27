@@ -305,3 +305,57 @@ def test_measurements_and_snapshot_conflicts(run,kind):
     previous=load_workbook(BytesIO(client.get("/api/shortlists/fixture/excel").content))
     assert [r["Value"] for r in records_in(previous["Shortlist"])]==["2.50","1.50"]
     assert previous["Project"]["C2"].data_type=="s"
+
+
+
+@pytest.mark.parametrize("kind", ["protein","ligand"])
+def test_large_private_snapshot_and_exact_molecules(run, kind):
+    client, folder, state = run
+    state["query_type"]=kind
+    nodes=folder/"nodes.csv"
+    nodes.write_text("uid:ID,name,:LABEL,smiles,organism\nTARGET:T,T,Target,,Human\n"+
+                     "".join(f"COMPOUND:{i},Same name,Compound,{'C'*i},\n" for i in range(1,41))+
+                     "COMPOUND:41,Same name,Compound,C[C@H](O)Cl,\n"
+                     "COMPOUND:42,Same name,Compound,C[C@@H](O)Cl,\n"
+                     "COMPOUND:43,Same name,Compound,CCO.[Na+],\n"
+                     "COMPOUND:44,Same name,Compound,,\n"
+                     "COMPOUND:45,Same name,Compound,bad!,\n")
+    (folder/"edges.csv").write_text(":START_ID,:END_ID,:TYPE,activity_type,activity_value,units,activity_id\n"+
+        "".join(f"COMPOUND:{41+i%2},TARGET:T,BINDS,Ki,{i+1},nM,{i}\n" for i in range(1247)))
+    base="/api/search/fixture/"
+    saved="/api/shortlists/fixture"
+    profile=base+"compound?uid=COMPOUND:"
+    rows=client.get(base+"evidence").json()
+    assert rows["shortlist_limit"]==10000
+    assert client.get(base+"discovery").json()["capped"]>=2
+    a,b=[client.get(profile+i).json() for i in ("41","42")]
+    assert a["smiles"]!=b["smiles"] and "<svg" in a["svg"] and a["formula"]=="C2H5ClO"
+    assert client.get(profile+"41&three_d=true").json()["atoms"]
+    assert "." in client.get(profile+"43").json()["smiles"]
+    assert client.get(profile+"43&three_d=true").status_code==422
+    for i in ("44","45"):
+        assert client.get(profile+i).status_code==422
+    assert client.get(profile+"46").status_code==404
+    body=dict(rows=list(range(1247)),fingerprint=rows["fingerprint"],project="My project",notes="My notes")
+    for invalid in ([],[1,1],[-1],[1247],list(range(10001))):
+        assert client.put(base+"shortlist",json=dict(body,rows=invalid)).status_code==422
+    assert client.post(base+"cohort",json=dict(rows=body["rows"],fingerprint=body["fingerprint"])).status_code==422
+    response=client.put(base+"shortlist",json=body)
+    assert response.status_code==200 and response.json()["selected"]==1247
+    assert "content-disposition" not in response.headers
+    assert client.get(base+"evidence").json()["saved"]["indices"]==body["rows"]
+    assert client.get("/api/shortlists").json()==[dict(run="fixture",project="My project")]
+    assert client.get(saved).json()["rows"]==rows["rows"][:60]
+    assert client.get(saved+"?offset=1200").json()["rows"]==rows["rows"][1200:]
+    assert "no-store" in client.get(saved).headers["cache-control"]
+    private=profile+"41&saved_record=1"
+    nodes.write_text(nodes.read_text().replace("C[C@H](O)Cl","CC"))
+    assert client.get(profile+"41").json()["smiles"]=="CC"
+    assert client.get(private).json()["smiles"]==a["smiles"]
+    assert client.get(profile+"42&saved_record=1").status_code==404
+    client.headers.clear()
+    for path in (profile+"41",private,saved,saved+"/excel"):
+        assert client.get(path).status_code==401
+        assert client.get(path,headers={"actor":"2"}).status_code==404
+    assert client.get("/api/shortlists",headers={"actor":"2"}).json()==[]
+    assert client.get(saved, headers={"actor":"1"}).json()["notes"]=="My notes"

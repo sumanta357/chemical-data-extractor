@@ -43,6 +43,29 @@ def records(folder, name):
         yield from csv.DictReader(stream)
 
 
+def supported_molecule(smiles):
+    if not smiles or len(smiles)>500:
+        return None
+    with rdBase.BlockLogs():
+        params=Chem.SmilesParserParams()
+        params.parseName=False
+        m=Chem.MolFromSmiles(smiles,params)
+    if not m or not 0<m.GetNumAtoms()<=100 or any(a.GetAtomicNum()==0 for a in m.GetAtoms()):
+        return None
+    return m
+
+
+def compound_detail(smiles, three_d):
+    """Render the recorded molecule only, independent of the comparison set."""
+    mol=supported_molecule(smiles)
+    if mol is None:
+        raise HTTPException(422, "No supported structure recorded for this ID. Check the source record.")
+    canonical=Chem.MolToSmiles(mol, isomericSmiles=True)
+    if three_d:
+        return conformer(canonical)
+    return dict(smiles=canonical, svg=svg(canonical), **properties(mol))
+
+
 def analyze(folder):
     compounds, fps, ids, labels, skipped = {}, [], {}, {}, 0
     organisms={}
@@ -54,12 +77,8 @@ def analyze(folder):
         if not uid.startswith('COMPOUND:') and 'Compound' not in row.get(':LABEL',''):
             continue
         smi=(row.get('smiles') or '').strip()
-        if not smi or len(smi)>500:
-            skipped+=1
-            continue
-        with rdBase.BlockLogs():
-            m=Chem.MolFromSmiles(smi)
-        if not m or m.GetNumAtoms()>100 or any(a.GetAtomicNum()==0 for a in m.GetAtoms()):
+        m=supported_molecule(smi)
+        if m is None:
             skipped+=1
             continue
         key=Chem.MolToSmiles(m)

@@ -2,8 +2,10 @@
 import {useState,useEffect,useRef,useMemo} from 'react';
 import {authHeaders} from '@/lib/billing';
 
+import CompoundLink,{RecordLink} from './CompoundLink';
+
 type Row=Record<string,string>;
-type Data={revision?:string;excluded?:number,coverage?:string[],rows:Row[],fingerprint:string,notes?:string,saved?:{indices:number[],project:string,notes:string,fingerprint:string}};
+type Data={shortlist_limit:number;revision?:string;excluded?:number,coverage?:string[],rows:Row[],fingerprint:string,notes?:string,saved?:{indices:number[],project:string,notes:string,fingerprint:string}};
 async function call(url:string,init:RequestInit={}){
  const r=await fetch('/api/'+url,{...init,cache:'no-store',headers:{...await authHeaders(),'Content-Type':'application/json'}});
  if(!r.ok){const detail=(await r.json().catch(()=>({}))).detail;throw Error(detail?.message||detail||'Request failed')}
@@ -19,13 +21,60 @@ async function excel(id:string, selection?:{rows:number[],fingerprint:string,sco
  document.body.appendChild(link);link.click();link.remove();
  setTimeout(()=>URL.revokeObjectURL(link.href),5000);
 }
+type Snapshot={project:string;notes:string;total:number;offset:number;rows:Row[]};
+function SavedRows({run}:{run:string}){
+ const [offset,page]=useState(0),[data,set]=useState<Snapshot>(),[error,fail]=useState('');
+ useEffect(()=>{
+   const ctl=new AbortController();
+   call('shortlists/'+encodeURIComponent(run)+'?offset='+offset,{signal:ctl.signal})
+    .then(r=>r.json()).then(d=>{if(!ctl.signal.aborted)set(d)})
+    .catch(e=>{if(!ctl.signal.aborted)fail(String(e))});
+   return ()=>ctl.abort();
+ },[run,offset]);
+ if(error)return <p role="alert">{error}</p>;
+ if(!data||data.offset!==offset)return <p role="status">Opening saved measurements…</p>;
+ const end=offset+data.rows.length;
+ return <section aria-label="Saved measurements" className="measurements">
+   <h3>{data.project} · {data.total} saved measurements</h3>
+   <p className="whitespace-pre-wrap break-words">{data.notes}</p>
+   <button type="button" disabled={!offset} onClick={()=>page(offset-60)}>Previous</button>
+   <span>{offset+1}–{end} of {data.total}</span>
+   <button type="button" disabled={end>=data.total} onClick={()=>page(end)}>Next</button>
+   <div className="assayScroll compactRecords" tabIndex={0} role="region" aria-label="Saved rows">
+    <table><thead><tr>{compactFields.map(k=><th key={k}>{k}</th>)}</tr></thead>
+    <tbody>{data.rows.map((r,i)=><tr key={offset+i}>{compactFields.map(k=><td key={k} data-label={k}>
+     <Cell field={k} r={r} compact run={run} saved/>
+    </td>)}</tr>)}</tbody></table>
+   </div>
+ </section>
+}
 export function Projects(){
  const [items,set]=useState<{run:string,project:string}[]>([]),[msg,say]=useState('');
- return <details className="mb-3 panel p-3" onToggle={async e=>{
-   set([]);if(!e.currentTarget.open)return;
-   try{const list=await (await call('shortlists')).json();set(list);say(list.length?'':'No saved projects yet.')}catch(e){say(String(e))}
- }}><summary className="cursor-pointer">Private shortlists</summary>
- <div className="assays"><small>Saved Excel files include shortlist notes. Check them before sharing.</small>{msg}{items.map(x=><button key={x.run} onClick={()=>excel(x.run).catch(e=>say(String(e)))}>{x.project} · {x.run} ↓ Excel</button>)}</div></details>
+ const [open,toggle]=useState(false),[active,select]=useState(''),[version,refresh]=useState(0);
+ useEffect(()=>{
+  function update(){refresh(n=>n+1)}
+  window.addEventListener('shortlist-saved',update);
+  return ()=>window.removeEventListener('shortlist-saved',update);
+ },[]);
+ useEffect(()=>{
+   if(!open)return;
+   const ctl=new AbortController();
+   say('Loading shortlists…');
+   call('shortlists',{signal:ctl.signal}).then(r=>r.json()).then(list=>{
+     if(!ctl.signal.aborted){set(list);say(list.length?'':'No saved projects yet.')}
+   }).catch(e=>{if(!ctl.signal.aborted)say(String(e))});
+   return ()=>ctl.abort();
+ },[open,version]);
+ return <details className="mb-3 panel p-3" onToggle={e=>{toggle(e.currentTarget.open);select('');set([])}}>
+ <summary className="cursor-pointer">Private shortlists</summary>
+ {open&&<div className="assays"><small>Saved Excel files include shortlist notes. Check them before sharing.</small>
+ <p role="status">{msg}</p>{items.map(x=><div key={x.run}>
+  <button type="button" aria-expanded={active===x.run} onClick={()=>select(active===x.run?'':x.run)}>
+   {active===x.run?'Close':'Open'} {x.project} · {x.run}
+  </button>
+  <button type="button" onClick={()=>excel(x.run).catch(e=>say(String(e)))}>Download saved Excel · {x.project}</button>
+  {active===x.run&&<SavedRows key={version} run={x.run}/>}
+ </div>)}</div>}</details>
 }
 function targetLabel(row: Row) {
  return [row.Target || 'Target unavailable', row.Organism || 'Species unavailable'].join(' · ');
@@ -36,9 +85,7 @@ const cohortFields=['target','target species','class','assay ID','endpoint','for
 type EvidenceProps={run:string;cohort?:boolean;overviewTarget?:string};
 
 function citation(r:Row){
- return /^CHEMBL[0-9]+$/.test(r.Citation)
-   ? <a className="underline" target="_blank" rel="noreferrer" href={'https://www.ebi.ac.uk/chembl/explore/document/'+r.Citation}>{r.Citation} ↗</a>
-   : r.Citation||'Citation missing';
+ return r.Citation?<RecordLink uid={r.Citation} kind="document"/>:'Citation missing';
 }
 function resultText(r:Row,converted=false){
  const value=converted?r.nM:r.Value;
@@ -47,17 +94,23 @@ function resultText(r:Row,converted=false){
  const prefix=q&&!value.startsWith(q)?q+' ':'';
  return prefix+value+' '+(converted?'nM':r.Unit||'unit unknown');
 }
-function Cell({field,r,compact}:{field:string;r:Row;compact:boolean}){
+function Cell({field,r,compact,run,saved}:{field:string;r:Row;compact:boolean;run:string;saved?:boolean}){
+ const id=r['Compound ID'], name=r['Compound Name']||id;
+ if(field==='Compound')return id&&(!saved||r['Edge record'])?
+  <CompoundLink run={run} uid={id} name={name} savedRecord={saved?r['Edge record']:undefined}>
+   <strong>{name}</strong>{id!==name&&<small>{id}</small>}
+  </CompoundLink>:<>{r.Compound||'—'}</>;
+ if(field==='Target')return <>{r['Target Name']||(!r['Target ID']&&r.Target)}{compact&&' · '+(r.Organism||'Species unknown')}
+   <small><RecordLink uid={r['Target ID']}/></small></>;
+ if(field==='Assay'&&!compact)return r.Assay?<RecordLink uid={r.Assay} kind="assay"/>:<>—</>;
+
  if(!compact){
    if(field==='Citation')return <>{citation(r)}</>;
    if(field==='nM')return <>{resultText(r,true)}</>;
    if(field==='Value')return <>{resultText(r)}</>;
    return <>{r[field]||'—'}</>;
  }
- if(field==='Compound')return <><strong>{r['Compound Name']||r['Compound ID']}</strong>
-   <small>{r['Compound ID']}</small></>;
- if(field==='Target')return <>{r['Target Name']||r['Target ID']} · {r.Organism||'Species unknown'}<small>{r['Target ID']}</small></>;
- if(field==='Assay')return <>{r.Class} · {r.Assay||'ID missing'}<small>{[r.Format?.toLowerCase()!==r.Class?.toLowerCase()&&(r.Format||'Format unknown'),r['Assay organism']!==r.Organism&&r['Assay organism']].filter(Boolean).join(' · ')}</small></>;
+ if(field==='Assay')return <>{r.Class} · {r.Assay?<RecordLink uid={r.Assay} kind="assay"/>:'ID missing'}<small>{[r.Format?.toLowerCase()!==r.Class?.toLowerCase()&&(r.Format||'Format unknown'),r['Assay organism']!==r.Organism&&r['Assay organism']].filter(Boolean).join(' · ')}</small></>;
  if(field==='Value')return <><strong>{r.Endpoint||'Endpoint missing'} {resultText(r)}</strong>
    {r.nM&&r.Unit!=='nM'&&<small>{resultText(r,true)}</small>}
    {r.Basis!=='Reported'&&<small>{r.Basis}</small>}
@@ -104,11 +157,11 @@ function RunEvidence({run,cohort=false,overviewTarget}:EvidenceProps){
  const [previewError,setPreviewError]=useState(false);
  const [selected,select]=useState<Set<string>>(new Set());
  const [sort,order]=useState({field:'',desc:false});
- const [saving,setSaving]=useState(false);
+ const [saving,setSaving]=useState(false),[saveStatus,notify]=useState('');
  const [persisted,setPersisted]=useState<string>();
  const editRevision=useRef(0), writing=useRef(false);
  const [dirty,setDirty]=useState(false);
- function edit(){editRevision.current++;setDirty(true);say('')}
+ function edit(){editRevision.current++;setDirty(true);say('');notify('')}
  const [data,set]=useState<Data>(),[msg,say]=useState('');
  const dataRows=data?.rows;
  const ordered=useMemo(()=>{
@@ -167,21 +220,22 @@ function RunEvidence({run,cohort=false,overviewTarget}:EvidenceProps){
  const chosen=checked.map(item=>item.i);
  const matched=only?checked:matching;
  const changed=!!data.saved&&data.saved.fingerprint!==data.fingerprint;
- const tooMany=chosen.length>500;
+ const tooMany=chosen.length>data.shortlist_limit;
  function toggle(id:string,on:boolean){
    edit();const next=new Set(selected);if(on)next.add(id);else next.delete(id);select(next)
  }
  async function save(){
-   if(!data||writing.current||changed)return;
+   if(!data||writing.current||changed||tooMany||!chosen.length||!project.trim())return;
    const revision=editRevision.current;
-   writing.current=true;setSaving(true);say('');
+   writing.current=true;setSaving(true);notify('');
    try{
      const payload={rows:chosen,project,notes,fingerprint:data.fingerprint,previous_revision:persisted};
      const result=await call('search/'+run+'/shortlist',{method:'PUT',body:JSON.stringify(payload)});
      setPersisted((await result.json()).revision);setSavedCount(chosen.length);
-     if(editRevision.current===revision){setDirty(false);say('Saved privately.')}
-     else say('Earlier selection saved. Your newer edits are unsaved.');
-   }catch(e){say(String(e))}
+     if(editRevision.current===revision){setDirty(false);notify('Saved privately.')}
+     else notify('Earlier selection saved. Your newer edits are unsaved.');
+     window.dispatchEvent(new Event('shortlist-saved'));
+   }catch(e){notify(String(e))}
    finally{writing.current=false;setSaving(false)}
  }
  const chosenPreview=chosen.map(i=>preview[i]).filter(Boolean);
@@ -207,7 +261,7 @@ function RunEvidence({run,cohort=false,overviewTarget}:EvidenceProps){
  {data.notes&&<p>{data.notes}</p>}
  {changed&&<p role="alert">Source records changed. Your saved snapshot is protected. Download it separately or export the current checks.</p>}
  {msg&&<p role="status" className="contextInfo">{msg}</p>}
- {persisted&&<button onClick={()=>excel(run).catch(e=>say(String(e)))}>Saved shortlist · Excel{savedCount!=null?' ('+savedCount+')':''} · includes notes</button>}
+ {persisted&&<button type="button" onClick={()=>excel(run).catch(e=>say(String(e)))}>Saved shortlist · Excel{savedCount!=null?' ('+savedCount+')':''} · includes notes</button>}
  {data.rows.length===0?<p className="contextInfo">No numeric target assays in this run. Activity is unknown. Check coverage and other graph links, or try an exact protein ID.</p>:<>
  <p className="text-sm text-fg-muted">Compare within one target, species, assay, format and endpoint. Verify the protocol.</p>
  {overviewTarget&&<div className="contextInfo">Evidence filters are independent.
@@ -258,7 +312,7 @@ function RunEvidence({run,cohort=false,overviewTarget}:EvidenceProps){
    {preview.length?<p>{preview.filter(x=>x.reason).length} ineligible · {preview.filter(x=>x.duplicate).length} repeated structure rows in this run. Verify salts and stereochemistry. The manifest includes unselected rows.</p>:<p>{previewError?'Cohort review unavailable. Reopen this run.':'Checking structures…'}</p>}
    {ineligible.length>0&&<p role="alert">{ineligible.length} ineligible selected · {Array.from(new Set(ineligible.map(x=>x.reason))).join(' · ')}</p>}
    {conflicts.length>0&&<p role="alert">Eligible rows differ by {conflicts.join(', ')}. Select one compatible group.</p>}
-   <button disabled={!chosen.length||tooMany||mixed} onClick={()=>excel(run,{rows:chosen,fingerprint:data.fingerprint}).catch(e=>say(String(e)))}>Export cohort + manifest</button>
+   <button disabled={!chosen.length||chosen.length>500||mixed} onClick={()=>excel(run,{rows:chosen,fingerprint:data.fingerprint}).catch(e=>say(String(e)))}>Export cohort + manifest</button>
  </div>}
  {matched.length===0?<p role="status" className="contextInfo">{only?'No rows checked. Switch to All records to select measurements.':'No measurements match these filters. Clear filters to see the run.'}</p>:<>
  <div className="sortMobile"><label>Sort by <select value={sort.field} onChange={e=>setOrder(e.target.value,false)}><option value="">Source order</option>{fields.map(k=><option key={k}>{k}</option>)}</select></label>
@@ -269,19 +323,20 @@ function RunEvidence({run,cohort=false,overviewTarget}:EvidenceProps){
  {cohort&&<th scope="col">Review</th>}</tr></thead><tbody role="rowgroup">
  {matched.slice(0,limit).map(({r,i,id})=><tr role="row" key={id} className={selected.has(id)?"picked":""}>
    <td role="cell" className="pickCell"><label><input aria-label={'Select measurement '+id} type="checkbox" checked={selected.has(id)} onChange={e=>toggle(id,e.target.checked)}/></label></td>
-   {columns.map(k=><td role="cell" key={k} data-label={columnName(k)}><Cell field={k} r={r} compact={!matrix}/></td>)}
+   {columns.map(k=><td role="cell" key={k} data-label={columnName(k)}><Cell field={k} r={r} compact={!matrix} run={run}/></td>)}
    {cohort&&<td role="cell" data-label="Review">{preview[i]&&<>{preview[i].reason||'Eligible individually'} {preview[i].duplicate?'· Repeated':''}<details><summary>Structure</summary><code>{preview[i].smiles||'Unavailable'}</code></details></>}</td>}
  </tr>)}</tbody></table></div></>}
  {matched.length>limit&&<button onClick={()=>more(limit+60)}>Show more</button>}
  {chosen.length>0&&<SelectedAnalysis configured={configured} key={chosen.length>10?'large':chosen.join(',')} rows={checked.map(x=>x.r)}/>}
- <h4 className="mt-4 font-semibold">Private shortlist · {chosen.length} / 500</h4>
+ <h4 className="mt-4 font-semibold">Private shortlist · {chosen.length} / {data.shortlist_limit} measurements</h4>
  <label>Project<input value={project} maxLength={120} onChange={e=>{name(e.target.value);edit()}}/></label>
  <label>Shortlist notes<textarea value={notes} maxLength={4000} onChange={e=>{note(e.target.value);edit()}}/></label>
-  {chosen.length>500&&<p role="alert">Remove {chosen.length-500} selections to save this project.</p>}
+  {tooMany&&<p role="alert">Remove {chosen.length-data.shortlist_limit} selections to save this project.</p>}
  <small>Saving replaces the previous snapshot for this run. Saved Excel includes these notes. Full workbook unchanged.</small>
- <button disabled={saving||changed||!chosen.length||tooMany||!project.trim()||(!dirty&&!!persisted)} onClick={save}>
+ <button type="button" disabled={saving||changed||!chosen.length||tooMany||!project.trim()||(!dirty&&!!persisted)} onClick={save}>
   {saving?'Saving…':persisted?'Replace saved shortlist':'Save shortlist'}
  </button>
- {dirty&&<small>Unsaved changes</small>}
+ <p role="status">{saveStatus||(!chosen.length?'Check measurements above to save.':!project.trim()?'Enter a project name to save.':dirty?'Unsaved changes':'')}</p>
+ {persisted&&<small>Open the last saved snapshot under Private shortlists.</small>}
  </>}{!!data.excluded&&<small>{data.excluded} non-measurement annotations remain in the graph and full export.</small>}</section>
 }
