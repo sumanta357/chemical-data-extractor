@@ -379,8 +379,6 @@ def _restore_searches_from_db() -> None:
         LOG.warning("Could not restore searches from the database: %s", exc)
 
 
-_restore_searches_from_db()
-
 _PARTIAL_BOOK = "Partial results. Workbook unavailable. Retry Excel above the results without a search charge."
 
 
@@ -416,6 +414,7 @@ def _save_search(state: dict, *, required=False):
             LOG.warning("Reservation release deferred to recovery")
 
 _init_db()
+_restore_searches_from_db()
 
 # Flag to guard first-request cleanup (defined at module level so root() never gets NameError)
 _cleanup_done: bool = False

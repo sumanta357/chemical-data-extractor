@@ -363,3 +363,31 @@ def test_large_private_snapshot_and_exact_molecules(run, kind):
         assert client.get(path,headers={"actor":"2"}).status_code==404
     assert client.get("/api/shortlists",headers={"actor":"2"}).json()==[]
     assert client.get(saved, headers={"actor":"1"}).json()["notes"]=="My notes"
+
+
+
+def test_startup_restores_after_schema_and_interruption_recovery(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    env=dict(os.environ, SEARCH_DB=str(tmp_path/"search.db"),
+             BILLING_DRIVER="sqlite", BILLING_DB=str(tmp_path/"account.db"),
+             EXPORTS_DIR=str(tmp_path/"exports"), DATABASE_URL="")
+    def start(code):
+        proc=subprocess.run([sys.executable,"-c",code],cwd=Path(app.__file__).parent,
+                            env=env,capture_output=True,timeout=60)
+        assert proc.returncode==0
+        assert b"Could not restore searches" not in proc.stderr
+    start("""
+import app, sqlite3
+with sqlite3.connect(app.SEARCH_DB) as db:
+    db.execute("INSERT INTO searches(search_id,query,status) VALUES('pending','public','running')")
+    db.execute("INSERT INTO searches(search_id,query,status) VALUES('complete','public','completed')")
+""")
+    start("""
+import app
+assert app.searches['pending']['status']=='failed'
+assert app.searches['pending']['error']==app._INTERRUPTED_REASON
+assert app.searches['complete']['status']=='completed'
+""")

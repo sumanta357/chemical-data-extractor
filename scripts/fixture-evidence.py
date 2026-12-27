@@ -59,4 +59,6 @@ if __name__ == "__main__":
     app.searches[sid]=dict(search_id=sid,query="DDX17",query_type="protein",created_at="2026-01-02T00:00:00Z",
         progress=100,status="completed",hops=3,owner_user_id=user["id"],export_dir=str(folder),log=[],elapsed_seconds=1,
         export_files=app._list_export_files(str(folder),sid))
+    for sid in app.searches:
+        billing_store.set_search_owner(sid,user["id"])
     uvicorn.run(app.app,host="127.0.0.1",port=10000,log_level="error",access_log=False)

@@ -1,14 +1,14 @@
 #!/bin/sh
-# Run the two browser fixtures against a disposable image with no egress.
+# Run the browser fixtures against a disposable image with no egress.
 set -eu
 image=${1:?pass an app image}
 core=${2:?pass the absolute path to playwright-core 1.52.0}
 out=${3:?pass an absolute directory for fixture outputs}
 browser=${BROWSER_IMAGE:-mcr.microsoft.com/playwright:v1.52.0-noble}
 mkdir -p "$out"
-for suite in evidence pricing; do
+for suite in evidence pricing session workflow; do
   (
-    if [ "$suite" = evidence ]; then
+    if [ "$suite" != pricing ]; then
       set -- -e PYTHONPATH=/app/python-api:/app/api -v "$PWD/scripts/fixture-evidence.py:/qa.py:ro" "$image" python /qa.py
     else
       set -- -e PILOT_STOREFRONT=1 -e LAB_PILOT_SEARCHES=7 "$image"
