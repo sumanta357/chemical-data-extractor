@@ -184,7 +184,8 @@
 .measurements .evidenceActions button { margin: 0; padding: .5rem .65rem; font-size: .815rem; }
 .measurements .evidenceActions .primaryFile { background: rgb(var(--accent-solid)); color: rgb(var(--accent-on-solid)); }
 .compactRecords table { table-layout: fixed; }
-.compactRecords th:first-child { width: 65px; }
+.compactRecords:not(.savedRecords) th:first-child { width: 65px; }
+.savedRecords th:first-child { left: auto; text-align: left; white-space: normal; }
 .measurements .compactRecords td, .measurements .compactRecords th { overflow-wrap: anywhere; min-width: 0; vertical-align: top; }
 .measurements .compactRecords small { font-size: .75rem; margin-top: .2rem; }
 .measurements .compactRecords button.sortEvidence { white-space: normal; }
@@ -197,6 +198,8 @@
   .compactRecords tr { display: grid; grid-template-columns: 38px minmax(0,1fr); border-bottom: 2px solid rgb(var(--line)); }
   .measurements .compactRecords td { display: block; grid-column: 2; max-width: none; padding: .4rem .5rem; }
   .measurements .compactRecords td[data-label]::before { content: attr(data-label); display: block; font-weight: 600; font-size: .74rem; color: rgb(var(--fg-muted)); }
+  .compactRecords.savedRecords tr { grid-template-columns: minmax(0,1fr); }
+  .measurements .savedRecords td { grid-column: 1; }
   .measurements .compactRecords td.pickCell { grid-column: 1; grid-row: 1; position: static; padding: 0; }
   .measurements .assayFilters { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .measurements .evidenceActions button { flex: 1 1 40%; overflow-wrap: anywhere; }

@@ -40,7 +40,7 @@ function SavedRows({run}:{run:string}){
    <button type="button" disabled={!offset} onClick={()=>page(offset-60)}>Previous</button>
    <span>{offset+1}–{end} of {data.total}</span>
    <button type="button" disabled={end>=data.total} onClick={()=>page(end)}>Next</button>
-   <div className="assayScroll compactRecords" tabIndex={0} role="region" aria-label="Saved rows">
+   <div className="assayScroll compactRecords savedRecords" tabIndex={0} role="region" aria-label="Saved rows">
     <table><thead><tr>{compactFields.map(k=><th key={k}>{k}</th>)}</tr></thead>
     <tbody>{data.rows.map((r,i)=><tr key={offset+i}>{compactFields.map(k=><td key={k} data-label={k}>
      <Cell field={k} r={r} compact run={run} saved/>
